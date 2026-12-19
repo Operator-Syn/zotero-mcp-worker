@@ -1,9 +1,9 @@
 /**
- * zotero-mcp — a read-only Zotero library over MCP, for clients that can only
- * reach a public HTTPS endpoint (Claude Duet, claude.ai custom connectors).
+ * zotero-mcp — a Zotero library over MCP, for clients that can only reach a
+ * public HTTPS endpoint (Claude Duet, claude.ai custom connectors).
  *
  * Routes:
- *   GET  /health   unauthenticated liveness
+ *   GET  /health   liveness; reports the library only to an authenticated caller
  *   POST /mcp      MCP (JSON-RPC 2.0, Streamable HTTP, stateless)
  *
  * Auth: `Authorization: Bearer <MCP_AUTH_TOKEN>` (or x-api-key / x-auth-token).
@@ -70,7 +70,14 @@ export default {
     }
 
     if (url.pathname === '/health') {
-      return Response.json({ ok: true, service: 'zotero-mcp', tools: toolCatalog().length });
+      const payload: Record<string, unknown> = { ok: true, service: 'zotero-mcp', tools: toolCatalog().length };
+      // Which library this endpoint serves is reported only to an authenticated
+      // caller: the write-verification script relies on it to refuse a shared
+      // group library, and an anonymous caller has no business knowing it.
+      if (await authorized(request, env)) {
+        payload.library = { type: env.ZOTERO_LIBRARY_TYPE, id: env.ZOTERO_LIBRARY_ID };
+      }
+      return Response.json(payload);
     }
 
     if (url.pathname !== '/mcp') {

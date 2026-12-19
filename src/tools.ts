@@ -1,6 +1,7 @@
 /**
- * Tool definitions and handlers. Every tool is read-only: the Worker has no
- * code path that issues anything but a GET to the Zotero Web API.
+ * Tool definitions and handlers. The six read tools only ever GET. The eight
+ * write tools never call fetch themselves: every mutation goes through the
+ * write client in ./zotero, and every write is read back before it is reported.
  */
 
 import {
@@ -14,13 +15,25 @@ import {
   type ZoteroItemData,
   type ZoteroTag,
 } from './shape';
-import { zget } from './zotero';
+import {
+  createCollection,
+  createItems,
+  destroyCollection,
+  destroyItems,
+  restoreItems,
+  trashItems,
+  updateCollection,
+  updateItems,
+  type WriteOutcome,
+  writesEnabled,
+  zget,
+} from './zotero';
 
-export interface ToolDefinition {
+export interface ToolDefinition<A extends ToolAnnotations = ToolAnnotations> {
   name: string;
   title: string;
   description: string;
-  annotations: ToolAnnotations;
+  annotations: A;
   inputSchema: Record<string, unknown>;
   run(env: Env, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
 }
@@ -37,8 +50,27 @@ export const READ_ONLY_HINTS = {
   openWorldHint: false,
 } as const;
 
-export interface ToolAnnotations extends Readonly<typeof READ_ONLY_HINTS> {
-  title: string;
+export type ReadToolAnnotations = Readonly<typeof READ_ONLY_HINTS> & { title: string };
+
+/** Write tools state their own hints; `readOnlyHint` is pinned to false so a write cannot pass as a read. */
+export interface WriteToolAnnotations {
+  readonly title: string;
+  readonly readOnlyHint: false;
+  readonly destructiveHint: boolean;
+  readonly idempotentHint: boolean;
+  readonly openWorldHint: false;
+}
+
+export type ToolAnnotations = ReadToolAnnotations | WriteToolAnnotations;
+
+function writeHints(title: string, destructive: boolean, idempotent: boolean): WriteToolAnnotations {
+  return {
+    title,
+    readOnlyHint: false,
+    destructiveHint: destructive,
+    idempotentHint: idempotent,
+    openWorldHint: false,
+  };
 }
 
 const DEFAULT_STYLE = 'apa';
@@ -102,6 +134,194 @@ function requireStringArray(args: Record<string, unknown>, name: string, max: nu
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const MAX_WRITE_BATCH = 50;
+
+/** Keys for a write: non-empty strings, 1..50, no duplicates (a repeat would act on the same object twice). */
+function requireKeys(args: Record<string, unknown>, name: string): string[] {
+  const keys = requireStringArray(args, name, MAX_WRITE_BATCH);
+  if (new Set(keys).size !== keys.length) throw new Error(`"${name}" must not contain duplicate keys`);
+  return keys;
+}
+
+function requireObjectArray(args: Record<string, unknown>, name: string, max: number): Record<string, unknown>[] {
+  const value = args[name];
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error(`"${name}" is required and must be a non-empty array of objects`);
+  }
+  if (value.length > max) throw new Error(`"${name}" accepts at most ${max} objects per call (got ${value.length})`);
+  return value.map((entry, index) => {
+    if (!isPlainObject(entry)) throw new Error(`"${name}[${index}]" must be an object`);
+    return entry;
+  });
+}
+
+function optionalArrayField(entry: Record<string, unknown>, where: string, field: string): void {
+  const value = entry[field];
+  if (value !== undefined && !Array.isArray(value)) throw new Error(`"${where}.${field}" must be an array`);
+}
+
+/** Normalise one create draft: `fields` (if given) is merged in flat, then shape-checked. */
+function parseDraft(entry: Record<string, unknown>, index: number): Record<string, unknown> {
+  const where = `items[${index}]`;
+  const { fields, ...rest } = entry;
+  if (fields !== undefined && !isPlainObject(fields)) throw new Error(`"${where}.fields" must be an object`);
+  const draft: Record<string, unknown> = { ...(fields ?? {}), ...rest };
+  if (typeof draft.itemType !== 'string' || draft.itemType.trim() === '') {
+    throw new Error(`"${where}.itemType" is required and must be a non-empty string, e.g. journalArticle`);
+  }
+  draft.itemType = draft.itemType.trim();
+  for (const field of ['creators', 'tags', 'collections']) optionalArrayField(draft, where, field);
+  if (Array.isArray(draft.collections) && draft.collections.some((c) => typeof c !== 'string' || c === '')) {
+    throw new Error(`"${where}.collections" must contain only collection keys (non-empty strings)`);
+  }
+  return draft;
+}
+
+interface ItemUpdate {
+  key: string;
+  fields: Record<string, unknown>;
+  version?: number;
+}
+
+function parseUpdates(args: Record<string, unknown>): ItemUpdate[] {
+  const entries = requireObjectArray(args, 'items', MAX_WRITE_BATCH);
+  const updates = entries.map((entry, index): ItemUpdate => {
+    const where = `items[${index}]`;
+    if (typeof entry.key !== 'string' || entry.key.trim() === '') {
+      throw new Error(`"${where}.key" is required and must be a non-empty string`);
+    }
+    if (!isPlainObject(entry.fields) || Object.keys(entry.fields).length === 0) {
+      throw new Error(`"${where}.fields" is required and must be a non-empty object of fields to set`);
+    }
+    const update: ItemUpdate = { key: entry.key.trim(), fields: entry.fields };
+    if (entry.version !== undefined && entry.version !== null) {
+      if (typeof entry.version !== 'number' || !Number.isInteger(entry.version) || entry.version < 0) {
+        throw new Error(`"${where}.version" must be a non-negative integer when given`);
+      }
+      update.version = entry.version;
+    }
+    return update;
+  });
+  if (new Set(updates.map((u) => u.key)).size !== updates.length) {
+    throw new Error('"items" must not contain the same key twice');
+  }
+  return updates;
+}
+
+// ---------------------------------------------------------------------------
+// Write helpers: the kill switch, read-back verification and result text.
+// ---------------------------------------------------------------------------
+
+function assertWritesEnabled(env: Env): void {
+  if (!writesEnabled(env)) {
+    throw new Error(
+      'Writes are disabled on this deployment (ZOTERO_WRITE_ENABLED=false). This tool made no request; use the read tools only.',
+    );
+  }
+}
+
+const isEmptyValue = (value: unknown): boolean =>
+  value === undefined ||
+  value === null ||
+  value === '' ||
+  value === false ||
+  value === 0 ||
+  (Array.isArray(value) && value.length === 0);
+
+/**
+ * Does `actual` hold what we asked for? Objects match as subsets (Zotero adds
+ * fields), arrays match element-wise regardless of order, scalars compare as
+ * strings (Zotero stores every field as text), and "empty" values are
+ * interchangeable because Zotero omits cleared fields.
+ */
+function holds(actual: unknown, expected: unknown): boolean {
+  if (isEmptyValue(expected)) return isEmptyValue(actual);
+  if (Array.isArray(expected)) {
+    return (
+      Array.isArray(actual) &&
+      actual.length === expected.length &&
+      expected.every((e) => actual.some((a) => holds(a, e)))
+    );
+  }
+  if (isPlainObject(expected)) {
+    return isPlainObject(actual) && Object.entries(expected).every(([k, v]) => holds(actual[k], v));
+  }
+  return actual !== undefined && actual !== null && String(actual) === String(expected);
+}
+
+type ObjectData = Record<string, unknown>;
+
+/** ONE read-back request for up to 50 objects, trashed ones included. Keyed by object key. */
+async function readBack(
+  env: Env,
+  kind: 'items' | 'collections',
+  keys: string[],
+  signal?: AbortSignal,
+): Promise<Map<string, ObjectData>> {
+  const idParam = kind === 'items' ? 'itemKey' : 'collectionKey';
+  const { data } = await zget<{ key: string; data?: ObjectData }[]>(
+    env,
+    `/${kind}`,
+    { [idParam]: keys.join(','), includeTrashed: 1, limit: MAX_WRITE_BATCH },
+    signal,
+  );
+  return new Map(data.map((entry) => [entry.key, entry.data ?? {}]));
+}
+
+interface Verified {
+  ok: string[];
+  failures: string[];
+}
+
+/**
+ * Read back every object the write call reported as done. `check` returns a
+ * problem description, or null when the object is as intended. A read-back
+ * that cannot be completed is a failure too: unverified is not done.
+ */
+async function verifyWrites(
+  env: Env,
+  kind: 'items' | 'collections',
+  keys: string[],
+  check: (key: string, data: ObjectData | undefined) => string | null,
+  signal?: AbortSignal,
+): Promise<Verified> {
+  const result: Verified = { ok: [], failures: [] };
+  if (keys.length === 0) return result;
+  let found: Map<string, ObjectData>;
+  try {
+    found = await readBack(env, kind, keys, signal);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    for (const key of keys) result.failures.push(`${key}: write returned success but the read-back failed (${reason})`);
+    return result;
+  }
+  for (const key of keys) {
+    const problem = check(key, found.get(key));
+    if (problem === null) result.ok.push(key);
+    else result.failures.push(`${key}: ${problem}`);
+  }
+  return result;
+}
+
+function outcomeFailures(outcome: WriteOutcome): string[] {
+  return outcome.failed.map((f) => `${f.key}: ${f.status} ${f.message}`);
+}
+
+/** Summary line, then one line per success/failure. Any failure makes the call an error (isError) with the same text. */
+function report(label: string, okLines: string[], failures: string[]): string {
+  const text = [
+    `${label}: ${okLines.length} succeeded, ${failures.length} failed.`,
+    ...okLines,
+    ...failures.map((line) => `FAILED ${line}`),
+  ].join('\n');
+  if (failures.length > 0) throw new Error(text);
+  return text;
+}
+
 function styleArg(args: Record<string, unknown>, env: Env): string {
   return optionalString(args, 'style') ?? env.DEFAULT_STYLE ?? DEFAULT_STYLE;
 }
@@ -110,7 +330,7 @@ function styleArg(args: Record<string, unknown>, env: Env): string {
 // Tools
 // ---------------------------------------------------------------------------
 
-const searchItems: ToolDefinition = {
+const searchItems: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_search',
   title: 'Search the Zotero library',
   annotations: { ...READ_ONLY_HINTS, title: 'Search the Zotero library' },
@@ -183,7 +403,7 @@ const searchItems: ToolDefinition = {
   },
 };
 
-const getItem: ToolDefinition = {
+const getItem: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_get_item',
   title: 'Get a Zotero item record',
   annotations: { ...READ_ONLY_HINTS, title: 'Get a Zotero item record' },
@@ -265,7 +485,7 @@ const getItem: ToolDefinition = {
   },
 };
 
-const citation: ToolDefinition = {
+const citation: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_citation',
   title: 'Render a citation from Zotero',
   annotations: { ...READ_ONLY_HINTS, title: 'Render a citation from Zotero' },
@@ -327,7 +547,7 @@ const citation: ToolDefinition = {
   },
 };
 
-const fulltext: ToolDefinition = {
+const fulltext: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_fulltext',
   title: 'Read indexed full text',
   annotations: { ...READ_ONLY_HINTS, title: 'Read indexed full text' },
@@ -399,7 +619,7 @@ const fulltext: ToolDefinition = {
   },
 };
 
-const collections: ToolDefinition = {
+const collections: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_collections',
   title: 'List Zotero collections',
   annotations: { ...READ_ONLY_HINTS, title: 'List Zotero collections' },
@@ -427,7 +647,7 @@ const collections: ToolDefinition = {
   },
 };
 
-const tags: ToolDefinition = {
+const tags: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_tags',
   title: 'List Zotero tags',
   annotations: { ...READ_ONLY_HINTS, title: 'List Zotero tags' },
@@ -456,7 +676,417 @@ const tags: ToolDefinition = {
   },
 };
 
-export const TOOLS: ToolDefinition[] = [searchItems, getItem, citation, fulltext, collections, tags];
+// ---------------------------------------------------------------------------
+// Write tools. Each one: kill switch -> validate -> (confirm) -> write through
+// the client -> read back -> report. None of them calls fetch itself.
+// ---------------------------------------------------------------------------
+
+const keysSchema = {
+  type: 'array',
+  items: { type: 'string' },
+  minItems: 1,
+  maxItems: MAX_WRITE_BATCH,
+  description: `Zotero item keys, 1-${MAX_WRITE_BATCH}.`,
+};
+
+const createItem: ToolDefinition<WriteToolAnnotations> = {
+  name: 'zotero_create_item',
+  title: 'Create Zotero items',
+  annotations: writeHints('Create Zotero items', false, false),
+  description:
+    `Create 1-${MAX_WRITE_BATCH} items in one batched request. Each item is { itemType, ...Zotero fields, creators?, tags?, collections? } ` +
+    '(fields may sit at the top level or inside a "fields" object). Not idempotent: calling twice creates duplicates. ' +
+    'Every created item is read back before it is reported; the result lists one key per created item.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array',
+        minItems: 1,
+        maxItems: MAX_WRITE_BATCH,
+        items: {
+          type: 'object',
+          properties: {
+            itemType: { type: 'string', description: 'Zotero item type, e.g. journalArticle, book.' },
+            creators: {
+              type: 'array',
+              items: { type: 'object' },
+              description: 'e.g. [{creatorType:"author", firstName, lastName}].',
+            },
+            tags: { type: 'array', items: { type: 'object' }, description: 'e.g. [{tag:"to-read"}].' },
+            collections: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Collection keys to file the item in.',
+            },
+          },
+          required: ['itemType'],
+          additionalProperties: true,
+        },
+        description: 'Items to create. Any other Zotero field (title, date, DOI, ...) goes alongside itemType.',
+      },
+    },
+    required: ['items'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    assertWritesEnabled(env);
+    const drafts = requireObjectArray(args, 'items', MAX_WRITE_BATCH).map(parseDraft);
+
+    const outcome = await createItems(env, drafts, signal);
+    const failures = outcome.failed.map((f) => `items[${f.index}]: ${f.message}`);
+    const draftOf = new Map(outcome.created.map((c) => [c.key, drafts[c.index] ?? {}]));
+    const verified = await verifyWrites(
+      env,
+      'items',
+      outcome.created.map((c) => c.key),
+      (key, data) => {
+        if (!data) return 'created, but not found on read-back';
+        const wanted = draftOf.get(key) ?? {};
+        const stale = Object.keys(wanted).filter((field) => !holds(data[field], wanted[field]));
+        return stale.length > 0 ? `read-back differs from what was sent for: ${stale.join(', ')}` : null;
+      },
+      signal,
+    );
+    const indexOf = new Map(outcome.created.map((c) => [c.key, c.index]));
+    return report(
+      'Created',
+      verified.ok.map((key) => `created ${key} (items[${indexOf.get(key)}])`),
+      [...failures, ...verified.failures],
+    );
+  },
+};
+
+const updateItem: ToolDefinition<WriteToolAnnotations> = {
+  name: 'zotero_update_item',
+  title: 'Update Zotero items',
+  annotations: writeHints('Update Zotero items', true, true),
+  description:
+    `Overwrite fields on 1-${MAX_WRITE_BATCH} existing items: items = [{ key, fields, version? }]. Each field you name replaces its ` +
+    'previous value (the old value is lost). Pass `version` (from zotero_get_item) to fail rather than overwrite a concurrent edit; ' +
+    'omit it and the current version is read first. Each item is read back and compared with what you set.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array',
+        minItems: 1,
+        maxItems: MAX_WRITE_BATCH,
+        items: {
+          type: 'object',
+          properties: {
+            key: { type: 'string', description: 'Item key to update.' },
+            fields: { type: 'object', description: 'Fields to set, e.g. {"title":"New title","tags":[{"tag":"x"}]}.' },
+            version: {
+              type: 'integer',
+              minimum: 0,
+              description: 'Item version you read; a mismatch is reported as a conflict.',
+            },
+          },
+          required: ['key', 'fields'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['items'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    assertWritesEnabled(env);
+    const updates = parseUpdates(args);
+
+    const outcome = await updateItems(env, updates, signal);
+    const wanted = new Map(updates.map((u) => [u.key, u.fields]));
+    const verified = await verifyWrites(
+      env,
+      'items',
+      outcome.succeeded,
+      (key, data) => {
+        if (!data) return 'updated, but not found on read-back';
+        const fields = wanted.get(key) ?? {};
+        const stale = Object.keys(fields).filter((field) => !holds(data[field], fields[field]));
+        return stale.length > 0 ? `read-back still holds the old value for: ${stale.join(', ')}` : null;
+      },
+      signal,
+    );
+    return report(
+      'Updated',
+      verified.ok.map((key) => `updated ${key}`),
+      [...outcomeFailures(outcome), ...verified.failures],
+    );
+  },
+};
+
+/** Trash and restore differ only in the client call and in what the read-back must show. */
+function trashStateTool(
+  name: string,
+  title: string,
+  description: string,
+  hints: WriteToolAnnotations,
+  call: (env: Env, keys: string[], signal?: AbortSignal) => Promise<WriteOutcome>,
+  wantTrashed: boolean,
+): ToolDefinition<WriteToolAnnotations> {
+  return {
+    name,
+    title,
+    annotations: hints,
+    description,
+    inputSchema: {
+      type: 'object',
+      properties: { keys: keysSchema },
+      required: ['keys'],
+      additionalProperties: false,
+    },
+    async run(env, args, signal) {
+      assertWritesEnabled(env);
+      const keys = requireKeys(args, 'keys');
+
+      const outcome = await call(env, keys, signal);
+      const verified = await verifyWrites(
+        env,
+        'items',
+        outcome.succeeded,
+        (_key, data) => {
+          if (!data) return 'not found on read-back (including trashed items)';
+          const trashed = !isEmptyValue(data.deleted);
+          if (trashed === wantTrashed) return null;
+          return wantTrashed
+            ? 'write succeeded but the item is not in the trash on read-back'
+            : 'write succeeded but the item is still in the trash on read-back';
+        },
+        signal,
+      );
+      return report(
+        wantTrashed ? 'Trashed' : 'Restored',
+        verified.ok.map((key) => `${wantTrashed ? 'trashed' : 'restored'} ${key}`),
+        [...outcomeFailures(outcome), ...verified.failures],
+      );
+    },
+  };
+}
+
+const trashItem = trashStateTool(
+  'zotero_trash_item',
+  'Move Zotero items to the trash',
+  `Move 1-${MAX_WRITE_BATCH} items to the Zotero trash. Reversible: zotero_restore_item puts them back. Prefer this over zotero_delete_item.`,
+  writeHints('Move Zotero items to the trash', true, true),
+  trashItems,
+  true,
+);
+
+const restoreItem = trashStateTool(
+  'zotero_restore_item',
+  'Restore Zotero items from the trash',
+  `Restore 1-${MAX_WRITE_BATCH} trashed items to the library.`,
+  writeHints('Restore Zotero items from the trash', false, true),
+  restoreItems,
+  false,
+);
+
+/** Refuse (no API call) unless `confirm` is exactly the expected string. */
+function requireConfirm(args: Record<string, unknown>, expected: string, what: string): void {
+  const given = args.confirm;
+  if (given !== expected) {
+    throw new Error(
+      `Refused: ${what} is permanent and was NOT performed. Set "confirm" to exactly "${expected}" to proceed` +
+        `${typeof given === 'string' ? ` (got "${given}")` : ' (none given)'}. No request was made.`,
+    );
+  }
+}
+
+const deleteItem: ToolDefinition<WriteToolAnnotations> = {
+  name: 'zotero_delete_item',
+  title: 'Permanently delete Zotero items',
+  annotations: writeHints('Permanently delete Zotero items', true, false),
+  description:
+    'PERMANENTLY delete items. There is no undo: they vanish from the library and from the trash. Use zotero_trash_item unless the user ' +
+    'explicitly wants them gone for good. `confirm` must equal the keys joined with commas, in order, e.g. "AAAA1111,BBBB2222"; ' +
+    'anything else is refused and nothing is deleted.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      keys: keysSchema,
+      confirm: { type: 'string', description: 'The keys joined with "," exactly as given in `keys`.' },
+    },
+    required: ['keys', 'confirm'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    assertWritesEnabled(env);
+    const keys = requireKeys(args, 'keys');
+    requireConfirm(args, keys.join(','), 'permanent deletion of items');
+
+    const outcome = await destroyItems(env, keys, signal);
+    const verified = await verifyWrites(
+      env,
+      'items',
+      outcome.succeeded,
+      (_key, data) => (data ? 'DELETE succeeded but the item is still present on read-back' : null),
+      signal,
+    );
+    return report(
+      'Deleted',
+      verified.ok.map((key) => `deleted ${key}`),
+      [...outcomeFailures(outcome), ...verified.failures],
+    );
+  },
+};
+
+const createCollectionTool: ToolDefinition<WriteToolAnnotations> = {
+  name: 'zotero_create_collection',
+  title: 'Create a Zotero collection',
+  annotations: writeHints('Create a Zotero collection', false, false),
+  description: 'Create a collection, optionally nested under parentCollection (a collection key). Returns the new key.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'Collection name.' },
+      parentCollection: {
+        type: 'string',
+        description: 'Key of the parent collection. Omit for a top-level collection.',
+      },
+    },
+    required: ['name'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    assertWritesEnabled(env);
+    const name = requireString(args, 'name');
+    const parentCollection = optionalString(args, 'parentCollection');
+
+    const { key } = await createCollection(env, parentCollection ? { name, parentCollection } : { name }, signal);
+    const verified = await verifyWrites(
+      env,
+      'collections',
+      [key],
+      (_k, data) => {
+        if (!data) return 'created, but not found on read-back';
+        if (!holds(data.name, name)) return `read-back name is "${String(data.name)}", expected "${name}"`;
+        if (parentCollection && !holds(data.parentCollection, parentCollection))
+          return 'read-back parentCollection differs';
+        return null;
+      },
+      signal,
+    );
+    return report(
+      'Created collection',
+      verified.ok.map((k) => `created ${k} (${name})`),
+      verified.failures,
+    );
+  },
+};
+
+const updateCollectionTool: ToolDefinition<WriteToolAnnotations> = {
+  name: 'zotero_update_collection',
+  title: 'Rename or move a Zotero collection',
+  annotations: writeHints('Rename or move a Zotero collection', true, true),
+  description:
+    'Rename a collection (name) and/or move it under another collection (parentCollection key). The previous name or parent is overwritten. ' +
+    'Give at least one of name / parentCollection.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      key: { type: 'string', description: 'Collection key (see zotero_collections).' },
+      name: { type: 'string', description: 'New name.' },
+      parentCollection: { type: 'string', description: 'Key of the new parent collection.' },
+    },
+    required: ['key'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    assertWritesEnabled(env);
+    const key = requireString(args, 'key');
+    const name = optionalString(args, 'name');
+    const parentCollection = optionalString(args, 'parentCollection');
+    if (name === undefined && parentCollection === undefined) {
+      throw new Error('Give at least one of "name" or "parentCollection" to change');
+    }
+    const fields: Record<string, unknown> = {};
+    if (name !== undefined) fields.name = name;
+    if (parentCollection !== undefined) fields.parentCollection = parentCollection;
+
+    const current = await zget<{ version?: number; data?: { version?: number } }>(
+      env,
+      `/collections/${encodeURIComponent(key)}`,
+      {},
+      signal,
+    );
+    const version = current.data.version ?? current.data.data?.version;
+    if (typeof version !== 'number') throw new Error(`Zotero did not report a version for collection ${key}`);
+
+    await updateCollection(env, key, fields, version, signal);
+    const verified = await verifyWrites(
+      env,
+      'collections',
+      [key],
+      (_k, data) => {
+        if (!data) return 'updated, but not found on read-back';
+        const stale = Object.keys(fields).filter((field) => !holds(data[field], fields[field]));
+        return stale.length > 0 ? `read-back still holds the old value for: ${stale.join(', ')}` : null;
+      },
+      signal,
+    );
+    return report(
+      'Updated collection',
+      verified.ok.map((k) => `updated ${k}`),
+      verified.failures,
+    );
+  },
+};
+
+const deleteCollectionTool: ToolDefinition<WriteToolAnnotations> = {
+  name: 'zotero_delete_collection',
+  title: 'Permanently delete a Zotero collection',
+  annotations: writeHints('Permanently delete a Zotero collection', true, false),
+  description:
+    'PERMANENTLY delete a collection (its items stay in the library, but the collection and its structure are gone). ' +
+    '`confirm` must equal `key` exactly; anything else is refused and nothing is deleted.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      key: { type: 'string', description: 'Collection key.' },
+      confirm: { type: 'string', description: 'The same key, repeated, to confirm.' },
+    },
+    required: ['key', 'confirm'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    assertWritesEnabled(env);
+    const key = requireString(args, 'key');
+    requireConfirm(args, key, 'permanent deletion of a collection');
+
+    await destroyCollection(env, key, signal);
+    const verified = await verifyWrites(
+      env,
+      'collections',
+      [key],
+      (_k, data) => (data ? 'DELETE succeeded but the collection is still present on read-back' : null),
+      signal,
+    );
+    return report(
+      'Deleted collection',
+      verified.ok.map((k) => `deleted ${k}`),
+      verified.failures,
+    );
+  },
+};
+
+export const TOOLS: ToolDefinition[] = [
+  searchItems,
+  getItem,
+  citation,
+  fulltext,
+  collections,
+  tags,
+  createItem,
+  updateItem,
+  trashItem,
+  restoreItem,
+  deleteItem,
+  createCollectionTool,
+  updateCollectionTool,
+  deleteCollectionTool,
+];
 
 export function findTool(name: string): ToolDefinition | undefined {
   return TOOLS.find((tool) => tool.name === name);

@@ -10,6 +10,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const TOKEN = (env as unknown as { MCP_AUTH_TOKEN: string }).MCP_AUTH_TOKEN;
 const ENDPOINT = 'https://example.com/mcp';
 const MODERN = '2026-07-28';
+const READ_TOOL_NAMES = [
+  'zotero_search',
+  'zotero_get_item',
+  'zotero_citation',
+  'zotero_fulltext',
+  'zotero_collections',
+  'zotero_tags',
+];
 const META = { 'io.modelcontextprotocol/protocolVersion': MODERN };
 
 const ITEM = {
@@ -102,7 +110,7 @@ describe('auth and routing', () => {
   it('answers health without auth', async () => {
     const response = await SELF.fetch('https://example.com/health');
     expect(response.status).toBe(200);
-    expect(await readBody(response)).toMatchObject({ ok: true, tools: 6 });
+    expect(await readBody(response)).toMatchObject({ ok: true, tools: 14 });
   });
 
   it('returns 405 for GET on the endpoint', async () => {
@@ -177,20 +185,24 @@ describe('modern era', () => {
       modernHeaders('tools/list'),
     );
     const { result } = await readBody(response);
-    expect(result.tools).toHaveLength(6);
+    expect(result.tools).toHaveLength(14);
     expect(result.ttlMs).toBeGreaterThan(0);
     expect(['public', 'private']).toContain(result.cacheScope);
   });
 
-  it('declares every tool as a read-only, idempotent, closed-world operation', async () => {
+  it('declares the six read tools as read-only, idempotent, closed-world operations', async () => {
     const response = await rpc(
       { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: META } },
       modernHeaders('tools/list'),
     );
     const { result } = await readBody(response);
+    const readTools = result.tools.filter((tool: { name: string }) => READ_TOOL_NAMES.includes(tool.name));
+    expect(readTools).toHaveLength(6);
     for (const tool of result.tools) {
       expect(tool.title, tool.name).toBeTruthy();
       expect(tool.inputSchema.type, tool.name).toBe('object');
+    }
+    for (const tool of readTools) {
       expect(tool.annotations, tool.name).toMatchObject({
         readOnlyHint: true,
         destructiveHint: false,
@@ -198,6 +210,31 @@ describe('modern era', () => {
         openWorldHint: false,
       });
     }
+  });
+
+  it('declares the eight write tools as not read-only, with destructive ones marked', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: META } },
+      modernHeaders('tools/list'),
+    );
+    const { result } = await readBody(response);
+    const writeTools = result.tools.filter((tool: { name: string }) => !READ_TOOL_NAMES.includes(tool.name));
+    expect(writeTools).toHaveLength(8);
+    for (const tool of writeTools) {
+      expect(tool.annotations.readOnlyHint, tool.name).toBe(false);
+      expect(tool.annotations.openWorldHint, tool.name).toBe(false);
+    }
+    const destructive = writeTools
+      .filter((tool: { annotations: { destructiveHint: boolean } }) => tool.annotations.destructiveHint)
+      .map((tool: { name: string }) => tool.name)
+      .sort();
+    expect(destructive).toEqual([
+      'zotero_delete_collection',
+      'zotero_delete_item',
+      'zotero_trash_item',
+      'zotero_update_collection',
+      'zotero_update_item',
+    ]);
   });
 
   it('keeps the tool order stable across calls', async () => {

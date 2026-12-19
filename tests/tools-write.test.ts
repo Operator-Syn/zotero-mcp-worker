@@ -1,0 +1,472 @@
+import { env } from 'cloudflare:test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { findTool, TOOLS } from '../src/tools';
+
+interface Call {
+  method: string;
+  url: URL;
+  headers: Headers;
+  body: unknown;
+}
+
+let calls: Call[] = [];
+
+/** Stub global fetch; `handler` answers each recorded call. */
+function stubFetch(handler: (call: Call) => Response): void {
+  calls = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const call: Call = {
+        method: init?.method ?? 'GET',
+        url: new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url),
+        headers: new Headers(init?.headers),
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      };
+      calls.push(call);
+      return handler(call);
+    }),
+  );
+}
+
+const WRITE_TOOLS = [
+  'zotero_create_item',
+  'zotero_update_item',
+  'zotero_trash_item',
+  'zotero_restore_item',
+  'zotero_delete_item',
+  'zotero_create_collection',
+  'zotero_update_collection',
+  'zotero_delete_collection',
+];
+
+/** Minimal valid arguments for each write tool (confirm deliberately correct). */
+const VALID_ARGS: Record<string, Record<string, unknown>> = {
+  zotero_create_item: { items: [{ itemType: 'book', title: 'T' }] },
+  zotero_update_item: { items: [{ key: 'AAAA1111', fields: { title: 'T' } }] },
+  zotero_trash_item: { keys: ['AAAA1111'] },
+  zotero_restore_item: { keys: ['AAAA1111'] },
+  zotero_delete_item: { keys: ['AAAA1111'], confirm: 'AAAA1111' },
+  zotero_create_collection: { name: 'C' },
+  zotero_update_collection: { key: 'COLL1111', name: 'N' },
+  zotero_delete_collection: { key: 'COLL1111', confirm: 'COLL1111' },
+};
+
+function tool(name: string) {
+  const found = findTool(name);
+  if (!found) throw new Error(`no tool ${name}`);
+  return found;
+}
+
+const run = (name: string, args: Record<string, unknown>, e: Env = env) => tool(name).run(e, args);
+
+/** Asserts rejection and returns the message. */
+async function rejection(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  throw new Error('expected the tool to reject, but it resolved');
+}
+
+const item = (key: string, data: Record<string, unknown> = {}) => ({ key, version: 5, data: { key, ...data } });
+const list = (...entries: unknown[]) =>
+  Response.json(entries, { headers: { 'Total-Results': String(entries.length) } });
+const noContent = () => new Response(null, { status: 204 });
+
+const isReadBack = (call: Call, kind = 'items') =>
+  call.method === 'GET' && call.url.pathname.endsWith(`/${kind}`) && call.url.searchParams.has('includeTrashed');
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+beforeEach(() => {
+  calls = [];
+});
+
+describe('catalogue', () => {
+  it('appends eight write tools after the six read tools, in order', () => {
+    expect(TOOLS.map((t) => t.name)).toEqual([
+      'zotero_search',
+      'zotero_get_item',
+      'zotero_citation',
+      'zotero_fulltext',
+      'zotero_collections',
+      'zotero_tags',
+      ...WRITE_TOOLS,
+    ]);
+  });
+
+  it('declares the specified hints', () => {
+    const hints = (name: string) => {
+      const { readOnlyHint, destructiveHint, idempotentHint, openWorldHint } = tool(name).annotations;
+      return { readOnlyHint, destructiveHint, idempotentHint, openWorldHint };
+    };
+    const base = { readOnlyHint: false, openWorldHint: false };
+    expect(hints('zotero_create_item')).toEqual({ ...base, destructiveHint: false, idempotentHint: false });
+    expect(hints('zotero_update_item')).toEqual({ ...base, destructiveHint: true, idempotentHint: true });
+    expect(hints('zotero_trash_item')).toEqual({ ...base, destructiveHint: true, idempotentHint: true });
+    expect(hints('zotero_restore_item')).toEqual({ ...base, destructiveHint: false, idempotentHint: true });
+    expect(hints('zotero_delete_item')).toEqual({ ...base, destructiveHint: true, idempotentHint: false });
+    expect(hints('zotero_create_collection').destructiveHint).toBe(false);
+    expect(hints('zotero_update_collection').destructiveHint).toBe(true);
+    expect(hints('zotero_delete_collection').destructiveHint).toBe(true);
+  });
+});
+
+describe('writes disabled', () => {
+  for (const name of WRITE_TOOLS) {
+    it(`${name} refuses and makes no request`, async () => {
+      stubFetch(() => Response.json({}));
+      const off = { ...env, ZOTERO_WRITE_ENABLED: 'false' } as unknown as Env;
+      const message = await rejection(run(name, VALID_ARGS[name] ?? {}, off));
+      expect(message).toContain('ZOTERO_WRITE_ENABLED=false');
+      expect(calls).toHaveLength(0);
+    });
+  }
+});
+
+describe('permanent delete needs an exact confirm', () => {
+  it('zotero_delete_item refuses a mismatch, names the expected value, and makes no request', async () => {
+    stubFetch(() => Response.json({}));
+    const message = await rejection(run('zotero_delete_item', { keys: ['AAAA1111', 'BBBB2222'], confirm: 'AAAA1111' }));
+    expect(message).toContain('Refused');
+    expect(message).toContain('"AAAA1111,BBBB2222"');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('zotero_delete_item refuses a missing confirm', async () => {
+    stubFetch(() => Response.json({}));
+    expect(await rejection(run('zotero_delete_item', { keys: ['AAAA1111'] }))).toContain('"AAAA1111"');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('zotero_delete_collection refuses a mismatch, names the expected value, and makes no request', async () => {
+    stubFetch(() => Response.json({}));
+    const message = await rejection(run('zotero_delete_collection', { key: 'COLL1111', confirm: 'coll1111' }));
+    expect(message).toContain('Refused');
+    expect(message).toContain('"COLL1111"');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('deletes items with DELETE and confirms they are gone on read-back', async () => {
+    stubFetch((call) => {
+      if (call.method === 'DELETE') return noContent();
+      if (isReadBack(call)) return list(); // nothing left
+      return Response.json({ key: 'AAAA1111', version: 9 }); // version read
+    });
+    const text = await run('zotero_delete_item', { keys: ['AAAA1111'], confirm: 'AAAA1111' });
+    expect(text).toContain('1 succeeded, 0 failed');
+    const del = calls.find((c) => c.method === 'DELETE');
+    expect(del?.url.pathname).toMatch(/\/items\/AAAA1111$/);
+    expect(del?.headers.get('If-Unmodified-Since-Version')).toBe('9');
+    expect(calls.filter((c) => isReadBack(c))).toHaveLength(1);
+  });
+
+  it('reports a delete that read-back still finds as a failure', async () => {
+    stubFetch((call) => {
+      if (call.method === 'DELETE') return noContent();
+      if (isReadBack(call)) return list(item('AAAA1111'));
+      return Response.json({ key: 'AAAA1111', version: 9 });
+    });
+    const message = await rejection(run('zotero_delete_item', { keys: ['AAAA1111'], confirm: 'AAAA1111' }));
+    expect(message).toContain('0 succeeded, 1 failed');
+    expect(message).toContain('still present');
+  });
+
+  it('deletes a collection when confirmed and reads it back', async () => {
+    stubFetch((call) => {
+      if (call.method === 'DELETE') return noContent();
+      if (isReadBack(call, 'collections')) return list();
+      return Response.json({ key: 'COLL1111', version: 3 });
+    });
+    const text = await run('zotero_delete_collection', { key: 'COLL1111', confirm: 'COLL1111' });
+    expect(text).toContain('deleted COLL1111');
+    expect(calls.some((c) => c.method === 'DELETE' && c.url.pathname.endsWith('/collections/COLL1111'))).toBe(true);
+  });
+});
+
+describe('create', () => {
+  it('POSTs the items array and reports the created keys, after a read-back', async () => {
+    stubFetch((call) => {
+      if (call.method === 'POST') {
+        return Response.json({ successful: {}, success: { '0': 'NEWKEY01', '1': 'NEWKEY02' }, failed: {} });
+      }
+      return list(
+        item('NEWKEY01', { itemType: 'book', title: 'One' }),
+        item('NEWKEY02', {
+          itemType: 'journalArticle',
+          title: 'Two',
+          creators: [{ creatorType: 'author', name: 'X' }],
+        }),
+      );
+    });
+    const text = await run('zotero_create_item', {
+      items: [
+        { itemType: 'book', title: 'One' },
+        { itemType: 'journalArticle', fields: { title: 'Two' }, creators: [{ creatorType: 'author', name: 'X' }] },
+      ],
+    });
+
+    const post = calls.find((c) => c.method === 'POST');
+    expect(post?.url.pathname).toMatch(/\/items$/);
+    expect(post?.body).toEqual([
+      { itemType: 'book', title: 'One' },
+      { itemType: 'journalArticle', title: 'Two', creators: [{ creatorType: 'author', name: 'X' }] },
+    ]);
+    expect(text.split('\n')[0]).toBe('Created: 2 succeeded, 0 failed.');
+    expect(text).toContain('created NEWKEY01');
+    expect(text).toContain('created NEWKEY02');
+
+    const reads = calls.filter((c) => isReadBack(c));
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.url.searchParams.get('itemKey')).toBe('NEWKEY01,NEWKEY02');
+    expect(reads[0]?.url.searchParams.get('includeTrashed')).toBe('1');
+  });
+
+  it('reports a 2xx create that is missing on read-back as a failure', async () => {
+    stubFetch((call) =>
+      call.method === 'POST' ? Response.json({ success: { '0': 'NEWKEY01' }, failed: {} }) : list(),
+    );
+    const message = await rejection(run('zotero_create_item', { items: [{ itemType: 'book', title: 'One' }] }));
+    expect(message).toContain('0 succeeded, 1 failed');
+    expect(message).toContain('NEWKEY01');
+    expect(message).toContain('not found on read-back');
+  });
+
+  it('reports per-object failures from Zotero with their detail', async () => {
+    stubFetch((call) =>
+      call.method === 'POST'
+        ? Response.json({
+            success: { '0': 'NEWKEY01' },
+            failed: { '1': { code: 400, message: "'bogus' is not a valid item type" } },
+          })
+        : list(item('NEWKEY01', { itemType: 'book' })),
+    );
+    const message = await rejection(
+      run('zotero_create_item', { items: [{ itemType: 'book' }, { itemType: 'bogus' }] }),
+    );
+    expect(message).toContain('1 succeeded, 1 failed');
+    expect(message).toContain("items[1]: 'bogus' is not a valid item type");
+  });
+});
+
+describe('update', () => {
+  it('sends a supplied version as If-Unmodified-Since-Version without fetching one first', async () => {
+    stubFetch((call) => (call.method === 'PATCH' ? noContent() : list(item('AAAA1111', { title: 'New' }))));
+    const text = await run('zotero_update_item', {
+      items: [{ key: 'AAAA1111', fields: { title: 'New' }, version: 42 }],
+    });
+    expect(text).toContain('updated AAAA1111');
+    expect(calls[0]?.method).toBe('PATCH');
+    expect(calls[0]?.headers.get('If-Unmodified-Since-Version')).toBe('42');
+    expect(calls[0]?.body).toEqual({ title: 'New' });
+  });
+
+  it('fetches the version first when none is supplied', async () => {
+    stubFetch((call) => {
+      if (call.method === 'PATCH') return noContent();
+      if (isReadBack(call)) return list(item('AAAA1111', { title: 'New' }));
+      return Response.json({ key: 'AAAA1111', version: 17 });
+    });
+    await run('zotero_update_item', { items: [{ key: 'AAAA1111', fields: { title: 'New' } }] });
+    expect(calls.map((c) => c.method)).toEqual(['GET', 'PATCH', 'GET']);
+    expect(calls[0]?.url.pathname).toMatch(/\/items\/AAAA1111$/);
+    expect(calls[1]?.headers.get('If-Unmodified-Since-Version')).toBe('17');
+  });
+
+  it('turns a stale read-back into a reported failure even though PATCH returned 204', async () => {
+    stubFetch((call) =>
+      call.method === 'PATCH' ? noContent() : list(item('AAAA1111', { title: 'Old', date: '2020' })),
+    );
+    const message = await rejection(
+      run('zotero_update_item', {
+        items: [{ key: 'AAAA1111', version: 1, fields: { title: 'New', date: '2020' } }],
+      }),
+    );
+    expect(message).toContain('0 succeeded, 1 failed');
+    expect(message).toContain('AAAA1111');
+    expect(message).toContain('title');
+    expect(message).not.toContain('date,');
+  });
+
+  it('surfaces a version conflict with the Zotero detail and does not read back what failed', async () => {
+    stubFetch((call) => {
+      if (call.method === 'PATCH')
+        return new Response('Item has been modified since specified version', { status: 412 });
+      return list();
+    });
+    const message = await rejection(
+      run('zotero_update_item', { items: [{ key: 'AAAA1111', version: 1, fields: { title: 'x' } }] }),
+    );
+    expect(message).toContain('AAAA1111: 412');
+    expect(message).toContain('modified since');
+    expect(calls.filter((c) => isReadBack(c))).toHaveLength(0);
+  });
+});
+
+describe('trash, restore and the read-back', () => {
+  it('trash PATCHes {"deleted":1} and never issues DELETE', async () => {
+    stubFetch((call) => {
+      if (call.method === 'PATCH') return noContent();
+      if (isReadBack(call)) return list(item('AAAA1111', { deleted: 1 }));
+      return Response.json({ key: 'AAAA1111', version: 4 });
+    });
+    const text = await run('zotero_trash_item', { keys: ['AAAA1111'] });
+    expect(text).toContain('trashed AAAA1111');
+    const patch = calls.find((c) => c.method === 'PATCH');
+    expect(patch?.body).toEqual({ deleted: 1 });
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('delete issues DELETE, not a PATCH', async () => {
+    stubFetch((call) => {
+      if (call.method === 'DELETE') return noContent();
+      if (isReadBack(call)) return list();
+      return Response.json({ key: 'AAAA1111', version: 4 });
+    });
+    await run('zotero_delete_item', { keys: ['AAAA1111'], confirm: 'AAAA1111' });
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(true);
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('a trash that read-back shows is not in the trash is a reported failure', async () => {
+    stubFetch((call) => {
+      if (call.method === 'PATCH') return noContent();
+      if (isReadBack(call)) return list(item('AAAA1111'));
+      return Response.json({ key: 'AAAA1111', version: 4 });
+    });
+    const message = await rejection(run('zotero_trash_item', { keys: ['AAAA1111'] }));
+    expect(message).toContain('0 succeeded, 1 failed');
+    expect(message).toContain('not in the trash');
+  });
+
+  it('restore PATCHes {"deleted":0} and checks the item left the trash', async () => {
+    stubFetch((call) => {
+      if (call.method === 'PATCH') return noContent();
+      if (isReadBack(call)) return list(item('AAAA1111'));
+      return Response.json({ key: 'AAAA1111', version: 4 });
+    });
+    const text = await run('zotero_restore_item', { keys: ['AAAA1111'] });
+    expect(text).toContain('restored AAAA1111');
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ deleted: 0 });
+  });
+
+  it('a restore that read-back shows is still trashed is a reported failure', async () => {
+    stubFetch((call) => {
+      if (call.method === 'PATCH') return noContent();
+      if (isReadBack(call)) return list(item('AAAA1111', { deleted: 1 }));
+      return Response.json({ key: 'AAAA1111', version: 4 });
+    });
+    expect(await rejection(run('zotero_restore_item', { keys: ['AAAA1111'] }))).toContain('still in the trash');
+  });
+
+  it('a failed read-back request makes the write unverified, hence a failure', async () => {
+    stubFetch((call) => {
+      if (call.method === 'PATCH') return noContent();
+      if (isReadBack(call)) return new Response('boom', { status: 500 });
+      return Response.json({ key: 'AAAA1111', version: 4 });
+    });
+    const message = await rejection(run('zotero_trash_item', { keys: ['AAAA1111'] }));
+    expect(message).toContain('read-back failed');
+  });
+});
+
+describe('collections', () => {
+  it('creates a collection and reads it back', async () => {
+    stubFetch((call) => {
+      if (call.method === 'POST') return Response.json({ success: { '0': 'COLL1111' }, failed: {} });
+      return list({
+        key: 'COLL1111',
+        version: 1,
+        data: { key: 'COLL1111', name: 'Thesis', parentCollection: 'PARENT01' },
+      });
+    });
+    const text = await run('zotero_create_collection', { name: 'Thesis', parentCollection: 'PARENT01' });
+    expect(text).toContain('created COLL1111');
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual([{ name: 'Thesis', parentCollection: 'PARENT01' }]);
+    const read = calls.find((c) => isReadBack(c, 'collections'));
+    expect(read?.url.searchParams.get('collectionKey')).toBe('COLL1111');
+  });
+
+  it('fetches the version before updating a collection, then verifies the rename', async () => {
+    stubFetch((call) => {
+      if (call.method === 'PATCH') return noContent();
+      if (isReadBack(call, 'collections')) {
+        return list({
+          key: 'COLL1111',
+          version: 8,
+          data: { key: 'COLL1111', name: 'Renamed', parentCollection: false },
+        });
+      }
+      return Response.json({ key: 'COLL1111', version: 7, data: { key: 'COLL1111', version: 7, name: 'Old' } });
+    });
+    const text = await run('zotero_update_collection', { key: 'COLL1111', name: 'Renamed' });
+    expect(text).toContain('updated COLL1111');
+    expect(calls.map((c) => c.method)).toEqual(['GET', 'PATCH', 'GET']);
+    expect(calls[1]?.headers.get('If-Unmodified-Since-Version')).toBe('7');
+    expect(calls[1]?.body).toEqual({ name: 'Renamed' });
+  });
+
+  it('rejects an update with nothing to change before any request', async () => {
+    stubFetch(() => Response.json({}));
+    expect(await rejection(run('zotero_update_collection', { key: 'COLL1111' }))).toContain('at least one');
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('argument validation (no request is ever made)', () => {
+  const fiftyOne = Array.from({ length: 51 }, (_, i) => `KEY${String(i).padStart(5, '0')}`);
+
+  const cases: [string, string, Record<string, unknown>, string][] = [
+    ['create: 51 items', 'zotero_create_item', { items: fiftyOne.map(() => ({ itemType: 'book' })) }, 'at most 50'],
+    ['create: empty array', 'zotero_create_item', { items: [] }, 'non-empty array'],
+    ['create: item not an object', 'zotero_create_item', { items: ['book'] }, 'must be an object'],
+    ['create: missing itemType', 'zotero_create_item', { items: [{ title: 'x' }] }, 'itemType'],
+    ['create: tags not an array', 'zotero_create_item', { items: [{ itemType: 'book', tags: 'x' }] }, 'tags'],
+    [
+      'update: 51 items',
+      'zotero_update_item',
+      { items: fiftyOne.map((key) => ({ key, fields: { title: 'x' } })) },
+      'at most 50',
+    ],
+    ['update: empty array', 'zotero_update_item', { items: [] }, 'non-empty array'],
+    ['update: non-string key', 'zotero_update_item', { items: [{ key: 123, fields: { title: 'x' } }] }, 'key'],
+    ['update: empty fields', 'zotero_update_item', { items: [{ key: 'AAAA1111', fields: {} }] }, 'fields'],
+    [
+      'update: bad version',
+      'zotero_update_item',
+      { items: [{ key: 'AAAA1111', fields: { a: 1 }, version: 'x' }] },
+      'version',
+    ],
+    ['trash: 51 keys', 'zotero_trash_item', { keys: fiftyOne }, 'at most 50'],
+    ['trash: empty array', 'zotero_trash_item', { keys: [] }, 'non-empty array'],
+    ['trash: non-string key', 'zotero_trash_item', { keys: [42] }, 'non-empty strings'],
+    ['trash: empty-string key', 'zotero_trash_item', { keys: [''] }, 'non-empty strings'],
+    ['trash: keys not an array', 'zotero_trash_item', { keys: 'AAAA1111' }, 'non-empty array'],
+    ['trash: duplicate keys', 'zotero_trash_item', { keys: ['AAAA1111', 'AAAA1111'] }, 'duplicate'],
+    ['restore: non-string key', 'zotero_restore_item', { keys: [null] }, 'non-empty strings'],
+    ['delete: 51 keys', 'zotero_delete_item', { keys: fiftyOne, confirm: fiftyOne.join(',') }, 'at most 50'],
+    ['delete: non-string key', 'zotero_delete_item', { keys: [7], confirm: '7' }, 'non-empty strings'],
+    ['create collection: no name', 'zotero_create_collection', {}, 'name'],
+    ['create collection: name not a string', 'zotero_create_collection', { name: 5 }, 'name'],
+    [
+      'create collection: parent not a string',
+      'zotero_create_collection',
+      { name: 'x', parentCollection: 5 },
+      'parentCollection',
+    ],
+    ['update collection: no key', 'zotero_update_collection', { name: 'x' }, 'key'],
+    ['delete collection: non-string key', 'zotero_delete_collection', { key: 9, confirm: '9' }, 'key'],
+  ];
+
+  for (const [label, name, args, expected] of cases) {
+    it(`${label}`, async () => {
+      stubFetch(() => Response.json({}));
+      expect(await rejection(run(name, args))).toContain(expected);
+      expect(calls).toHaveLength(0);
+    });
+  }
+});

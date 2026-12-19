@@ -33,6 +33,28 @@ if (!token) {
   process.exit(1);
 }
 
+const READ_TOOLS = [
+  'zotero_search',
+  'zotero_get_item',
+  'zotero_citation',
+  'zotero_fulltext',
+  'zotero_collections',
+  'zotero_tags',
+];
+
+const WRITE_TOOLS = [
+  'zotero_create_item',
+  'zotero_update_item',
+  'zotero_trash_item',
+  'zotero_restore_item',
+  'zotero_delete_item',
+  'zotero_create_collection',
+  'zotero_update_collection',
+  'zotero_delete_collection',
+];
+
+const EXPECTED_TOOLS = [...READ_TOOLS, ...WRITE_TOOLS];
+
 let failed = 0;
 function check(name, condition, detail = '') {
   if (condition) {
@@ -113,7 +135,13 @@ check('initialize advertises tools capability', Boolean(init.json?.result?.capab
 // 4. Tool listing.
 const list = await rpc('tools/list', {});
 const tools = list.json?.result?.tools ?? [];
-check('tools/list returns the six tools', tools.length === 6, tools.map((tool) => tool.name).join(', '));
+const toolNames = tools.map((tool) => tool.name);
+const missingTools = EXPECTED_TOOLS.filter((name) => !toolNames.includes(name));
+check(
+  'tools/list lists the full CRUDL surface',
+  missingTools.length === 0,
+  missingTools.length > 0 ? `missing: ${missingTools.join(', ')}` : `${toolNames.length} tools`,
+);
 check(
   'every tool declares an object schema',
   tools.every((tool) => tool.inputSchema?.type === 'object'),
@@ -228,7 +256,8 @@ check('zotero_tags lists tags', /tag/.test(tags.text), tags.text.split('\n')[0])
   );
   check(
     'modern tools/list works without initialize',
-    (modernList.json?.result?.tools ?? []).length === 6 && modernList.json?.result?.resultType === 'complete',
+    (modernList.json?.result?.tools ?? []).length === EXPECTED_TOOLS.length &&
+      modernList.json?.result?.resultType === 'complete',
   );
 
   const modernCall = await post(

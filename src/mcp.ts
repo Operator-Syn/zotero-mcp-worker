@@ -29,13 +29,16 @@ const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
 const META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
 
 const INSTRUCTIONS = [
-  'Read-only access to a Zotero library through the Zotero Web API.',
+  'Read and write access to a Zotero library through the Zotero Web API.',
   '',
-  'Start with zotero_search to find items (it returns stable item keys), then zotero_get_item for a full record,',
-  'zotero_citation for a rendered bibliography entry, or zotero_fulltext to read the indexed PDF text.',
-  'zotero_collections and zotero_tags exist to scope a search.',
+  'Reading: zotero_search returns stable item keys; zotero_get_item gives a full record; zotero_citation renders a',
+  'bibliography entry; zotero_fulltext reads the indexed PDF text; zotero_collections and zotero_tags scope a search.',
   'Never invent a citation: render it with zotero_citation from the record.',
-  'Nothing here writes to the library.',
+  '',
+  'Writing: zotero_create_item and zotero_update_item take up to 50 objects per call; zotero_trash_item is the normal',
+  'removal and zotero_restore_item undoes it; zotero_delete_item is PERMANENT and unrecoverable, and refuses unless its',
+  'confirm argument matches the key list exactly. Collection create/update/delete work the same way.',
+  'Every write is versioned: an update with an explicit version fails rather than overwriting a concurrent edit.',
 ].join(' ');
 
 interface JsonRpcRequest {

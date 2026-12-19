@@ -1,10 +1,23 @@
 # Copy to .dev.vars for `wrangler dev`. Never commit the real file.
 #
-# Zotero Web API key with read access to the target library:
+# Zotero Web API key for the target library:
 #   https://www.zotero.org/settings/keys
-# Keep the key read-only. This server issues GET requests only.
+# The key now needs WRITE scope: this server can create, update, trash and
+# permanently delete items and collections. Grant write access only to the
+# library you intend to expose, because a leaked token can modify that library.
 ZOTERO_API_KEY=replace-with-zotero-web-api-key
 
 # Bearer token this Worker requires on every /mcp request.
 # Generate with: openssl rand -hex 32
 MCP_AUTH_TOKEN=replace-with-a-long-random-token
+
+# --- Write behaviour -------------------------------------------------------
+# Writes are OFF when ZOTERO_WRITE_ENABLED is the string "false". The six read
+# tools keep working in that state and every write tool refuses, so it is the
+# supported way to run this Worker against a shared group library.
+ZOTERO_WRITE_ENABLED=true
+
+# Write requests in flight at once, and objects per batched write request.
+# ZOTERO_MAX_BATCH must never exceed 50, which is the API's per-request cap.
+ZOTERO_MAX_CONCURRENCY=6
+ZOTERO_MAX_BATCH=50
