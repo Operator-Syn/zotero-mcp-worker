@@ -5,21 +5,22 @@ Remote MCP server for a Zotero library, on Cloudflare Workers.
 ## Before you change anything
 
 - Workers APIs and limits move. Retrieve current docs; do not answer from memory. Start at https://developers.cloudflare.com/workers/ and https://modelcontextprotocol.io/specification/latest.
-- Run `npx wrangler types` after editing bindings in `wrangler.jsonc`, so `worker-configuration.d.ts` matches reality. Secrets are declared in `src/env.d.ts` because generation order would otherwise decide whether they typecheck.
+- Run `bunx wrangler types` after editing bindings in `wrangler.jsonc`, so `worker-configuration.d.ts` matches reality. Secrets are declared in `src/env.d.ts` because generation order would otherwise decide whether they typecheck.
+- **This project is bun, not npm.** Dependencies, scripts and one-off CLIs go through `bun install`, `bun run <script>` and `bunx <cli>`. There is no `package-lock.json`; `bun.lock` is the lockfile and it is committed.
 
 ## Commands
 
 | Command                | Purpose                                                                               |
 | ---------------------- | ------------------------------------------------------------------------------------- |
-| `npm run dev`          | Local Worker on http://127.0.0.1:8787                                                 |
-| `npm test`             | Vitest inside the real Workers runtime (workerd), ~1s                                 |
-| `npm run lint`         | Biome lint + format check (`npm run lint:fix` applies fixes)                          |
-| `npm run verify`       | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
-| `npm run verify:write` | Create/update/trash/restore/delete round trip; opt-in, one library at a time          |
-| `npm run typecheck`    | `tsc --noEmit`                                                                        |
-| `npm run check`        | typecheck + lint + tests                                                              |
-| `npm run cf-typegen`   | Regenerate `worker-configuration.d.ts`                                                |
-| `npm run deploy`       | Publish to Cloudflare                                                                 |
+| `bun run dev`          | Local Worker on http://127.0.0.1:8787                                                 |
+| `bun run test`         | Vitest inside the real Workers runtime (workerd), ~1s                                 |
+| `bun run lint`         | Biome lint + format check (`bun run lint:fix` applies fixes)                          |
+| `bun run verify`       | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
+| `bun run verify:write` | Create/update/trash/restore/delete round trip; opt-in, one library at a time          |
+| `bun run typecheck`    | `tsc --noEmit`                                                                        |
+| `bun run check`        | typecheck + lint + tests                                                              |
+| `bun run cf-typegen`   | Regenerate `worker-configuration.d.ts`                                                |
+| `bun run deploy`       | Publish to Cloudflare                                                                 |
 
 ## Invariants
 
@@ -38,13 +39,13 @@ Remote MCP server for a Zotero library, on Cloudflare Workers.
 
 ## Verifying a change
 
-Three levels, cheapest first. `npm run check` runs on every change; the end-to-end level you run depends on what you touched.
+Three levels, cheapest first. `bun run check` runs on every change; the end-to-end level you run depends on what you touched.
 
 | Level                | Command                | What it proves                                                                     | Needs                                                   |
 | -------------------- | ---------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Unit and protocol    | `npm run check`        | types, lint, request path and tool shaping inside workerd, ~2s                     | nothing                                                 |
-| Read-only end-to-end | `npm run verify`       | the real Zotero read integration, the 20-tool catalogue and the protocol edges     | a running endpoint plus a real key                      |
-| Write end-to-end     | `npm run verify:write` | create → read back → update → trash → restore → permanent delete on a live library | a running endpoint, a write-scoped key, a named library |
+| Unit and protocol    | `bun run check`        | types, lint, request path and tool shaping inside workerd, ~2s                     | nothing                                                 |
+| Read-only end-to-end | `bun run verify`       | the real Zotero read integration, the 20-tool catalogue and the protocol edges     | a running endpoint plus a real key                      |
+| Write end-to-end     | `bun run verify:write` | create → read back → update → trash → restore → permanent delete on a live library | a running endpoint, a write-scoped key, a named library |
 
 A green `check` says nothing about upstream behaviour; a green `verify` says nothing about writes; neither replaces the other. `verify` also asserts the tool catalogue and the routing surface: 20 tools, every one declaring `library` as an optional string, and `zotero_libraries` naming at least the account library with a permissions block. `verify:write` mutates real data, so it refuses to start unless it is told `--allow-write` and which library it is writing to. A personal library needs `--library user`; a group must be named explicitly (`--library <id|name>`), must resolve through `zotero_libraries`, and additionally needs `--allow-group-write`. The script prints the library it resolved before the first write, and every tool call it makes names that library explicitly, so the deployment default never decides where a write lands. Never write to a group by default: a bad run there damages records other people can see.
 
