@@ -183,7 +183,8 @@ apps/mcp/                 the deployed Worker (@zmcp/mcp)
   src/zotero.ts           Zotero Web API client: library discovery and routing, GET reads, versioned batched writes
   src/shape.ts            record types and LLM-friendly formatting
   src/render.ts           client for the external PDF page renderer
-  tests/                  the workerd suite, including the shared layer's tests
+  tests/                  this Worker's behaviour, in workerd
+  docs/                   how to run the two end-to-end checks
   scripts/verify.mjs      end-to-end read checks and the routing surface, over real HTTP
   scripts/verify-write.mjs end-to-end CRUDL checks, opt-in, one library at a time
   wrangler.jsonc          bindings, vars, secrets, D1 migrations directory, canonical route
@@ -191,9 +192,14 @@ packages/core/            request-time logic both Workers need (@zmcp/core)
   src/crypto.ts           AES-GCM credential crypto with the tenant id as AAD
   src/tenants.ts          prepared D1 statements for accounts, tenants, credentials and usage
   src/reach.ts            pure selector -> library resolution against the key's reachable set
+  tests/                  crypto, reach and the D1 repository, in workerd with a real database
+  docs/                   the schema and why it is applied once
   migrations/             the D1 schema, append-only once applied remotely
 apps/dashboard/           scaffold: sessions, the Connect page, terms, usage
 apps/landing/             scaffold: homepage, terms, privacy policy
+docs/planning/            the milestone plan and the M0 evidence; material that spans the workspaces
 ```
+
+Every workspace carries its own `AGENTS.md`, `tests/` and `docs/`. A test sits beside the code it exercises — `packages/core/tests` for a shared module, `apps/mcp/tests` for the Worker — and the root `bun run check` runs both suites.
 
 `@zmcp/core` is TypeScript source with no build step: both Workers import it directly, and the root `bun.lock` is the only lockfile.
