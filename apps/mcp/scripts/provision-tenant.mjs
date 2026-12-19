@@ -452,7 +452,13 @@ export async function runProvision(options = {}) {
     const { keyring, versions } = parseKeyring(env.ZOTERO_KEYRING);
     const keyVersion = selectKeyVersion(versions, parsed.keyVersion);
 
-    const zoteroKey = (await readTextFile(keyFile)).trim();
+    let keyText;
+    try {
+      keyText = await readTextFile(keyFile);
+    } catch {
+      throw new Refusal(`--key-file ${keyFile} is not readable`);
+    }
+    const zoteroKey = keyText.trim();
     if (!ZOTERO_KEY_PATTERN.test(zoteroKey)) {
       throw new Refusal('the key file does not contain one Zotero Web API key');
     }
@@ -484,7 +490,14 @@ export async function runProvision(options = {}) {
       };
     }
 
-    const token = (await readTextFile(required(parsed.tokenFile, '--token-file'))).trim();
+    const tokenFile = required(parsed.tokenFile, '--token-file');
+    let tokenText;
+    try {
+      tokenText = await readTextFile(tokenFile);
+    } catch {
+      throw new Refusal(`--token-file ${tokenFile} is not readable`);
+    }
+    const token = tokenText.trim();
     if (token.length < TOKEN_MIN_LENGTH || token.length > TOKEN_MAX_LENGTH) {
       throw new Refusal(
         `the token file must hold ${TOKEN_MIN_LENGTH}-${TOKEN_MAX_LENGTH} characters (openssl rand -hex 32 makes 64)`,

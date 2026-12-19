@@ -21,8 +21,11 @@ const db = env.DB as D1Database;
 
 const TENANT = 'pilot-tenant';
 const USER_ID = '424242';
-/** 24 alphanumerics, the shape of a Zotero Web API key. */
-const ZOTERO_KEY = 'A1b2C3d4E5f6G7h8I9j0K1l2';
+/**
+ * A shape that appears nowhere else in the output, so the "no plaintext key"
+ * assertion is the only line that can fail when the script leaks it.
+ */
+const ZOTERO_KEY = 'zz9secretkey1234567890';
 const TOKEN = 'f'.repeat(64);
 const NOW = '2026-12-20T09:00:00.000Z';
 
@@ -225,6 +228,32 @@ describe('provision-tenant', () => {
 
     const tokenCount = await db.prepare('SELECT COUNT(*) AS count FROM tenant_tokens').first<{ count: number }>();
     expect(tokenCount?.count).toBe(0);
+  });
+
+  it('refuses a token outside the 32-512 character window', async () => {
+    for (const token of ['a'.repeat(31), 'a'.repeat(513)]) {
+      const result = await run({ files: { [TOKEN_PATH]: token } });
+
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout).not.toContain('INSERT');
+      expect(result.stderr).toContain('the token file must hold 32-512 characters');
+      expect(result.stderr).toContain('openssl rand -hex 32 makes 64');
+      expect(result.stderr.trim().split('\n')).toHaveLength(1);
+    }
+  });
+
+  it('refuses an unreadable key or token file instead of failing unexpectedly', async () => {
+    const key = await run({ omit: [KEY_PATH] });
+    expect(key.exitCode).toBe(2);
+    expect(key.stdout).toBe('');
+    expect(key.stderr).toContain(`--key-file ${KEY_PATH} is not readable`);
+    expect(key.stderr.trim().split('\n')).toHaveLength(1);
+
+    const token = await run({ omit: [TOKEN_PATH] });
+    expect(token.exitCode).toBe(2);
+    expect(token.stdout).toBe('');
+    expect(token.stderr).toContain(`--token-file ${TOKEN_PATH} is not readable`);
+    expect(token.stderr.trim().split('\n')).toHaveLength(1);
   });
 
   it('refuses a missing or malformed tenant id, one line at a time', async () => {
