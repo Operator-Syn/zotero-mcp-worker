@@ -484,6 +484,8 @@ function tenantAccess(userWrite: boolean, groupWrite: boolean): ZoteroAccess {
     apiKey: 'tenant-a-key',
     tenantId: 'tenant-a',
     keyVersion: 1,
+    // The gate always states this; omission now fails closed at every layer.
+    writesOptIn: true,
     reach: {
       userID: '111',
       access: {

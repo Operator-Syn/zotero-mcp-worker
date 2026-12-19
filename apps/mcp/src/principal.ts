@@ -231,6 +231,9 @@ export async function authorizeTenantRequest(request: Request, env: Env): Promis
     apiKey: decrypted.plaintext,
     tenantId: tenant.id,
     keyVersion: credential.keyVersion,
+    // Stated explicitly so no caller can read absence as permission: the tool
+    // and client write guards require literally `true`.
+    writesOptIn: tenant.writesOptIn === true,
     writeConcurrency: resolveWriteConcurrency(env),
   };
 

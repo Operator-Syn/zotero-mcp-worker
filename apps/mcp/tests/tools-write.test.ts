@@ -666,9 +666,12 @@ const TENANT_KEY = 'tenant-a-key';
 
 /** A tenant key reaching its own library and group 222, with the grants a case needs. */
 function tenantAccess(
-  options: { userWrite?: boolean; groupWrite?: boolean; writesOptIn?: boolean } = {},
+  options: { userWrite?: boolean; groupWrite?: boolean; writesOptIn?: boolean | 'absent' } = {},
 ): ZoteroAccess {
-  const { userWrite = true, groupWrite = true, writesOptIn } = options;
+  // Opted in by default: the grant and confirm cases are not about opt-in, and
+  // an access without the field now fails closed. Pass `false` to pin a
+  // refusal and `'absent'` to pin the omission the gate-bypass caller produces.
+  const { userWrite = true, groupWrite = true, writesOptIn = true } = options;
   const access: ZoteroAccess = {
     mode: 'tenant',
     apiKey: TENANT_KEY,
@@ -684,7 +687,7 @@ function tenantAccess(
       groups: [{ id: TENANT_GROUP, name: 'Shared Lab' }],
     },
   };
-  if (writesOptIn !== undefined) access.writesOptIn = writesOptIn;
+  if (writesOptIn !== 'absent') access.writesOptIn = writesOptIn;
   return access;
 }
 
@@ -791,6 +794,25 @@ describe('the tenant write opt-in is pinned at the tool layer', () => {
     const text = await runAs('zotero_trash_item', { keys: ['AAAA1111'] }, tenantAccess({ writesOptIn: true }));
     expect(text).toContain('trashed AAAA1111');
   });
+});
+
+describe('a tenant access with no write opt-in fails closed at the tool layer', () => {
+  // The gate always sets the field, so this is the shape a caller that bypasses
+  // `authorizeTenantRequest` builds by hand. The key grants write on both
+  // libraries here: absence alone must refuse, with the gate's own wording.
+  for (const name of WRITE_TOOLS) {
+    it(`${name} refuses when the access omits writesOptIn, and sends nothing`, async () => {
+      stubFetch(() => {
+        throw new Error(`a refused write must not reach Zotero (${name})`);
+      });
+
+      const message = await rejection(runAs(name, VALID_ARGS[name] ?? {}, tenantAccess({ writesOptIn: 'absent' })));
+
+      expect(message).toBe('Write refused: writes are not enabled for this account.');
+      expect(writeCalls()).toHaveLength(0);
+      expect(calls).toHaveLength(0);
+    });
+  }
 });
 
 describe('permanent delete keeps its exact confirm in tenant mode', () => {

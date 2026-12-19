@@ -276,6 +276,22 @@ describe('tenancy on: a valid principal', () => {
       expect(garbage.access.writeConcurrency).toBe(6);
     }
   });
+
+  it('states the tenant write opt-in on the access explicitly, in both directions', async () => {
+    await seedTenant({ credential: 'plain', writesOptIn: false });
+    await seedTenant({ tenantId: 'tenant-b', token: 'tenant-b-token', credential: 'plain', writesOptIn: true });
+    stubMetadataOnly();
+
+    // A read is allowed for both, so the access each tenant gets back is
+    // observable: omission would let a gate-bypassing caller write by default.
+    const unopted = await authorizeTenantRequest(toolCall('zotero_search', {}), tenancyEnv());
+    const opted = await authorizeTenantRequest(toolCall('zotero_search', {}, 'tenant-b-token'), tenancyEnv());
+
+    expect(unopted.ok).toBe(true);
+    expect(opted.ok).toBe(true);
+    if (unopted.ok) expect(unopted.access).toHaveProperty('writesOptIn', false);
+    if (opted.ok) expect(opted.access).toHaveProperty('writesOptIn', true);
+  });
 });
 
 describe('refusals before dispatch', () => {
