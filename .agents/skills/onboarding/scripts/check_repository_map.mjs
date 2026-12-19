@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+/**
+ * Read-only checker for this repository's onboarding skill.
+ *
+ *   node check_repository_map.mjs [--root <repo>]
+ *
+ * Verifies two things and exits non-zero on either:
+ *   1. every repository path indexed in references/repository-map.md exists
+ *      and is tracked (paths git ignores are local artefacts and are skipped)
+ *   2. every document and source file this project requires an onboarding
+ *      reader to be routed to is named in the map and tracked
+ *
+ * Resolution is from this file's own location, so it runs from any working
+ * directory. No dependencies, no network, no writes.
+ */
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// <repo>/.agents/skills/onboarding
+const SKILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+// Coverage rules, derived from this repository's actual layout. A path here
+// must be named in the map and tracked, so an untracked file cannot silently
+// satisfy the rule.
+const REQUIRED = [
+  // Governing instructions and overview
+  'AGENTS.md',
+  'README.md',
+  // Declared intent (not status)
+  'docs/planning/01-milestones.md',
+  // Build and toolchain
+  'package.json',
+  'bun.lock',
+  'wrangler.jsonc',
+  'tsconfig.json',
+  'vitest.config.ts',
+  'biome.json',
+  '.dev.vars.example',
+  // Entry points
+  'src/index.ts',
+  'src/mcp.ts',
+  'src/tools.ts',
+  'src/zotero.ts',
+  'src/shape.ts',
+  'src/render.ts',
+  'src/env.d.ts',
+  // Checks
+  'scripts/verify.mjs',
+  'scripts/verify-write.mjs',
+];
+
+function argRoot() {
+  const at = process.argv.indexOf('--root');
+  if (at !== -1 && process.argv[at + 1]) return resolve(process.argv[at + 1]);
+  return resolve(SKILL_DIR, '..', '..', '..');
+}
+
+function git(root, args) {
+  try {
+    return execFileSync('git', ['-C', root, ...args], { stdio: 'pipe', timeout: 30_000 }).toString();
+  } catch {
+    return null;
+  }
+}
+
+const root = argRoot();
+
+if (!existsSync(join(root, 'package.json'))) {
+  console.error(`FAIL  no package.json at ${root} — wrong root? pass --root <repo>`);
+  process.exit(1);
+}
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+if (pkg.name !== 'zotero-mcp-worker') {
+  console.error(`FAIL  ${root} is "${pkg.name}", not zotero-mcp-worker — this skill is repo-specific`);
+  process.exit(1);
+}
+
+const gitRepo = git(root, ['rev-parse', '--git-dir']) !== null;
+const isTracked = (path) => git(root, ['ls-files', '--error-unmatch', path]) !== null;
+const isIgnored = (path) => git(root, ['check-ignore', '-q', path]) !== null;
+
+// A token is a repository path only if its first segment is something that
+// actually exists at the top of this checkout. That keeps `/health`,
+// `@cloudflare/vitest-plugin` and `SELF.fetch` out of the path set.
+const TOP = new Set(readdirSync(root));
+
+function toPath(token) {
+  if (token.includes('<') || token.includes('>')) return null; // placeholder
+  if (token.includes(' ')) return null;
+  if (token.startsWith('/')) return null; // URL path or route
+  if (/^[a-z]+:\/\//i.test(token)) return null; // URL
+  const bare = token.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, '');
+  if (!bare) return null;
+  const first = bare.split('/')[0];
+  if (!TOP.has(first)) return null;
+  return bare;
+}
+
+const mapPath = join(SKILL_DIR, 'references', 'repository-map.md');
+if (!existsSync(mapPath)) {
+  console.error(`FAIL  missing ${mapPath}`);
+  process.exit(1);
+}
+const mapText = readFileSync(mapPath, 'utf8');
+
+const indexed = new Set();
+for (const match of mapText.matchAll(/`([^`\n]+)`/g)) {
+  const path = toPath(match[1].trim());
+  if (path) indexed.add(path);
+}
+
+const problems = [];
+
+for (const path of [...indexed].sort()) {
+  if (gitRepo && isIgnored(path)) continue; // private or generated: not part of the contract
+  const abs = join(root, path);
+  if (!existsSync(abs)) {
+    problems.push(`indexed path does not exist: ${path}`);
+    continue;
+  }
+  if (statSync(abs).isDirectory()) continue;
+  if (gitRepo && !isTracked(path)) problems.push(`indexed path is not tracked by git: ${path}`);
+}
+
+for (const required of REQUIRED) {
+  if (!mapText.includes(required)) {
+    problems.push(`required document or source not indexed in the map: ${required}`);
+    continue;
+  }
+  if (!existsSync(join(root, required))) {
+    problems.push(`required path missing from the checkout: ${required}`);
+    continue;
+  }
+  if (gitRepo && !isTracked(required)) problems.push(`required path exists but is untracked: ${required}`);
+}
+
+const skill = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf8');
+for (const needle of ['Scope check', 'references/repository-map.md', 'docs/planning']) {
+  if (!skill.includes(needle)) problems.push(`SKILL.md no longer covers: ${needle}`);
+}
+
+if (problems.length) {
+  for (const problem of problems) console.error(`FAIL  ${problem}`);
+  console.error(`\n${problems.length} problem(s): the onboarding map does not match the checkout`);
+  process.exit(1);
+}
+
+console.log(`ok: ${indexed.size} indexed paths exist${gitRepo ? ' and are tracked' : ''}`);
+console.log(`ok: ${REQUIRED.length} required documents and sources are indexed`);
+console.log(`root: ${root}`);
