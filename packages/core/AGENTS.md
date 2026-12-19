@@ -2,6 +2,8 @@
 
 Request-time logic both Workers need. `apps/mcp` calls it today; `apps/dashboard` will call the same functions, because the Worker resolves reach and decrypts credentials per request and cannot import from another app.
 
+Shared rules — take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`, keep secrets out of the repository — are owned by the root `AGENTS.md`; this file only adds what this package enforces.
+
 ## What it owns
 
 - `src/crypto.ts` — AES-256-GCM encrypt/decrypt of a Zotero key at rest.

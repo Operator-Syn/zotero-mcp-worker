@@ -15,6 +15,8 @@ Before editing files for a substantial task:
 
 The public site: one homepage today, terms and privacy to follow. TanStack Start rendered on a Cloudflare Worker, styled with Tailwind v4, strict TypeScript throughout.
 
+Shared rules — take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`, keep secrets out of the repository — are owned by the root `AGENTS.md`; this file only adds what this workspace enforces.
+
 ## Rules it enforces
 
 - **It binds no secret.** A landing page that needs one means the split went wrong. `wrangler.jsonc` has no bindings and no `vars`.

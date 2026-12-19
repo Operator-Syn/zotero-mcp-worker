@@ -2,6 +2,8 @@
 
 This workspace owns nothing yet. It exists so the dashboard's first code lands in the place it will keep, not at the repository root.
 
+Shared rules — take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`, keep secrets out of the repository — are owned by the root `AGENTS.md`; this file only adds what the dashboard enforces.
+
 ## What it will own
 
 - The user-facing app: sign-in and session handling for our users.
