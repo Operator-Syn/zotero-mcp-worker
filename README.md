@@ -10,7 +10,7 @@ So this Worker sits in the middle: it holds a Zotero **Web API** key as a secret
 
 ## Tools
 
-Eighteen tools: ten read, eight write.
+Nineteen tools: eleven read, eight write.
 
 ### Read
 
@@ -22,16 +22,17 @@ Eighteen tools: ten read, eight write.
 | `zotero_list_children`   | Child items of one item: attachments by key/filename/type/link mode, notes by key plus the first 200 characters of text     |
 | `zotero_get_note`        | A note's full text: readable plain text by default (`format: text`), or the stored HTML untouched (`format: html`)          |
 | `zotero_get_annotations` | A PDF attachment's highlights and page notes: type, colour, page label/index, quoted text and comment                       |
+| `zotero_download_pdf`    | Store a copy of a PDF attachment in the server's own R2 bucket; returns the object key and size, never the bytes            |
 | `zotero_citation`        | Render bibliography entries + in-text citations in any CSL style, from the records                                          |
 | `zotero_fulltext`        | Read Zotero's indexed PDF text for an item or attachment, with an explicit truncation marker                                |
 | `zotero_collections`     | List collections with keys and item counts                                                                                  |
 | `zotero_tags`            | List tags with item counts, most used first                                                                                 |
 
-Reads issue `GET` only, and every read tool is annotated `readOnlyHint: true`.
+Reads issue `GET` only, and every read tool is annotated `readOnlyHint: true`. `zotero_download_pdf` does store a copy — but in the server's own R2 bucket, keyed `pdfs/<library type>-<library id>/<attachmentKey>/<filename>`; that object is the only thing it writes, and nothing in Zotero changes. It refuses a linked (not imported) file, a non-PDF, bytes over 50 MB, a missing file (`404`) and a key without file read access (`403`), each with its own message, and it reports the stored size rather than returning the bytes.
 
 ### Choosing a library
 
-Every tool takes one optional `library` argument — all eighteen, read and write — so the library is chosen per call instead of being fixed at deploy time:
+Every tool takes one optional `library` argument — all nineteen, read and write — so the library is chosen per call instead of being fixed at deploy time:
 
 | `library`                               | Target                                                                                                                |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -67,13 +68,13 @@ Every write tool also takes the shared `library` argument, so a write names its 
 
 **Every modifying request is versioned.** Updates send `If-Unmodified-Since-Version`. Omitting it would be `428` and a stale version is `412`, so a concurrent edit cannot be silently clobbered — the write client re-reads the object and retries once, bounded.
 
-**Writes can be turned off.** Set `ZOTERO_WRITE_ENABLED="false"` and the Worker is read-only again: the ten read tools keep working and every write tool refuses. That switch is global — no `library` argument can narrow it — and it is the supported setting whenever the key reaches a library whose records you would not want changed.
+**Writes can be turned off.** Set `ZOTERO_WRITE_ENABLED="false"` and the Worker is read-only again: the eleven read tools keep working and every write tool refuses. That switch is global — no `library` argument can narrow it — and it is the supported setting whenever the key reaches a library whose records you would not want changed.
 
 **Annotations mark what is destructive.** See the table above; a permanent delete is distinguishable from a trash without reading the description.
 
 ## Setup
 
-1. **Create a Zotero Web API key** at <https://www.zotero.org/settings/keys> → _Create new private key_. Grant **write** access to every library you want the tools to be able to change: your own library, and each group. A group left at read-only is still listed by `zotero_libraries`, and its writes are then rejected by Zotero rather than by this Worker. A key without any write scope still serves the ten read tools. Note the numeric **userID** shown on the same page; it is the fallback for `ZOTERO_USER_ID` and the id used to look up groups.
+1. **Create a Zotero Web API key** at <https://www.zotero.org/settings/keys> → _Create new private key_. Grant **write** access to every library you want the tools to be able to change: your own library, and each group. A group left at read-only is still listed by `zotero_libraries`, and its writes are then rejected by Zotero rather than by this Worker. A key without any write scope still serves the eleven read tools. Note the numeric **userID** shown on the same page; it is the fallback for `ZOTERO_USER_ID` and the id used to look up groups.
 2. **Note the ids you will address.** Your own library → your userID, or just `user`. A group → `/groups` in the API; the group `id` is the numeric one, not the name. Once the key works, `zotero_libraries` lists both, which is the simplest way to see what a key can actually reach.
 3. **Install and set secrets:**
 
@@ -86,6 +87,7 @@ npx wrangler secret put MCP_AUTH_TOKEN   # openssl rand -hex 32
 ```
 
 4. **Set the default library in `wrangler.jsonc`** if you want one (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id); leave both unset and the default is the account's own library. `ZOTERO_USER_ID` is optional and only matters when the account id cannot be discovered from the key. Write support, write concurrency and batch size sit next to them: `ZOTERO_WRITE_ENABLED`, `ZOTERO_MAX_CONCURRENCY`, `ZOTERO_MAX_BATCH`. Then `npm run cf-typegen` if the bindings changed.
+5. **Create the PDF bucket** that `zotero_download_pdf` stores copies in: `npx wrangler r2 bucket create zotero-mcp-pdfs`. `wrangler.jsonc` binds it as `PDF_BUCKET`; the binding names a bucket that must already exist, it does not create one.
 
 ## Checks
 
@@ -98,9 +100,9 @@ npm run verify:write  # CRUDL round trip; mutates a real library, see below
 npm run check         # typecheck + lint + tests
 ```
 
-`npm test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/item-detail.test.ts` covers the children, note and annotation reads; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary.
+`npm test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/item-detail.test.ts` covers the children, note and annotation reads; `tests/pdf.test.ts` covers the PDF download and the R2 object it stores; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary.
 
-`scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration and the routing surface: the tool list must be exactly the eighteen documented tools, every one must declare `library` as an optional string, and `zotero_libraries` must list at least the account library with a permissions block.
+`scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration and the routing surface: the tool list must be exactly the nineteen documented tools, every one must declare `library` as an optional string, and `zotero_libraries` must list at least the account library with a permissions block.
 
 `scripts/verify-write.mjs` is the write-side equivalent: it creates an item under a unique `verif…` title prefix, reads it back, updates it, confirms the update landed, trashes it, confirms it is gone from search, restores it, confirms it is live again, then trashes and permanently deletes it — plus a collection create/rename/delete round trip. It also asserts the two safety properties that matter: a mismatched `confirm` is refused, and a refused delete leaves the item in place.
 
@@ -126,7 +128,7 @@ Kept deliberately small:
 | `@biomejs/biome`            | One tool for lint and format, no plugin graph to maintain.                                               |
 | `typescript`                | Types over the Worker source and tests.                                                                  |
 
-Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~250 lines with every rule visible, verified against the spec, and dual-era support in the SDK would need auditing first), `zod` (hand-written argument checks return better messages to the model for eighteen tools), and `hono` (two routes). None of them solved a problem this server has.
+Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~250 lines with every rule visible, verified against the spec, and dual-era support in the SDK would need auditing first), `zod` (hand-written argument checks return better messages to the model for nineteen tools), and `hono` (two routes). None of them solved a problem this server has.
 
 `scripts/verify.mjs` asserts behaviour, not just status codes: it checks that auth is enforced, the handshake negotiates, the read tools are listed, `zotero_libraries` reports the account library and a permissions block, every tool accepts `library`, a search returns real item keys, a record round-trips, a citation renders, indexed full text comes back, and that unknown tools, unknown methods, a bad protocol version and `GET /mcp` fail the way the spec says they should. Point it at a deployment by passing the URL: `node scripts/verify.mjs https://zotero-mcp.<subdomain>.workers.dev/mcp`.
 
@@ -148,7 +150,7 @@ On **claude.ai** (the connector belongs to your account, which is what Duet read
 1. Settings → **Connectors** → **Add custom connector**.
 2. URL: `https://zotero-mcp.syn-forge.com/mcp`
 3. Sign-in method: **API key** → send as `Authorization: Bearer <MCP_AUTH_TOKEN>`.
-4. Save, then ask Duet which tools it has from that connector. It should list the eighteen above, and `zotero_libraries` should show your own library plus every group the key can reach.
+4. Save, then ask Duet which tools it has from that connector. It should list the nineteen above, and `zotero_libraries` should show your own library plus every group the key can reach.
 
 ## Security notes
 

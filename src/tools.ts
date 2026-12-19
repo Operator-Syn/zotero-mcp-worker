@@ -1,9 +1,10 @@
 /**
- * Tool definitions and handlers. The ten read tools only ever GET. The eight
- * write tools never call fetch themselves: every mutation goes through the
- * write client in ./zotero, and every write is read back before it is reported.
- * Every tool resolves its target library once (the optional `library` argument)
- * and passes it explicitly to each client call.
+ * Tool definitions and handlers. The eleven read tools only ever GET from
+ * Zotero — one of them also stores a copy in the server's R2 bucket, which
+ * changes nothing upstream. The eight write tools never call fetch themselves:
+ * every mutation goes through the write client in ./zotero, and every write is
+ * read back before it is reported. Every tool resolves its target library once
+ * (the optional `library` argument) and passes it explicitly to each client call.
  */
 
 import {
@@ -36,6 +37,7 @@ import {
   type WriteOutcome,
   writesEnabled,
   zget,
+  zgetFile,
 } from './zotero';
 
 export interface ToolDefinition<A extends ToolAnnotations = ToolAnnotations> {
@@ -974,6 +976,112 @@ const getAnnotations: ToolDefinition<ReadToolAnnotations> = {
 };
 
 // ---------------------------------------------------------------------------
+// PDF storage. The download itself is a GET through the read client; the only
+// write is an object in the server's own R2 bucket, so nothing in Zotero moves.
+// ---------------------------------------------------------------------------
+
+/** One path segment of a filename: no separators, no control characters, bounded. */
+function objectFilename(filename: string | null | undefined, fallback: string): string {
+  const base = (filename ?? '').split(/[\\/]/).pop() ?? '';
+  const printable = Array.from(base, (char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return code < 0x20 || code === 0x7f ? '' : char;
+  }).join('');
+  const cleaned = printable.replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 120).trim();
+  return cleaned === '' ? `${fallback}.pdf` : cleaned;
+}
+
+const downloadPdf: ToolDefinition<ReadToolAnnotations> = {
+  name: 'zotero_download_pdf',
+  title: 'Store a copy of a Zotero PDF',
+  annotations: { ...READ_ONLY_HINTS, title: 'Store a copy of a Zotero PDF' },
+  description:
+    "Download a PDF attachment's bytes and store them in the server's own object storage (an R2 bucket), returning the object " +
+    'key and byte size instead of the file itself. This changes nothing in Zotero: the library record is untouched and the copy ' +
+    "is only in the server's storage, retrievable by key. The key is deterministic, so downloading the same attachment again " +
+    'overwrites the same object. Refuses a linked (not imported) file, a non-PDF attachment, a body over 50 MB, a missing file ' +
+    '(404) and a key without file read access (403), each with its own message.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      library: LIBRARY_SCHEMA,
+      attachmentKey: {
+        type: 'string',
+        description: 'Key of the PDF attachment item (itemType attachment), from zotero_list_children.',
+      },
+    },
+    required: ['attachmentKey'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
+    const attachmentKey = requireString(args, 'attachmentKey');
+
+    // The record decides whether a download is worth attempting at all: a bad
+    // key, a non-attachment, a non-PDF type and a link rather than a stored file
+    // are each reported here, before any bytes are requested.
+    const record = await zget<ZoteroItem>(
+      env,
+      library,
+      `/items/${encodeURIComponent(attachmentKey)}`,
+      { include: 'data' },
+      signal,
+    );
+    const data: ZoteroItemData = record.data.data;
+    if (!data || typeof data.itemType !== 'string') {
+      throw new Error(
+        `${attachmentKey} did not return an item record — pass a PDF attachment key from zotero_list_children`,
+      );
+    }
+    if (data.itemType !== 'attachment') {
+      throw new Error(
+        `${attachmentKey} is a ${data.itemType}, not an attachment. Call zotero_list_children with a parent item key to find ` +
+          'its attachment keys, then pass a PDF attachment key here.',
+      );
+    }
+
+    const label = data.filename ?? data.title ?? attachmentKey;
+    const declaredType = (data.contentType ?? '').toLowerCase();
+    if (!declaredType.includes('pdf')) {
+      throw new Error(
+        `Refused (415 unsupported media type): ${attachmentKey} (${label}) is ` +
+          `${data.contentType ? `"${data.contentType}"` : 'of unknown content type'}, not a PDF. Nothing was downloaded.`,
+      );
+    }
+
+    const linkMode = data.linkMode ?? '';
+    if (linkMode !== 'imported_file' && linkMode !== 'imported_url') {
+      throw new Error(
+        `${attachmentKey} is a ${linkMode || 'non-imported'} attachment: Zotero keeps only a link for it, not a stored file, ` +
+          'so there is nothing to download. Open it where it lives instead.',
+      );
+    }
+
+    const file = await zgetFile(env, library, attachmentKey, signal);
+    const filename = objectFilename(data.filename ?? data.title, attachmentKey);
+    const objectKey = `pdfs/${library.type}-${library.id}/${attachmentKey}/${filename}`;
+
+    await env.PDF_BUCKET.put(objectKey, file.bytes, {
+      httpMetadata: { contentType: file.contentType ?? 'application/pdf' },
+      customMetadata: { library: `${library.type}-${library.id}`, attachmentKey },
+    });
+
+    // Put is not confirmation: the object is read back before it is reported,
+    // and the size reported is the stored one.
+    const stored = await env.PDF_BUCKET.head(objectKey);
+    if (stored === null) {
+      throw new Error(`The upload reported success but ${objectKey} is not readable back — treat the copy as missing.`);
+    }
+
+    return [
+      `Stored ${filename} — ${stored.size} bytes, ${file.contentType ?? 'application/pdf'}.`,
+      `Object key: ${objectKey}`,
+      "This is a copy in the server's R2 bucket, retrievable by that key; nothing in Zotero changed.",
+    ].join('\n');
+  },
+};
+
+// ---------------------------------------------------------------------------
 // Write tools. Each one: kill switch -> validate -> (confirm) -> write through
 // the client -> read back -> report. None of them calls fetch itself.
 // ---------------------------------------------------------------------------
@@ -1413,6 +1521,7 @@ export const TOOLS: ToolDefinition[] = [
   listChildren,
   getNote,
   getAnnotations,
+  downloadPdf,
 ];
 
 export function findTool(name: string): ToolDefinition | undefined {

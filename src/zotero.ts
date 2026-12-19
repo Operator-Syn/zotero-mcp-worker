@@ -100,6 +100,136 @@ export async function zget<T>(
 }
 
 // ---------------------------------------------------------------------------
+// File reads. Zotero answers `/items/<key>/file` with a 302 to pre-signed S3
+// storage and Workers `fetch` follows that by default, so one call returns the
+// bytes. They are never handed back to a client: the size cap and the PDF
+// signature are checked here, and the caller decides where they are stored.
+// ---------------------------------------------------------------------------
+
+/** Cap on one downloaded attachment: 50 MB. Checked against Content-Length first, then enforced while reading. */
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+export interface ZoteroFile {
+  bytes: Uint8Array;
+  contentType: string | null;
+}
+
+/** `%PDF-` — the only evidence that a body is a PDF, whatever its label says. */
+const PDF_SIGNATURE = [0x25, 0x50, 0x44, 0x46, 0x2d];
+
+function isPdf(bytes: Uint8Array): boolean {
+  return PDF_SIGNATURE.every((byte, index) => bytes[index] === byte);
+}
+
+function tooLarge(key: string, size: number | null): Error {
+  return new Error(
+    `Refused: ${key}'s file ${size === null ? 'exceeds' : `declares ${size} bytes, over`} the ` +
+      `${MAX_FILE_BYTES} byte (50 MB) cap. Nothing was downloaded.`,
+  );
+}
+
+/** Read a response body, refusing once it passes the cap instead of buffering it whole. */
+async function readBounded(response: Response, key: string): Promise<Uint8Array> {
+  const declaredHeader = response.headers.get('content-length');
+  const declared = declaredHeader === null ? null : Number(declaredHeader);
+  if (declared !== null && Number.isFinite(declared) && declared > MAX_FILE_BYTES) {
+    // Do not await the cancel: its rejection (a stream that cannot be drained)
+    // must not replace the refusal we are about to report.
+    response.body?.cancel().catch(() => {});
+    throw tooLarge(key, declared);
+  }
+
+  const body = response.body;
+  if (body === null) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > MAX_FILE_BYTES) throw tooLarge(key, bytes.byteLength);
+    return bytes;
+  }
+
+  const reader = body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value === undefined) continue;
+    total += value.byteLength;
+    if (total > MAX_FILE_BYTES) {
+      await reader.cancel();
+      throw tooLarge(key, null);
+    }
+    parts.push(value);
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.byteLength;
+  }
+  return bytes;
+}
+
+/**
+ * The stored bytes of an attachment, refusing everything that is not a PDF of a
+ * sane size. A 404 means Zotero holds no file for the key (a link, or never
+ * uploaded) and a 403 means the key lacks file read access — both are reported
+ * as themselves, not as an empty body.
+ */
+export async function zgetFile(
+  env: Env,
+  library: LibraryTarget,
+  key: string,
+  signal?: AbortSignal,
+): Promise<ZoteroFile> {
+  if (!env.ZOTERO_API_KEY) {
+    throw new Error('ZOTERO_API_KEY is not configured on this Worker');
+  }
+
+  const url = `${API_ORIGIN}${libraryPrefix(library)}/items/${encodeURIComponent(key)}/file`;
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      'Zotero-API-Version': API_VERSION,
+      'Zotero-API-Key': env.ZOTERO_API_KEY,
+      Accept: 'application/pdf',
+    },
+    signal: signal ?? null,
+  });
+
+  if (!response.ok) {
+    if (response.status === 404) {
+      throw new Error(
+        `${key} has no stored file in Zotero (404). The attachment may be a link rather than a stored file, or its file was never uploaded. Nothing was downloaded.`,
+      );
+    }
+    if (response.status === 403) {
+      throw new Error(
+        `Zotero refused access to ${key}'s file (403): the API key lacks file read access for this library. Nothing was downloaded.`,
+      );
+    }
+    throw new ZoteroError(response.status, (await response.text()).slice(0, 400));
+  }
+
+  const rawType = response.headers.get('content-type');
+  const contentType = rawType === null ? null : (rawType.split(';')[0] ?? '').trim().toLowerCase();
+  if (contentType !== null && !contentType.includes('pdf')) {
+    response.body?.cancel().catch(() => {});
+    throw new Error(
+      `Refused (415 unsupported media type): the file served for ${key} is "${contentType}", not a PDF. Nothing was downloaded.`,
+    );
+  }
+
+  const bytes = await readBounded(response, key);
+  if (!isPdf(bytes)) {
+    throw new Error(
+      `Refused: ${key}'s body does not start with "%PDF-", so it is not a PDF however it was labelled. Nothing was downloaded.`,
+    );
+  }
+  return { bytes, contentType: contentType ?? 'application/pdf' };
+}
+
+// ---------------------------------------------------------------------------
 // Library discovery. Account and group metadata changes rarely, and a Worker
 // isolate is reused across requests, so it is cached at module scope.
 // ---------------------------------------------------------------------------

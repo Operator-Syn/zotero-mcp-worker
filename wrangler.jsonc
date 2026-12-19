@@ -27,6 +27,11 @@
   // search domain turns the query into `<host>.yashindo.syn-forge.com` and
   // answers from a wildcard pointing at the VPS.
   "routes": [{ "pattern": "zotero-mcp.syn-forge.com", "custom_domain": true }],
+  // Copies of downloaded PDFs. The bucket must already exist in the account
+  // (`wrangler r2 bucket create zotero-mcp-pdfs`); the binding only names it.
+  // Objects are keyed per library, per attachment and per filename, so the same
+  // attachment always lands on the same key and a re-download overwrites it.
+  "r2_buckets": [{ "binding": "PDF_BUCKET", "bucket_name": "zotero-mcp-pdfs" }],
   "vars": {
     // The default library a tool call targets when its `library` argument is
     // omitted. Every tool can be pointed at another library per call; these two

@@ -102,11 +102,12 @@ describe('catalogue', () => {
       'zotero_list_children',
       'zotero_get_note',
       'zotero_get_annotations',
+      'zotero_download_pdf',
     ]);
   });
 
   it('every tool except zotero_libraries declares an optional string `library`', () => {
-    expect(TOOLS).toHaveLength(18);
+    expect(TOOLS).toHaveLength(19);
     for (const t of TOOLS) {
       const schema = t.inputSchema as { properties: Record<string, { type?: string }>; required?: string[] };
       if (t.name === 'zotero_libraries') {
