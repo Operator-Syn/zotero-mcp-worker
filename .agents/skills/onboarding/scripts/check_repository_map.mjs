@@ -213,6 +213,30 @@ for (const file of mdFiles) {
   }
 }
 
+// A workspace that has its own test or typecheck script must be in the root
+// gate. `bun run check` is the only command anyone runs before reporting work
+// done, so a workspace missing from the chain is a suite that never runs — the
+// failure looks like "all green" while a whole workspace is untested.
+for (const pattern of pkg.workspaces ?? []) {
+  const parent = join(root, pattern.replace(/\/?\*$/, ''));
+  if (!existsSync(parent)) continue;
+  for (const entry of readdirSync(parent).sort()) {
+    const manifest = join(parent, entry, 'package.json');
+    if (!existsSync(manifest)) continue;
+    const ws = `${pattern.replace(/\/?\*$/, '')}/${entry}`.replace(/\/+/g, '/');
+    const wsPkg = JSON.parse(readFileSync(manifest, 'utf8'));
+    const wsScripts = wsPkg.scripts ?? {};
+    for (const task of ['typecheck', 'test']) {
+      if (!wsScripts[task]) continue;
+      if (!(pkg.scripts?.[task] ?? '').includes(`--cwd ${ws}`)) {
+        problems.push(
+          `workspace ${ws} has a \`${task}\` script the root \`${task}\` never runs — add \`bun run --cwd ${ws} ${task}\` to it, or the suite is dead weight`,
+        );
+      }
+    }
+  }
+}
+
 // Ownership needles. These are the claims that go wrong silently: the rule
 // moved to another file, every path in the map still resolves, and the skill
 // keeps telling an agent to look where the rule used to live. Each entry is
