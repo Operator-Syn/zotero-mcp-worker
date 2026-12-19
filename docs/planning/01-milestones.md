@@ -15,7 +15,7 @@ A milestone is done when the evidence named under it exists and can be re-run by
 The authorization-server choice is currently justified by third-party surveys, not by measurement. This milestone replaces the surveys with a running container.
 
 - Stand up `node-oidc-provider` in a composed stack with Postgres, bound to loopback only.
-- Register the application with Zotero's OAuth service (`zotero.org/oauth/apps`) — this is self-service and hands back a client key and secret, with no approval queue behind it, so it costs minutes rather than weeks and blocks only M3.
+- No Zotero OAuth consumer is registered. Under the bring-your-own-key credential model there is nothing to register with `zotero.org/oauth/apps`, and Zotero's API documentation permits customers to create dedicated keys for a third-party service without one.
 - Confirm from the discovery document itself: `authorization_endpoint`, `token_endpoint`, a registration mechanism (either `registration_endpoint` or `client_id_metadata_document_supported`), and PKCE in `code_challenge_methods_supported`.
 - Send a token request with a `resource` that is not this server and confirm the resulting token is refused.
 
@@ -55,13 +55,18 @@ The Worker stops accepting a static bearer token and starts validating tokens fr
 
 **Weeks 7–8, ending 2027-02-15.**
 
-The piece that makes the service usable: a person signs in with Google, links their Zotero account, and their agent can read.
+The piece that makes the service usable: a person signs in with Google, pastes their Zotero key, and their agent can read.
 
-- OAuth 1.0a request-token, authorize and access-token steps implemented in the Worker, signed with HMAC-SHA1 through WebCrypto, so the resulting library key never crosses a network boundary on its way to encrypted storage.
-- One Connect page: link, show the libraries reachable, disconnect (which must revoke the key with `DELETE /keys/<key>`).
-- Read-only scopes by default (`write_access=0`). The write upgrade re-runs the handshake with `write_access=1` and replaces the stored key, because Zotero fixes scopes at key creation.
+Customers bring their own Zotero Web API key. Zotero's own documentation sanctions this — third-party developers "should use OAuth to establish credentials or instruct their users to create dedicated keys" — and OAuth 1.0a only exchanges for the same key that would end up in encrypted storage anyway, so the handshake buys onboarding convenience, not a different credential. It is a later refinement, not a milestone.
 
-**Evidence:** a fresh account linked end to end, and a disconnect that leaves the key dead at Zotero's side.
+- One Connect page: paste a key, validate it, show the libraries it can reach, disconnect.
+- **Validation at intake is the scope control.** `GET /keys/current` reports the key's permissions; a key broader than the tier bought is refused with the same refusal shape the tenant gate produces, so the customer learns the limit and nobody silently holds more access than the product sold. Permissions are recorded with the credential, and a key with no personal-library access is refused at paste time rather than at first use.
+- Read-only is enforced by us, in the tenant `read_only` status, because a pasted key's scopes were chosen by the customer and cannot be narrowed after creation. Zotero fixes scopes at key creation; a customer who granted write still gets `zotero_delete_item` refused by our gate, not by Zotero.
+- Disconnect deletes the stored credential and marks the tenant revoked. The customer's key remains theirs to delete at zotero.org; a service cannot revoke a key it did not create.
+
+**Evidence:** a fresh account linked end to end with a real key, a key rejected at intake for exceeding the tier, a read-only tenant refused a write, and a disconnect that leaves no usable credential.
+
+**If OAuth 1.0a is added later** (for conversion, not capability): request-token, authorize and access-token signed HMAC-SHA1 through WebCrypto, the same `tenants` and `crypto` model, and the key arrives without the customer handling it. Nothing in M3's storage or gate changes.
 
 ## M4 — Metering and caps
 
@@ -105,7 +110,8 @@ Prepaid terms, not subscriptions. One payment buys 3, 6 or 12 months.
 
 ## Gates outside the plan
 
-Two things this plan does not control, both of which can stop launch after the code is finished.
+One thing this plan does not control, and it can stop launch after the code is finished.
 
-1. **Zotero's terms of use for commercial access.** Their terms page returned no content when read on 2026-12-19. Their developer documentation steers third parties to OAuth, which is encouraging and is not a licence. Ask on `zotero-dev` before taking money.
-2. **The Zotero OAuth application.** Approval is external, which is why it sits in week one.
+1. **Zotero's terms of use for commercial access.** Their terms page returned no content when read on 2026-12-19. Their developer documentation explicitly permits customers to bring dedicated keys, which is encouraging and is not a licence. Ask on `zotero-dev` before taking money.
+
+OAuth application registration is **not** a gate: it is unneeded under the bring-your-own-key model, and the API docs require no such approval for dedicated keys.
