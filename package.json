@@ -1,0 +1,23 @@
+{
+  "name": "zotero-mcp-worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Remote MCP server exposing a Zotero library (Web API) to Claude and other MCP clients.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "cf-typegen": "wrangler types",
+    "verify": "node scripts/verify.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.3",
+    "typescript": "^6.0.3",
+    "wrangler": "^4.100.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261216.1": true
+  }
+}

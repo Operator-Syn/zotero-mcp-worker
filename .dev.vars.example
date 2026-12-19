@@ -1,0 +1,10 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit the real file.
+#
+# Zotero Web API key with read access to the target library:
+#   https://www.zotero.org/settings/keys
+# Keep the key read-only. This server issues GET requests only.
+ZOTERO_API_KEY=replace-with-zotero-web-api-key
+
+# Bearer token this Worker requires on every /mcp request.
+# Generate with: openssl rand -hex 32
+MCP_AUTH_TOKEN=replace-with-a-long-random-token

@@ -1,0 +1,352 @@
+/**
+ * MCP over Streamable HTTP, stateless and dual-era.
+ *
+ * - Modern (2026-07-28): no handshake. Version, client info and capabilities
+ *   travel in each request's `_meta`; the server answers `server/discover` and
+ *   validates the mirrored `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name`
+ *   headers against the body.
+ * - Legacy (2025-11-25 and earlier): `initialize` handshake, no per-request
+ *   metadata required. Serving both lets either kind of client work against the
+ *   same endpoint.
+ *
+ * No sessions are minted and no server-initiated stream is opened.
+ * Specs:
+ *   https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning
+ *   https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
+ *   https://modelcontextprotocol.io/specification/2026-07-28/server/discover
+ */
+
+import { findTool, toolCatalog } from './tools';
+
+export const SERVER_INFO = { name: 'zotero-mcp', version: '0.1.0' } as const;
+
+const MODERN_PROTOCOLS = ['2026-07-28'] as const;
+const LEGACY_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
+const SUPPORTED_PROTOCOLS = [...MODERN_PROTOCOLS, ...LEGACY_PROTOCOLS] as const;
+
+/** Per-request metadata keys (2026-07-28). */
+const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
+const META_CLIENT_INFO = 'io.modelcontextprotocol/clientInfo';
+const META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
+
+const INSTRUCTIONS = [
+  'Read-only access to a Zotero library through the Zotero Web API.',
+  '',
+  'Start with zotero_search to find items (it returns stable item keys), then zotero_get_item for a full record,',
+  'zotero_citation for a rendered bibliography entry, or zotero_fulltext to read the indexed PDF text.',
+  'zotero_collections and zotero_tags exist to scope a search.',
+  'Never invent a citation: render it with zotero_citation from the record.',
+  'Nothing here writes to the library.',
+].join(' ');
+
+interface JsonRpcRequest {
+  jsonrpc: '2.0';
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+type JsonRpcId = string | number | null;
+
+interface Outcome {
+  /** null for notifications, which get 202 and no body. */
+  payload: unknown | null;
+  status: number;
+}
+
+const COMPLETE: Outcome = { payload: null, status: 202 };
+
+function result(id: JsonRpcId, value: unknown, status = 200): Outcome {
+  return { payload: { jsonrpc: '2.0', id, result: value }, status };
+}
+
+function error(id: JsonRpcId, code: number, message: string, status: number, data?: unknown): Outcome {
+  return {
+    payload: { jsonrpc: '2.0', id, error: data === undefined ? { code, message } : { code, message, data } },
+    status,
+  };
+}
+
+function isRequest(value: unknown): value is JsonRpcRequest {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return candidate.jsonrpc === '2.0' && typeof candidate.method === 'string';
+}
+
+function metaOf(message: JsonRpcRequest): Record<string, unknown> | null {
+  const meta = message.params?._meta;
+  return typeof meta === 'object' && meta !== null ? (meta as Record<string, unknown>) : null;
+}
+
+function bodyVersion(message: JsonRpcRequest): string | undefined {
+  const version = metaOf(message)?.[META_VERSION];
+  return typeof version === 'string' ? version : undefined;
+}
+
+function isModernProtocol(version: string | undefined): boolean {
+  return version !== undefined && (MODERN_PROTOCOLS as readonly string[]).includes(version);
+}
+
+function textResult(text: string, isError = false): unknown {
+  return { content: [{ type: 'text', text }], isError };
+}
+
+/**
+ * Modern results carry an explicit completion marker. Cacheable operations
+ * (discover and the list methods) must also carry `ttlMs` and `cacheScope`;
+ * tool calls and pings must not.
+ * https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching
+ */
+interface CacheHints {
+  ttlMs: number;
+  cacheScope: 'public' | 'private';
+}
+
+function withResultType(value: unknown, modern: boolean, cache?: CacheHints): unknown {
+  if (!modern || typeof value !== 'object' || value === null) return value;
+  const base = { resultType: 'complete', ...(value as Record<string, unknown>) };
+  return cache === undefined ? base : { ...base, ttlMs: cache.ttlMs, cacheScope: cache.cacheScope };
+}
+
+/** The endpoint is authenticated and library-scoped, so nothing is publicly shared. */
+const PRIVATE_CACHE: CacheHints = { ttlMs: 3_600_000, cacheScope: 'private' };
+const LIST_CACHE: CacheHints = { ttlMs: 300_000, cacheScope: 'private' };
+
+function discover(modern: boolean, id: JsonRpcId): Outcome {
+  return result(id, withResultType({
+    supportedVersions: [...SUPPORTED_PROTOCOLS],
+    capabilities: { tools: {} },
+    _meta: { [META_SERVER_INFO]: SERVER_INFO },
+    instructions: INSTRUCTIONS,
+  }, modern, PRIVATE_CACHE));
+}
+
+async function dispatch(
+  message: JsonRpcRequest,
+  env: Env,
+  signal: AbortSignal,
+  modern: boolean,
+): Promise<Outcome> {
+  const isNotification = !('id' in message);
+  const id = (message.id ?? null) as JsonRpcId;
+  const params = message.params ?? {};
+
+  switch (message.method) {
+    case 'server/discover':
+      return discover(modern, id);
+
+    case 'initialize': {
+      const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+      // Legacy handshake: pick the client's version if it is one we speak,
+      // otherwise offer our newest legacy revision.
+      const negotiated = (SUPPORTED_PROTOCOLS as readonly string[]).includes(requested)
+        && !isModernProtocol(requested)
+        ? requested
+        : LEGACY_PROTOCOLS[0];
+      return result(id, {
+        protocolVersion: negotiated,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: SERVER_INFO,
+        instructions: INSTRUCTIONS,
+      });
+    }
+
+    case 'ping':
+      return result(id, {});
+
+    case 'tools/list':
+      return result(id, withResultType({ tools: toolCatalog() }, modern, LIST_CACHE));
+
+    case 'tools/call': {
+      const name = typeof params.name === 'string' ? params.name : '';
+      const args = typeof params.arguments === 'object' && params.arguments !== null
+        ? (params.arguments as Record<string, unknown>)
+        : {};
+
+      const tool = findTool(name);
+      if (!tool) {
+        return error(id, -32602, `Unknown tool: ${name || '(none given)'}`, 200);
+      }
+
+      try {
+        const text = await tool.run(env, args, signal);
+        return result(id, withResultType(textResult(text), modern));
+      } catch (failure) {
+        const messageText = failure instanceof Error ? failure.message : String(failure);
+        // A tool-level failure is a result the model reads, not a transport fault.
+        return result(id, withResultType(textResult(`${tool.name} failed: ${messageText}`, true), modern));
+      }
+    }
+
+    // Advertised by other servers; answered empty so probing clients do not error.
+    case 'resources/list':
+      return result(id, withResultType({ resources: [] }, modern, PRIVATE_CACHE));
+
+    case 'resources/templates/list':
+      return result(id, withResultType({ resourceTemplates: [] }, modern, PRIVATE_CACHE));
+
+    case 'prompts/list':
+      return result(id, withResultType({ prompts: [] }, modern, PRIVATE_CACHE));
+
+    case 'logging/setLevel':
+      return result(id, withResultType({}, modern));
+
+    default:
+      if (isNotification) return COMPLETE;
+      // Modern clients require 404 for an unknown method: it distinguishes this
+      // server from a legacy endpoint that does not host the modern one at all.
+      return error(id, -32601, `Method not found: ${message.method}`, modern ? 404 : 200);
+  }
+}
+
+function headerValue(request: Request, name: string): string | null {
+  const value = request.headers.get(name);
+  return value === null || value.trim() === '' ? null : value.trim();
+}
+
+/** `=?base64?...?=` sentinel used for header-unsafe names. */
+function decodeHeaderValue(value: string): string {
+  const sentinel = /^=\?base64\?(.*)\?=$/;
+  const match = sentinel.exec(value);
+  if (!match?.[1]) return value;
+  try {
+    return atob(match[1]);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Modern requests mirror body fields into headers, and the server must reject a
+ * mismatch: an intermediary routing on the header and a server acting on the
+ * body must never be looking at two different requests.
+ */
+function validateModernHeaders(request: Request, message: JsonRpcRequest): Outcome | null {
+  const headerVersion = headerValue(request, 'MCP-Protocol-Version');
+  const metadataVersion = bodyVersion(message);
+
+  if (headerVersion === null) {
+    return error(null, -32020, 'HeaderMismatch: MCP-Protocol-Version header is required', 400);
+  }
+  if (metadataVersion !== undefined && metadataVersion !== headerVersion) {
+    return error(
+      null,
+      -32020,
+      `HeaderMismatch: MCP-Protocol-Version "${headerVersion}" does not match body version "${metadataVersion}"`,
+      400,
+    );
+  }
+
+  const headerMethod = headerValue(request, 'Mcp-Method');
+  if (headerMethod === null) {
+    return error(null, -32020, 'HeaderMismatch: Mcp-Method header is required', 400);
+  }
+  if (headerMethod !== message.method) {
+    return error(
+      null,
+      -32020,
+      `HeaderMismatch: Mcp-Method "${headerMethod}" does not match body method "${message.method}"`,
+      400,
+    );
+  }
+
+  if (message.method === 'tools/call') {
+    const headerName = headerValue(request, 'Mcp-Name');
+    const bodyName = typeof message.params?.name === 'string' ? message.params.name : null;
+    if (headerName === null) {
+      return error(null, -32020, 'HeaderMismatch: Mcp-Name header is required for tools/call', 400);
+    }
+    if (bodyName !== null && decodeHeaderValue(headerName) !== bodyName) {
+      return error(
+        null,
+        -32020,
+        `HeaderMismatch: Mcp-Name "${headerName}" does not match body value "${bodyName}"`,
+        400,
+      );
+    }
+  }
+
+  return null;
+}
+
+/** POST /mcp */
+export async function handleMcpPost(request: Request, env: Env): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json(
+      { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: body is not valid JSON' } },
+      { status: 400 },
+    );
+  }
+
+  const batch = Array.isArray(body) ? body : [body];
+  if (batch.length === 0) {
+    return Response.json(
+      { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: empty batch' } },
+      { status: 400 },
+    );
+  }
+
+  const messages: JsonRpcRequest[] = [];
+  for (const entry of batch) {
+    if (!isRequest(entry)) {
+      return Response.json(
+        { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: expected a JSON-RPC 2.0 message' } },
+        { status: 400 },
+      );
+    }
+    messages.push(entry);
+  }
+
+  const primary = messages[0] as JsonRpcRequest;
+  const headerVersion = headerValue(request, 'MCP-Protocol-Version');
+  const requestedVersion = bodyVersion(primary) ?? headerVersion ?? undefined;
+
+  // A version we do not implement: answer with the ones we do, so the client can
+  // pick one and retry rather than falling back to an older era blindly.
+  if (requestedVersion !== undefined && !(SUPPORTED_PROTOCOLS as readonly string[]).includes(requestedVersion)) {
+    return Response.json(
+      {
+        jsonrpc: '2.0',
+        id: primary.id ?? null,
+        error: {
+          code: -32022,
+          message: 'Unsupported protocol version',
+          data: { supported: [...SUPPORTED_PROTOCOLS], requested: requestedVersion },
+        },
+      },
+      { status: 400 },
+    );
+  }
+
+  const modern = isModernProtocol(requestedVersion);
+
+  if (modern) {
+    for (const message of messages) {
+      const failure = validateModernHeaders(request, message);
+      if (failure !== null) return Response.json(failure.payload, { status: failure.status });
+    }
+  }
+
+  const outcomes: Outcome[] = [];
+  for (const message of messages) {
+    outcomes.push(await dispatch(message, env, request.signal, modern));
+  }
+
+  const answers = outcomes.filter((outcome) => outcome.payload !== null);
+  if (answers.length === 0) return new Response(null, { status: 202 });
+
+  const status = answers.find((outcome) => outcome.status !== 200)?.status ?? 200;
+  const payload = Array.isArray(body) ? answers.map((answer) => answer.payload) : answers[0]?.payload;
+  return Response.json(payload, { status });
+}
+
+/** GET or DELETE on the endpoint: this transport has no stream and no session. */
+export function methodNotAllowed(): Response {
+  return new Response(JSON.stringify({ error: 'Use POST for the MCP endpoint' }), {
+    status: 405,
+    headers: { Allow: 'POST', 'Content-Type': 'application/json' },
+  });
+}

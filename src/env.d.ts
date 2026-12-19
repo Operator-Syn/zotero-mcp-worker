@@ -1,0 +1,13 @@
+/**
+ * Secret bindings. `wrangler types` covers the plain vars, but secrets are only
+ * emitted when the schema knows about them, so they are declared here to keep
+ * typecheck independent of generation order.
+ */
+declare global {
+  interface Env {
+    ZOTERO_API_KEY: string;
+    MCP_AUTH_TOKEN: string;
+  }
+}
+
+export {};
