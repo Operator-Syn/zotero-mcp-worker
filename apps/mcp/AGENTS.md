@@ -1,6 +1,6 @@
 # apps/mcp — the MCP Worker
 
-The deployed Worker: twenty MCP tools over a Zotero library, stateless Streamable HTTP, one canonical hostname. The root `AGENTS.md` owns the workspace map and the commands shared by every workspace; this file owns the rules this Worker enforces.
+The deployed Worker: twenty MCP tools over a Zotero library, stateless Streamable HTTP, one canonical hostname. The root `AGENTS.md` owns the workspace map, the shared rules (take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`, keep secrets out) and the commands every workspace runs; this file owns the rules this Worker enforces.
 
 ## Before you change anything
 

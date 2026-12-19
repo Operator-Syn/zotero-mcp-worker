@@ -260,6 +260,31 @@ for (const [file, needle, why] of OWNERSHIP) {
   }
 }
 
+// Workspace instructions must point at the root's shared rules. A workspace
+// AGENTS.md is what an agent opens when it is routed "the app owns the Worker
+// contract", so a file that never names the root leaves that agent with the
+// app's rules and none of the repository's: no worktree, no claim, no secrets
+// rule. Silence reads as "nothing else applies", which is the failure.
+for (const dir of ['apps', 'packages']) {
+  let entries = [];
+  try {
+    entries = readdirSync(join(root, dir), { withFileTypes: true }).filter((e) => e.isDirectory());
+  } catch {
+    continue;
+  }
+  for (const entry of entries) {
+    const rel = `${dir}/${entry.name}/AGENTS.md`;
+    const abs = join(root, rel);
+    if (!existsSync(abs)) continue;
+    const text = readFileSync(abs, 'utf8');
+    if (!text.includes('root `AGENTS.md`')) {
+      problems.push(
+        `${rel} never names the root \`AGENTS.md\`, so the shared rules (worktree, claims, secrets) do not reach an agent that reads only this workspace`,
+      );
+    }
+  }
+}
+
 if (problems.length) {
   for (const problem of problems) console.error(`FAIL  ${problem}`);
   console.error(`\n${problems.length} problem(s): the onboarding map does not match the checkout`);
