@@ -78,6 +78,24 @@ describe('batched requests', () => {
     expect(response.status).toBe(403);
     expect(await refusalText(response)).toContain('read-only');
     expect(upstreamCalls()).toHaveLength(0);
+
+    // A notification-shaped write (no id) in the same batch is still a write
+    // the gate must see; the whole batch stays refused.
+    const hidden = await invoke(
+      post(
+        [
+          toolRpc(1, 'zotero_search', {}),
+          {
+            jsonrpc: '2.0',
+            method: 'tools/call',
+            params: { name: 'zotero_create_item', arguments: { items: [{ itemType: 'book' }] } },
+          },
+        ],
+        a.token,
+      ),
+    );
+    expect(hidden.status).toBe(403);
+    expect(upstreamCalls()).toHaveLength(0);
   });
 
   it('BATCH 2 — a cross-tenant read in a batch is denied while the legitimate entry is served', async () => {
