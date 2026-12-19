@@ -4,6 +4,7 @@
   "private": true,
   "description": "Remote MCP server exposing a Zotero library (Web API) to Claude and other MCP clients.",
   "type": "module",
+  "packageManager": "bun@1.5.0",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
@@ -16,7 +17,7 @@
     "test:watch": "vitest",
     "verify": "node scripts/verify.mjs",
     "verify:write": "node scripts/verify-write.mjs",
-    "check": "npm run typecheck && npm run lint && npm test"
+    "check": "bun run typecheck && bun run lint && bun run test"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
