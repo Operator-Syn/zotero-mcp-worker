@@ -1,11 +1,19 @@
 import { env, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import worker from '../src/index';
 
 /**
  * Protocol tests against the running Worker. The Zotero side is stubbed at the
  * global fetch boundary, so these assert our request/response handling and not
  * the library's contents.
+ *
+ * Host-dependent routing cannot be asserted through SELF: the pool rewrites the
+ * request host to example.com, so every hostname comparison inside the Worker
+ * sees the same value. Those cases call the handler directly with a real
+ * Request instead, which preserves the URL passed in.
  */
+const CTX = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+const call = (input: string, init?: RequestInit) => worker.fetch(new Request(input, init), env as unknown as Env, CTX);
 
 const TOKEN = (env as unknown as { MCP_AUTH_TOKEN: string }).MCP_AUTH_TOKEN;
 const ENDPOINT = 'https://example.com/mcp';
@@ -112,6 +120,23 @@ describe('auth and routing', () => {
     const response = await SELF.fetch('https://example.com/health');
     expect(response.status).toBe(200);
     expect(await readBody(response)).toMatchObject({ ok: true, tools: 15 });
+  });
+
+  it('redirects the production workers.dev hostname to the canonical domain', async () => {
+    const response = await call('https://zotero-mcp.johnronanbeira100404.workers.dev/mcp?x=1', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+    });
+    expect(response.status).toBe(308);
+    expect(response.headers.get('location')).toBe('https://zotero-mcp.syn-forge.com/mcp?x=1');
+  });
+
+  it('leaves the canonical hostname and preview URLs alone', async () => {
+    const canonical = await call('https://zotero-mcp.syn-forge.com/health');
+    expect(canonical.status).toBe(200);
+    const preview = await call('https://abc123-zotero-mcp.johnronanbeira100404.workers.dev/health');
+    expect(preview.status).toBe(200);
   });
 
   it('returns 405 for GET on the endpoint', async () => {

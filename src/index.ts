@@ -12,6 +12,15 @@
 import { handleMcpPost, methodNotAllowed } from './mcp';
 import { toolCatalog } from './tools';
 
+/**
+ * The canonical public hostname. Everything reaching the production
+ * workers.dev hostname is redirected here so there is one endpoint to point a
+ * client at, one set of docs, and no second surface to keep in step.
+ * Preview URLs (`<version>-<worker>.<subdomain>.workers.dev`) are deliberately
+ * NOT redirected: they exist to exercise a version before it is promoted.
+ */
+const CANONICAL_HOST = 'zotero-mcp.syn-forge.com';
+const PRODUCTION_WORKERS_HOST = 'zotero-mcp.johnronanbeira100404.workers.dev';
 const BEARER_PREFIX = /^bearer\s+/i;
 
 function presentedToken(request: Request): string | null {
@@ -58,6 +67,15 @@ function unauthorized(): Response {
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    // One canonical endpoint: the production workers.dev hostname 308s to the
+    // custom domain, preserving method and body for POSTs. A 308 rather than a
+    // 301 because an MCP client may still be configured with the old URL.
+    if (url.hostname === PRODUCTION_WORKERS_HOST) {
+      const target = new URL(url.toString());
+      target.hostname = CANONICAL_HOST;
+      return Response.redirect(target.toString(), 308);
+    }
 
     // Spec: reject a foreign Origin to defeat DNS-rebinding style abuse. Server-to-
     // server callers send no Origin; a browser may only call the endpoint it is on.

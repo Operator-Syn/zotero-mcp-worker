@@ -134,16 +134,16 @@ npm run typecheck
 npm run deploy
 ```
 
-The Worker is published at `https://zotero-mcp.<your-subdomain>.workers.dev`. `GET /health` is unauthenticated and returns `{"ok":true}`; everything else needs the bearer token. An authenticated `GET /health` also reports the default library as `{"library":{"type","id"}}`, which is what the write script reads before it touches anything.
+The Worker is published at `https://zotero-mcp.syn-forge.com` — its custom domain, and the only endpoint to configure anywhere. The production `*.workers.dev` hostname is kept alive solely as a 308 redirect to it, so an old link still lands correctly, and preview URLs are deliberately not redirected. `GET /health` is unauthenticated and returns `{"ok":true}`; everything else needs the bearer token. An authenticated `GET /health` also reports the default library as `{"library":{"type","id"}}`, which is what the write script reads before it touches anything.
 
-**Current deployment (2026-12-19):** `https://zotero-mcp.johnronanbeira100404.workers.dev` — Cloudflare account `97b3e2bcddc2e99261da9fb3fbf86587`, default library the thesis group `6767052`, version `48bd29e9`. Verified live: read-only end-to-end green, mcpjam doctor `ready` on protocol `2026-07-28` with 15 tools, and compat 34/34 hosts `works` with zero findings.
+**Current deployment (2026-12-19):** `https://zotero-mcp.syn-forge.com` — Cloudflare account `97b3e2bcddc2e99261da9fb3fbf86587`, default library the thesis group `6767052`, version `2a829bb8`. Verified live: `GET /health` `200` with a valid certificate, an authenticated `tools/list` returning 15 tools over the custom domain, and the `workers.dev` host answering `308` with `Location: https://zotero-mcp.syn-forge.com/…`.
 
 ## Connect it to Claude
 
 On **claude.ai** (the connector belongs to your account, which is what Duet reads):
 
 1. Settings → **Connectors** → **Add custom connector**.
-2. URL: `https://zotero-mcp.<your-subdomain>.workers.dev/mcp`
+2. URL: `https://zotero-mcp.syn-forge.com/mcp`
 3. Sign-in method: **API key** → send as `Authorization: Bearer <MCP_AUTH_TOKEN>`.
 4. Save, then ask Duet which tools it has from that connector. It should list the fifteen above, and `zotero_libraries` should show your own library plus every group the key can reach.
 
@@ -153,7 +153,7 @@ On **claude.ai** (the connector belongs to your account, which is what Duet read
 - **The Zotero key now needs write scope on every library you expose, and that is a bigger blast radius than one library.** A leaked token no longer just reads: it can rewrite and permanently delete records in every group the key can reach, and `zotero_libraries` will tell it exactly which those are. Grant write only where you mean it.
 - Permanent delete cannot be undone. Keep `zotero_delete_item` behind a client that shows you the confirmation it requires, and prefer `zotero_trash_item` for anything you might want back.
 - For anything you only want to read, set `ZOTERO_WRITE_ENABLED="false"`. The switch is global — it covers every library the Worker can reach, and no `library` argument narrows it — so it is the right setting when the key can reach a group whose records must not change.
-- Published on `workers.dev`, the URL is public. The token is the only access control — treat it like a password, and rotate it with `wrangler secret put` if it is ever exposed.
+- The endpoint is public: the custom domain has no access control of its own, only the bearer token, so treat that token like a password and rotate it with `wrangler secret put` if it is ever exposed.
 - A shared group library is visible to every collaborator on it; anyone holding the token reads all of it, and can now change it, along with every other writable group the key reaches.
 - `ZOTERO_API_KEY` and `MCP_AUTH_TOKEN` live only in Worker secrets. `.dev.vars` is gitignored.
 

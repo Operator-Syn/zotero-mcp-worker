@@ -20,6 +20,13 @@
   "upload_source_maps": true,
   "workers_dev": true,
   "preview_urls": true,
+  // A custom domain on a zone in this account. Deploying this registers the
+  // domain and issues a certificate, but it does NOT reliably create the zone's
+  // DNS record: verify with `dig @<the zone's authoritative NS> <host> A` rather
+  // than curl. A curl check here is worthless on this machine, whose resolv.conf
+  // search domain turns the query into `<host>.yashindo.syn-forge.com` and
+  // answers from a wildcard pointing at the VPS.
+  "routes": [{ "pattern": "zotero-mcp.syn-forge.com", "custom_domain": true }],
   "vars": {
     // The default library a tool call targets when its `library` argument is
     // omitted. Every tool can be pointed at another library per call; these two
