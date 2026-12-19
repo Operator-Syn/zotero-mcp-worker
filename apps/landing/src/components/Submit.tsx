@@ -1,4 +1,4 @@
-import { WORKING_NAME } from '~/content/site';
+import { PRODUCT_NAME } from '~/content/site';
 import { InterestForm } from './InterestForm';
 import { ArrowMark, BurstMark, SquiggleMark, TickMark } from './marks';
 import { Reveal } from './Reveal';
@@ -78,8 +78,8 @@ export function Colophon() {
   return (
     <footer className="mx-auto max-w-[88rem] px-5 pb-14 pt-4 lg:px-10">
       <p className="border-t-2 border-dashed border-ink/30 pt-6 text-[0.85rem] leading-relaxed text-ink-soft">
-        {WORKING_NAME} is a working name. Set in Libre Caslon Text, with Reenie Beanie for the pen. Zotero is a separate
-        project that this one reads from; no affiliation is implied.
+        {PRODUCT_NAME} is set in Libre Caslon Text, with Reenie Beanie for the pen. Zotero is a separate project that
+        this one reads from; no affiliation is implied.
       </p>
     </footer>
   );

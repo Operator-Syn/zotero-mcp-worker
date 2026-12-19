@@ -18,6 +18,7 @@ The public site: one homepage today, terms and privacy to follow. TanStack Start
 ## Rules it enforces
 
 - **It binds no secret.** A landing page that needs one means the split went wrong. `wrangler.jsonc` has no bindings and no `vars`.
+- **Its Cloudflare credentials live in CI, not in the Worker or the repository.** They are secrets on the GitHub environment `landing-production`, readable only by the `deploy` job of `.github/workflows/landing.yml`, which runs on `main` after `check`. `tests/deploy.test.ts` holds that, the pinned action SHAs, and the allow-list of keys `wrangler.jsonc` may declare. The setup and the checks for a deploy are in `docs/deploy/01-ci-cd.md`.
 - **It never touches D1 or a Zotero credential.** Nothing here imports `@zmcp/core`; the page copies the Worker's behaviour into `src/lib/` and a test holds the copy honest (below).
 - **The type rules are not negotiable.** No `any`, explicit or implicit, and no loosening of `tsconfig.json`: it extends `tsconfig.base.json` and adds `exactOptionalPropertyTypes`, `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns` and `noUncheckedSideEffectImports`. A type error is fixed by narrowing, never by a cast or a suppression.
 - **Nothing on the page is invented as fact.** No price, customer, date, endpoint or testimonial. Demo data (`src/content/demo.ts`) is labelled synthetic where it appears. The interest list is not connected, and `INTEREST_LIST_ACTION` in `src/lib/interest.ts` stays `null` until it is: the form must say "not connected yet" and never fake a success.
@@ -29,12 +30,12 @@ The public site: one homepage today, terms and privacy to follow. TanStack Start
 
 Run from this directory, or from the root with `bun run --cwd apps/landing <script>`. The root `typecheck` and `test` already include this workspace.
 
-| Command          | Purpose                                                                        |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `bun run dev`    | Local dev server on http://127.0.0.1:3100                                      |
-| `bun run build`  | Client and Worker bundles into `dist/`                                         |
-| `bun run check`  | typecheck, lint and tests for this workspace                                   |
-| `bun run deploy` | Build and publish to Cloudflare; a production operation, never run from a test |
+| Command          | Purpose                                                                                              |
+| ---------------- | ---------------------------------------------------------------------------------------------------- |
+| `bun run dev`    | Local dev server on http://127.0.0.1:3100                                                            |
+| `bun run build`  | Client and Worker bundles into `dist/`                                                               |
+| `bun run check`  | typecheck, lint and tests for this workspace                                                         |
+| `bun run deploy` | Build and publish to Cloudflare; CI runs it on `main`. A production operation, never run from a test |
 
 ## Direction
 

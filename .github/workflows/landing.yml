@@ -1,0 +1,84 @@
+# Build, check and deploy the landing page (apps/landing). See apps/landing/docs/deploy/01-ci-cd.md.
+# A pull request runs the check job only. Deploy runs on main, after the check, and is the only job
+# that can see the Cloudflare credentials. Actions are pinned to full commit SHAs, and a test holds that.
+name: landing
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/landing/**
+      - .github/workflows/landing.yml
+      - package.json
+      - bun.lock
+      - biome.json
+      - tsconfig.base.json
+  pull_request:
+    paths:
+      - apps/landing/**
+      - .github/workflows/landing.yml
+      - package.json
+      - bun.lock
+      - biome.json
+      - tsconfig.base.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: landing-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - name: Typecheck, lint and test the landing workspace
+        run: bun run --cwd apps/landing check
+      - name: Build the client and Worker bundles
+        run: bun run --cwd apps/landing build
+      - name: Check the repository map and documentation links
+        run: |
+          bun run check:map
+          bun run check:links
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: landing-production
+      url: https://eisora.syn-forge.com
+    concurrency:
+      group: landing-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: Build and publish the Worker
+        run: bun run --cwd apps/landing deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # `wrangler deploy` printing "(custom domain)" proves the hostname is attached, not that it answers.
+      # The runner's resolver is clean, unlike a developer machine's, so a plain request is a real check.
+      - name: Smoke test the live host
+        run: |
+          curl --fail --silent --show-error --location \
+            --retry 12 --retry-delay 10 --retry-all-errors \
+            --output page.html https://eisora.syn-forge.com/
+          grep --quiet 'Eisora' page.html

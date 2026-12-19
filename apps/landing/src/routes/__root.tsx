@@ -1,9 +1,10 @@
 /// <reference types="vite/client" />
 import { createRootRoute, HeadContent, Scripts } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
+import { PRODUCT_NAME } from '~/content/site';
 import appCss from '~/styles/app.css?url';
 
-const TITLE = 'Give your advisor the source before they ask';
+const TITLE = `${PRODUCT_NAME}: give your advisor the source before they ask`;
 const DESCRIPTION =
   'Connect your Zotero library to your AI assistant. It finds the paper, reads the record and builds the citation. Not open yet: join the interest list.';
 
@@ -25,6 +26,7 @@ export const Route = createRootRoute({
       { property: 'og:title', content: TITLE },
       { property: 'og:description', content: DESCRIPTION },
       { property: 'og:type', content: 'website' },
+      { property: 'og:site_name', content: PRODUCT_NAME },
     ],
     links: [
       { rel: 'stylesheet', href: appCss },

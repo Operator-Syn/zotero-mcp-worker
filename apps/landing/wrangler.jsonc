@@ -1,12 +1,18 @@
 /**
- * The landing page Worker. It binds no secret and no database, by rule (see AGENTS.md).
- * No route or custom domain is declared: attaching a hostname is a deliberate act, not a scaffold default.
+ * The landing page Worker. It binds no secret and no database, by rule (see AGENTS.md), and
+ * tests/deploy.test.ts fails if a key outside this list is added.
+ *
+ * The custom domain below is a Worker custom domain on the syn-forge.com zone: deploying registers the
+ * hostname and issues its certificate. It does NOT prove the name resolves; see docs/deploy/01-ci-cd.md
+ * for how to check, because `curl` and `dig` on this machine answer from a wildcard, not from the zone.
+ * workers.dev stays on until the custom domain is verified; turning it off is a deliberate follow-up.
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  "name": "zotero-mcp-landing",
+  "name": "eisora",
   "main": "@tanstack/react-start/server-entry",
   "compatibility_date": "2026-12-19",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  "routes": [{ "pattern": "eisora.syn-forge.com", "custom_domain": true }]
 }

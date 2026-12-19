@@ -32,11 +32,11 @@ Twenty tools, twelve read and eight write. Read: `zotero_libraries`, `zotero_sea
 
 Planned and unconfirmed: sign-in with Google, a Connect page that validates the pasted key, read-only enforcement by the service, usage caps, prepaid terms of 3, 6 or 12 months through PayPal. None of that exists yet and none of it may be presented as available.
 
-Open, not to be invented: product name (the repository and hostname say `zotero-mcp`), price, launch date, tier names, numeric limits, the interest-list endpoint, and whether Zotero's terms permit commercial access (the question is open with Zotero; see `docs/planning/01-milestones.md`). This is not a Zotero product and implies no affiliation with Zotero.
+Open, not to be invented: price, launch date, tier names, numeric limits, the interest-list endpoint, and whether Zotero's terms permit commercial access (the question is open with Zotero; see `docs/planning/01-milestones.md`). This is not a Zotero product and implies no affiliation with Zotero.
 
 ## Brand Commitments
 
-None confirmed. The canonical endpoint hostname in the repository is `zotero-mcp.syn-forge.com`.
+The product is named **Eisora**, a coinage chosen on 2026-12-20 to be unique, and its page is served from `eisora.syn-forge.com`. The name carries no claim about what the product does and no affiliation with Zotero. The MCP endpoint is a separate host: the canonical endpoint hostname in the repository is `zotero-mcp.syn-forge.com`, and the page must not present Eisora's page host as the endpoint.
 
 ## Evidence on Hand
 

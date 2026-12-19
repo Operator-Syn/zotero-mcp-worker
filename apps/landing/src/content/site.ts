@@ -5,8 +5,12 @@
  */
 export const INTEREST_LIST_ACTION: string | null = null;
 
-/** Working name, taken from the repository and the Worker's hostname. The product name is still undecided. */
-export const WORKING_NAME = 'zotero-mcp';
+/**
+ * The product name and the one hostname it is served from. The name is a coinage chosen to be unique; it is not a
+ * Zotero product and implies no affiliation. `tests/deploy.test.ts` holds `PRODUCT_HOST` to the Worker's route.
+ */
+export const PRODUCT_NAME = 'Eisora';
+export const PRODUCT_HOST = 'eisora.syn-forge.com';
 
 export const SECTIONS = [
   { id: 'draft', label: 'The draft' },
