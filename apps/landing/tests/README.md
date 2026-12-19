@@ -1,5 +1,12 @@
 # apps/landing — tests
 
-Nothing here yet. A static site earns tests when it has behaviour worth pinning — a redirect, a form, a link that must not rot — and until then this folder stays empty rather than holding a placeholder that proves nothing.
+Plain-node Vitest, not workerd: nothing here touches a binding, so the Workers runtime would only slow it down. Files are `tests/**/*.test.ts`.
 
-When the first test arrives it lives here, and the root `bun run check` picks up the workspace's own `test` script at the same time.
+| File               | What it pins                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------- |
+| `tools.test.ts`    | The page's twenty tool names match `apps/mcp/src/tools.ts`, with twelve read and eight write      |
+| `library.test.ts`  | Library selection follows the Worker's resolution order and refusal text                          |
+| `safety.test.ts`   | Permanent delete needs the exact key, trash and restore round-trip, the write switch stops writes |
+| `interest.test.ts` | Email validation, and that an unwired list reports "not connected" instead of success             |
+
+A test of the page's copy against the Worker is the point of this folder: when the Worker's rule moves, one of these fails.

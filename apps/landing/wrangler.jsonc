@@ -1,0 +1,12 @@
+/**
+ * The landing page Worker. It binds no secret and no database, by rule (see AGENTS.md).
+ * No route or custom domain is declared: attaching a hostname is a deliberate act, not a scaffold default.
+ */
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "zotero-mcp-landing",
+  "main": "@tanstack/react-start/server-entry",
+  "compatibility_date": "2026-12-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true }
+}

@@ -1,5 +1,5 @@
 # apps/landing — docs
 
-Nothing here yet. The public site has no code, so it has nothing to document.
+- `design/01-returned-draft.md` — the visual direction, the world the page is set in, what each interaction proves, and what is still open.
 
-When it lands, this folder holds what a reader needs: the pages it serves, where the terms and privacy policy live, and how the site is published. What the service actually stores is documented where that code lives — `apps/mcp/docs/` for the Worker and `packages/core/docs/` for the schema — and the legal text here has to match those, not its own memory of them.
+What the service actually stores is documented where that code lives: `apps/mcp/docs/` for the Worker and `packages/core/docs/` for the schema. The terms and privacy text, when written, has to match those and not its own memory of them.

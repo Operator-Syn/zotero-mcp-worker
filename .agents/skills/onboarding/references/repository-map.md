@@ -10,7 +10,7 @@ Authoritative instructions, in order of precedence when they disagree: the neare
 | ---------------- | ----------------- | ----------------------------- | -------------------------- | --------------------------------------------------------------------------- |
 | `apps/mcp`       | `@zmcp/mcp`       | `apps/mcp/package.json`       | `apps/mcp/AGENTS.md`       | The deployed Worker: 20 MCP tools, JSON-RPC, routing, PDF/R2 tools          |
 | `apps/dashboard` | `@zmcp/dashboard` | `apps/dashboard/package.json` | `apps/dashboard/AGENTS.md` | Scaffold only; will own sessions, the Connect page, terms and usage         |
-| `apps/landing`   | `@zmcp/landing`   | `apps/landing/package.json`   | `apps/landing/AGENTS.md`   | Scaffold only; will own the homepage, terms and privacy policy              |
+| `apps/landing`   | `@zmcp/landing`   | `apps/landing/package.json`   | `apps/landing/AGENTS.md`   | The public homepage: TanStack Start on a Worker, strict TS, Tailwind v4     |
 | `packages/core`  | `@zmcp/core`      | `packages/core/package.json`  | `packages/core/AGENTS.md`  | Request-time logic both Workers need: crypto, tenancy, reach, D1 migrations |
 
 Each workspace's `AGENTS.md` owns the rules its code enforces. The root `AGENTS.md` owns only the workspace map, the root commands and the single lockfile.
@@ -19,12 +19,12 @@ Each workspace's `AGENTS.md` owns the rules its code enforces. The root `AGENTS.
 
 Every workspace documents itself and tests itself; nothing is mixed.
 
-| Workspace        | Docs                                                                          | Tests                                                     |
-| ---------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `apps/mcp`       | `apps/mcp/docs/01-verify.md`, `apps/mcp/docs/02-verify-write.md`              | `apps/mcp/tests/` — the Worker's behaviour                |
-| `packages/core`  | `packages/core/docs/01-schema-and-migrations.md`                              | `packages/core/tests/` — crypto, reach, the D1 repository |
-| `apps/dashboard` | `apps/dashboard/docs/README.md` — empty on purpose, says what will land there | `apps/dashboard/tests/README.md` — no code, no tests      |
-| `apps/landing`   | `apps/landing/docs/README.md` — same                                          | `apps/landing/tests/README.md` — same                     |
+| Workspace        | Docs                                                                            | Tests                                                                           |
+| ---------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `apps/mcp`       | `apps/mcp/docs/01-verify.md`, `apps/mcp/docs/02-verify-write.md`                | `apps/mcp/tests/` — the Worker's behaviour                                      |
+| `packages/core`  | `packages/core/docs/01-schema-and-migrations.md`                                | `packages/core/tests/` — crypto, reach, the D1 repository                       |
+| `apps/dashboard` | `apps/dashboard/docs/README.md` — empty on purpose, says what will land there   | `apps/dashboard/tests/README.md` — no code, no tests                            |
+| `apps/landing`   | `apps/landing/docs/README.md` → `apps/landing/docs/design/01-returned-draft.md` | `apps/landing/tests/README.md` — the page's copy held to the Worker, four files |
 
 A page belongs to the workspace that owns its subject, and a test sits beside the code it exercises. `docs/planning/` holds only material that spans all of them. A workspace with no code keeps a README saying why it is empty rather than a placeholder test that reports a pass for something that does not exist.
 
@@ -110,6 +110,6 @@ bun, not npm: `bun run <script>`, `bunx <cli>`, and `bun.lock` is the only lockf
 - `packages/core` never reads `env`; every function takes its keyring, database binding or reachable set as an argument. Its migrations are append-only once applied remotely.
 - **The dependency runs one way: an app imports `@zmcp/core`, never the reverse.** There is no build step and no `dist`, so the app consumes the package's TypeScript source directly — a core edit is inside the app's bundle the moment it is saved, and the app's suite, not the package's, is what proves the seam still holds. A module in `packages/core` importing from an app would invert the graph and make `apps/dashboard`'s promised reuse impossible.
 - **Each workspace owns its own `tests/` and `docs/`.** A test lives beside the code it exercises: `packages/core/tests` for a shared module, `apps/mcp/tests` for the Worker. Filing a shared-module test under `apps/mcp` makes core's suite look thinner than it is and strands it when the dashboard imports the same module.
-- `apps/dashboard` and `apps/landing` own no code yet and have no deploy config. A scaffold that pretends to work is worse than an empty one.
+- `apps/dashboard` owns no code yet and has no deploy config. A scaffold that pretends to work is worse than an empty one. `apps/landing` has code, its own `wrangler.jsonc` and deploy script, and is in the root `typecheck` and `test`.
 - `.work/` is private to this checkout and gitignored. A fresh clone will not have it.
 - Secrets live in Worker secrets and in a gitignored local file. Only the template is tracked, as `.dev.vars.example`.

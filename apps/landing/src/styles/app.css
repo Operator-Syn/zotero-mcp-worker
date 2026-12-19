@@ -1,0 +1,488 @@
+@import "tailwindcss";
+
+/* Libre Caslon Text sets the chapter; Reenie Beanie is the pen. Both are self-hosted from public/fonts. */
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-400-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+2C60-2C7F;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-700-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-700-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+2C60-2C7F;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-400-italic-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-400-italic-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+2C60-2C7F;
+}
+@font-face {
+  font-family: "Reenie Beanie";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/reenie-beanie-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
+}
+
+@theme {
+  --font-serif: "Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-pen: "Reenie Beanie", "Segoe Print", "Bradley Hand", cursive;
+  --font-code: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --color-desk: #d8d1bd;
+  --color-desk-deep: #c6bda3;
+  --color-paper: #f8f5ec;
+  --color-paper-old: #efe9d8;
+  --color-ink: #1d1b18;
+  --color-ink-soft: #4a463f;
+  --color-red-pen: #bf352b;
+  --color-blue-pen: #25408a;
+  --color-marker: #ffe566;
+  --color-manila: #e3c887;
+  --color-manila-deep: #cfae63;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --animate-ink-wipe: ink-wipe 900ms var(--ease-out-expo) both;
+  --animate-draw: draw 1200ms cubic-bezier(0.65, 0, 0.35, 1) both;
+  --animate-stamp: stamp 640ms var(--ease-out-expo) both;
+  --animate-rise: rise 900ms var(--ease-out-expo) both;
+  --animate-bob: bob 6s ease-in-out infinite;
+  --animate-flutter: flutter 9s ease-in-out infinite;
+  --animate-tally: tally 500ms var(--ease-out-expo) both;
+
+  @keyframes ink-wipe {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0 0 0 0);
+    }
+  }
+  @keyframes draw {
+    from {
+      stroke-dashoffset: 1;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes stamp {
+    0% {
+      opacity: 0;
+      scale: 2.6;
+      rotate: -22deg;
+    }
+    60% {
+      opacity: 1;
+      scale: 0.94;
+      rotate: -7deg;
+    }
+    100% {
+      opacity: 0.92;
+      scale: 1;
+      rotate: -8deg;
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      translate: 0 26px;
+    }
+    to {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
+  @keyframes bob {
+    0%,
+    100% {
+      translate: 0 0;
+    }
+    50% {
+      translate: 0 -7px;
+    }
+  }
+  @keyframes flutter {
+    0%,
+    100% {
+      rotate: var(--flutter-from, -1deg);
+    }
+    50% {
+      rotate: var(--flutter-to, 1.2deg);
+    }
+  }
+  @keyframes tally {
+    from {
+      opacity: 0;
+      translate: 0 -0.6em;
+    }
+    to {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 5.5rem;
+    background-color: var(--color-desk);
+    color: var(--color-ink);
+    font-family: var(--font-serif);
+    -webkit-text-size-adjust: 100%;
+    scrollbar-color: var(--color-red-pen) var(--color-desk-deep);
+  }
+  html {
+    overflow-x: clip;
+  }
+  body {
+    min-height: 100dvh;
+    overflow-x: clip;
+    background-color: var(--color-desk);
+    background-image: var(--grain);
+    font-size: 1.0625rem;
+    line-height: 1.7;
+  }
+  ::selection {
+    background: var(--color-red-pen);
+    color: var(--color-paper);
+  }
+  :focus-visible {
+    outline: 3px dashed var(--color-blue-pen);
+    outline-offset: 4px;
+    border-radius: 4px;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  :root {
+    --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .25  0 0 0 0 .18  0 0 0 0 .1  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)' opacity='.28'/></svg>");
+  }
+}
+
+@layer components {
+  /* A sheet of paper lying on the desk. --tilt is its resting angle. */
+  .sheet {
+    position: relative;
+    background-color: var(--color-paper);
+    background-image: var(--grain);
+    rotate: var(--tilt, 0deg);
+    box-shadow:
+      0 1px 0 rgb(0 0 0 / 0.06),
+      0 18px 30px -12px rgb(70 48 12 / 0.38),
+      0 3px 8px rgb(70 48 12 / 0.14);
+  }
+  .sheet-old {
+    background-color: var(--color-paper-old);
+  }
+  .sheet-ruled {
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 2.04rem,
+      rgb(37 64 138 / 0.16) 2.04rem,
+      rgb(37 64 138 / 0.16) calc(2.04rem + 1px)
+    );
+  }
+
+  /* Translucent tape holding a corner down. */
+  .tape {
+    position: absolute;
+    width: 5.5rem;
+    height: 1.7rem;
+    background: rgb(255 240 168 / 0.62);
+    box-shadow: 0 1px 3px rgb(70 48 12 / 0.22);
+    rotate: var(--tape-tilt, -36deg);
+    pointer-events: none;
+  }
+
+  /* The highlighter pass over a claim. Resolving the claim lifts it. */
+  .marker {
+    background-image: linear-gradient(transparent 14%, var(--color-marker) 14% 90%, transparent 90%);
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+    background-position: left center;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+    padding-inline: 0.12em;
+    transition:
+      background-size 700ms var(--ease-out-expo),
+      color 400ms ease,
+      text-decoration-color 400ms ease;
+  }
+  .marker[data-resolved="true"] {
+    background-size: 0% 100%;
+    color: var(--color-blue-pen);
+    text-decoration: underline wavy;
+    text-decoration-color: color-mix(in oklab, var(--color-blue-pen) 60%, transparent);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 0.28em;
+  }
+
+  /* The red note in the margin. Resolved, it is struck through and fades back. */
+  .pen-note {
+    font-family: var(--font-pen);
+    color: var(--color-red-pen);
+    line-height: 0.95;
+    transition:
+      opacity 500ms ease,
+      scale 300ms var(--ease-out-expo),
+      rotate 300ms var(--ease-out-expo);
+  }
+  .pen-note:hover:not(:disabled) {
+    scale: 1.08;
+    rotate: calc(var(--note-tilt, -3deg) * -0.4);
+  }
+  .strike {
+    background-image: linear-gradient(currentColor, currentColor);
+    background-repeat: no-repeat;
+    background-position: 0 58%;
+    background-size: 0% 0.09em;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+    transition: background-size 560ms var(--ease-out-expo);
+  }
+  .strike[data-struck="true"] {
+    background-size: 100% 0.09em;
+  }
+
+  /* A button drawn the way a reviewer circles a word: double ring, uneven. */
+  .pen-button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.35rem 1.5rem 0.5rem;
+    font-family: var(--font-pen);
+    font-size: 2rem;
+    line-height: 1;
+    color: var(--color-red-pen);
+    border: 3px solid currentColor;
+    border-radius: 62% 38% 54% 46% / 52% 58% 42% 48%;
+    background: transparent;
+    rotate: var(--ring-tilt, -2deg);
+    transition:
+      background-color 250ms ease,
+      color 250ms ease,
+      scale 250ms var(--ease-out-expo),
+      rotate 250ms var(--ease-out-expo);
+  }
+  .pen-button::after {
+    content: "";
+    position: absolute;
+    inset: -7px -9px -5px -6px;
+    border: 2px solid currentColor;
+    border-radius: 46% 54% 40% 60% / 58% 44% 56% 42%;
+    opacity: 0.55;
+    rotate: 3deg;
+    pointer-events: none;
+    transition: inset 300ms var(--ease-out-expo);
+  }
+  .pen-button:hover:not(:disabled) {
+    background-color: var(--color-red-pen);
+    color: var(--color-paper);
+    scale: 1.05;
+    rotate: 0deg;
+  }
+  .pen-button:hover:not(:disabled)::after {
+    inset: -10px -13px -8px -10px;
+  }
+  .pen-button:active:not(:disabled) {
+    scale: 0.97;
+  }
+  .pen-button-blue {
+    color: var(--color-blue-pen);
+  }
+  .pen-button-blue:hover:not(:disabled) {
+    background-color: var(--color-blue-pen);
+  }
+  .pen-button-small {
+    font-size: 1.5rem;
+    padding: 0.2rem 1rem 0.35rem;
+  }
+
+  /* A rubber stamp striking the page. */
+  .stamp {
+    display: inline-block;
+    padding: 0.15em 0.6em;
+    border: 4px double currentColor;
+    border-radius: 6px;
+    font-family: var(--font-serif);
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    mix-blend-mode: multiply;
+    opacity: 0.92;
+    rotate: -8deg;
+  }
+
+  .sticky-note {
+    background: #ffe978;
+    box-shadow:
+      0 10px 16px -8px rgb(70 48 12 / 0.45),
+      0 1px 2px rgb(70 48 12 / 0.2);
+    font-family: var(--font-pen);
+    color: #3a3320;
+    rotate: var(--tilt, 3deg);
+  }
+
+  /* A strip of printer paper with tractor holes down both edges. */
+  .printout {
+    position: relative;
+    background-color: #f1efe6;
+    background-image: var(--grain);
+    padding-inline: 2.1rem;
+    box-shadow:
+      0 12px 20px -10px rgb(70 48 12 / 0.35),
+      0 1px 2px rgb(70 48 12 / 0.15);
+  }
+  .printout::before,
+  .printout::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.35rem;
+    background-image: radial-gradient(circle at center, var(--color-desk) 0.3rem, transparent 0.32rem);
+    background-size: 100% 1.5rem;
+    background-position: center 0.4rem;
+  }
+  .printout::before {
+    left: 0;
+  }
+  .printout::after {
+    right: 0;
+  }
+
+  /* A folder tab for the section nav. */
+  .folder-tab {
+    position: relative;
+    padding: 0.35rem 1.1rem 0.45rem;
+    background: var(--color-manila);
+    color: var(--color-ink);
+    font-size: 0.9rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    border-radius: 0.7rem 0.7rem 0 0;
+    border: 1px solid var(--color-manila-deep);
+    border-bottom: 0;
+    translate: 0 0.35rem;
+    transition:
+      translate 300ms var(--ease-out-expo),
+      background-color 300ms ease;
+  }
+  .folder-tab:hover,
+  .folder-tab[aria-current="true"],
+  .folder-tab[aria-pressed="true"] {
+    translate: 0 0;
+    background: #f0d894;
+  }
+
+  /* Scroll reveal: hidden only once script has run, so the page reads with JS off. */
+  .js [data-reveal] {
+    opacity: 0;
+    translate: 0 30px;
+    transition:
+      opacity 900ms var(--ease-out-expo),
+      translate 900ms var(--ease-out-expo);
+    transition-delay: var(--reveal-delay, 0ms);
+  }
+  .js [data-reveal][data-inview="true"] {
+    opacity: 1;
+    translate: 0 0;
+  }
+
+  /* Hand-drawn strokes: SVG paths carry pathLength=1 and draw in once their sheet is in view. */
+  .js [data-draw] path,
+  .js [data-draw] ellipse,
+  .js [data-draw] line,
+  .js [data-draw] polyline {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+  }
+  .js [data-draw][data-inview="true"] path,
+  .js [data-draw][data-inview="true"] ellipse,
+  .js [data-draw][data-inview="true"] line,
+  .js [data-draw][data-inview="true"] polyline {
+    animation: draw 1200ms cubic-bezier(0.65, 0, 0.35, 1) both;
+    animation-delay: var(--draw-delay, 0ms);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    animation-delay: 0ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    transition-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    transition-delay: 0ms !important;
+  }
+  .js [data-reveal] {
+    opacity: 1;
+    translate: none;
+  }
+  .js [data-draw] path,
+  .js [data-draw] ellipse,
+  .js [data-draw] line,
+  .js [data-draw] polyline {
+    stroke-dashoffset: 0;
+  }
+}

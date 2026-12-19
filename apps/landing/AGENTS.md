@@ -1,16 +1,28 @@
-# apps/landing — scaffold
+# apps/landing
 
-This workspace owns nothing yet. It exists so the public site's first code lands in the place it will keep, not at the repository root.
+The public site: one homepage today, terms and privacy to follow. TanStack Start rendered on a Cloudflare Worker, styled with Tailwind v4, strict TypeScript throughout.
 
-## What it will own
+## Rules it enforces
 
-- The public homepage.
-- Terms of service and privacy policy.
-- Whatever static site or Worker serves them.
+- **It binds no secret.** A landing page that needs one means the split went wrong. `wrangler.jsonc` has no bindings and no `vars`.
+- **It never touches D1 or a Zotero credential.** Nothing here imports `@zmcp/core`; the page copies the Worker's behaviour into `src/lib/` and a test holds the copy honest (below).
+- **The type rules are not negotiable.** No `any`, explicit or implicit, and no loosening of `tsconfig.json`: it extends `tsconfig.base.json` and adds `exactOptionalPropertyTypes`, `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns` and `noUncheckedSideEffectImports`. A type error is fixed by narrowing, never by a cast or a suppression.
+- **Nothing on the page is invented as fact.** No price, customer, date, endpoint or testimonial. Demo data (`src/content/demo.ts`) is labelled synthetic where it appears. The interest list is not connected, and `INTEREST_LIST_ACTION` in `src/lib/interest.ts` stays `null` until it is: the form must say "not connected yet" and never fake a success.
+- **The demos mirror the Worker, and a test says so.** `src/content/tools.ts` must match the tool names in `apps/mcp/src/tools.ts` (`tests/tools.test.ts`). `src/lib/library.ts` follows the resolution order in `packages/core/src/reach.ts`, and `src/lib/safety.ts` follows the permanent-delete `confirm` rule. A change to either upstream rule changes the page's copy in the same commit.
+- **Motion respects the reader.** Every animation sits behind `prefers-reduced-motion`, and content that animates in is visible when script is off (`html.js` gates the hidden start state).
+- `worker-configuration.d.ts` and `src/routeTree.gen.ts` are generated. Regenerate with `bun run cf-typegen` and `bun run build`; never hand-edit either.
 
-## Rules it inherits
+## Commands
 
-- It binds no secret. A landing page that needs one means the split went wrong.
-- It never touches D1 or a Zotero credential.
-- It gets its own `wrangler.jsonc`, `worker-configuration.d.ts` and deploy script when its first real code arrives. There is deliberately no deploy config, no placeholder Worker and no fake entry point here today.
-- It is not part of any root `check` chain until it has code to check.
+Run from this directory, or from the root with `bun run --cwd apps/landing <script>`. The root `typecheck` and `test` already include this workspace.
+
+| Command          | Purpose                                                                        |
+| ---------------- | ------------------------------------------------------------------------------ |
+| `bun run dev`    | Local dev server on http://127.0.0.1:3100                                      |
+| `bun run build`  | Client and Worker bundles into `dist/`                                         |
+| `bun run check`  | typecheck, lint and tests for this workspace                                   |
+| `bun run deploy` | Build and publish to Cloudflare; a production operation, never run from a test |
+
+## Direction
+
+`PRODUCT.md` holds who the page is for and the facts still open (product name, endpoint, terms and privacy). `docs/design/01-returned-draft.md` holds the visual direction and why. `.impeccable/` is design-tool working state: the surface brief and the sketches the direction was chosen from.
