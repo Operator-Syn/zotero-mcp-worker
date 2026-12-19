@@ -426,8 +426,8 @@
     background: #f0d894;
   }
 
-  /* Scroll reveal: hidden only once script has run, so the page reads with JS off. */
-  .js [data-reveal] {
+  /* Scroll reveal: hidden by default. The <noscript> block in the root document lifts it, so the page reads with JS off. */
+  [data-reveal] {
     opacity: 0;
     translate: 0 30px;
     transition:
@@ -435,23 +435,23 @@
       translate 900ms var(--ease-out-expo);
     transition-delay: var(--reveal-delay, 0ms);
   }
-  .js [data-reveal][data-inview="true"] {
+  [data-reveal][data-inview="true"] {
     opacity: 1;
     translate: 0 0;
   }
 
   /* Hand-drawn strokes: SVG paths carry pathLength=1 and draw in once their sheet is in view. */
-  .js [data-draw] path,
-  .js [data-draw] ellipse,
-  .js [data-draw] line,
-  .js [data-draw] polyline {
+  [data-draw] path,
+  [data-draw] ellipse,
+  [data-draw] line,
+  [data-draw] polyline {
     stroke-dasharray: 1;
     stroke-dashoffset: 1;
   }
-  .js [data-draw][data-inview="true"] path,
-  .js [data-draw][data-inview="true"] ellipse,
-  .js [data-draw][data-inview="true"] line,
-  .js [data-draw][data-inview="true"] polyline {
+  [data-draw][data-inview="true"] path,
+  [data-draw][data-inview="true"] ellipse,
+  [data-draw][data-inview="true"] line,
+  [data-draw][data-inview="true"] polyline {
     animation: draw 1200ms cubic-bezier(0.65, 0, 0.35, 1) both;
     animation-delay: var(--draw-delay, 0ms);
   }
@@ -475,14 +475,14 @@
     /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
     transition-delay: 0ms !important;
   }
-  .js [data-reveal] {
+  [data-reveal] {
     opacity: 1;
     translate: none;
   }
-  .js [data-draw] path,
-  .js [data-draw] ellipse,
-  .js [data-draw] line,
-  .js [data-draw] polyline {
+  [data-draw] path,
+  [data-draw] ellipse,
+  [data-draw] line,
+  [data-draw] polyline {
     stroke-dashoffset: 0;
   }
 }
