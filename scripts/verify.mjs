@@ -34,6 +34,7 @@ if (!token) {
 }
 
 const READ_TOOLS = [
+  'zotero_libraries',
   'zotero_search',
   'zotero_get_item',
   'zotero_citation',
@@ -94,6 +95,73 @@ async function callTool(name, args) {
   return { text, isError: Boolean(result?.isError), raw: json };
 }
 
+/**
+ * Permissions a library entry reports. The tool may spell them read/write/
+ * files/notes or nest Zotero's own flags (library/write/files/notes), where
+ * `library` is the read permission, so both spellings are understood.
+ */
+const PERMISSION_NAMES = ['read', 'write', 'files', 'notes'];
+
+function permissionsOf(node) {
+  if (Array.isArray(node)) {
+    const named = node.map(String).map((name) => (name === 'library' ? 'read' : name));
+    return [...new Set(named.filter((name) => PERMISSION_NAMES.includes(name)))];
+  }
+  if (node === null || typeof node !== 'object') return [];
+  const block = node.permissions ?? node.access;
+  if (block !== undefined && block !== null) return permissionsOf(block);
+  return PERMISSION_NAMES.filter((name) => node[name] === true || (name === 'read' && node.library === true));
+}
+
+/**
+ * `zotero_libraries` may render its list as JSON or as lines, so both are read
+ * here. Only the facts are required: an id, a type, a name and a permissions
+ * block per entry, with the account library first. Pinning one rendering would
+ * fail an implementation that chose the other, which the contract allows.
+ */
+function parseLibraries(text) {
+  const raw = (text ?? '').trim();
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = null;
+  }
+  if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const list = parsed.libraries ?? parsed.results ?? parsed.data;
+    if (Array.isArray(list)) parsed = list;
+  }
+
+  if (Array.isArray(parsed)) {
+    return parsed
+      .filter((entry) => entry !== null && typeof entry === 'object')
+      .map((entry) => ({
+        id: String(entry.id ?? entry.libraryID ?? entry.libraryId ?? ''),
+        name: String(entry.name ?? entry.title ?? ''),
+        type: entry.type === 'group' ? 'group' : entry.type === 'user' ? 'user' : '',
+        permissions: permissionsOf(entry),
+      }));
+  }
+
+  const lines = raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const rows = lines.some((line) => line.includes('|')) ? lines.filter((line) => line.includes('|')) : lines;
+  return rows.map((line) => {
+    const cells = line.split('|').map((cell) => cell.trim());
+    return {
+      id: /(\d+)/.exec(line)?.[1] ?? '',
+      name: cells.find((cell) => cell !== '' && !/\d/.test(cell) && !/^(group|user)$/i.test(cell)) ?? '',
+      type: /\bgroup\b/i.test(line) ? 'group' : /\b(user|account|personal)\b/i.test(line) ? 'user' : '',
+      permissions: PERMISSION_NAMES.filter((name) =>
+        name === 'read' ? /\bread\b|\blibrary\b/i.test(line) : new RegExp(`\\b${name}\\b`, 'i').test(line),
+      ),
+    };
+  });
+}
+
 console.log(`Target: ${mcpUrl}\n`);
 
 // 1. Auth is enforced.
@@ -147,7 +215,66 @@ check(
   tools.every((tool) => tool.inputSchema?.type === 'object'),
 );
 
-// 5. Search returns real records.
+const unexpectedTools = toolNames.filter((name) => !EXPECTED_TOOLS.includes(name));
+check(
+  'tools/list lists exactly the fifteen documented tools',
+  missingTools.length === 0 && unexpectedTools.length === 0 && toolNames.length === EXPECTED_TOOLS.length,
+  [
+    `${toolNames.length} tool(s), ${READ_TOOLS.length} read + ${WRITE_TOOLS.length} write expected`,
+    unexpectedTools.length > 0 ? `unexpected: ${unexpectedTools.join(', ')}` : null,
+  ]
+    .filter(Boolean)
+    .join('; '),
+);
+
+// The routing argument is what makes every other check library-specific, so it
+// is asserted as a schema fact on all fifteen tools rather than on a sample.
+const ignoredLibraryArg = tools.filter((tool) => {
+  // zotero_libraries is the discovery tool itself: it takes no arguments, so it
+  // is the one exception rather than a tool that forgot the routing argument.
+  if (tool.name === 'zotero_libraries') return false;
+  const schema = tool.inputSchema?.properties?.library;
+  const required = Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : [];
+  return schema?.type !== 'string' || required.includes('library');
+});
+check(
+  'every tool accepts `library` as an optional string',
+  tools.length === EXPECTED_TOOLS.length && ignoredLibraryArg.length === 0,
+  ignoredLibraryArg.length > 0
+    ? `missing, referenced by type, or required on: ${ignoredLibraryArg.map((tool) => tool.name).join(', ')}`
+    : `${tools.length - 1} tool(s), plus the argument-less zotero_libraries`,
+);
+
+// 5. Library routing: `zotero_libraries` is the inventory every `library`
+// argument is resolved against, so it is checked before anything relies on it.
+const libraries = await callTool('zotero_libraries', {});
+check('zotero_libraries answers without an error', !libraries.isError, libraries.text.split('\n')[0] ?? '');
+
+const libraryEntries = parseLibraries(libraries.text);
+check(
+  'zotero_libraries lists at least the account library',
+  libraryEntries.length >= 1,
+  `${libraryEntries.length} librar${libraryEntries.length === 1 ? 'y' : 'ies'} listed`,
+);
+
+const accountLibrary = libraryEntries[0];
+check(
+  'the account library is listed first',
+  accountLibrary?.type === 'user',
+  accountLibrary ? `${accountLibrary.type || 'untyped'} ${accountLibrary.id}` : 'none listed',
+);
+check(
+  'the account library carries a permissions block',
+  Boolean(accountLibrary) && accountLibrary.permissions.length > 0,
+  accountLibrary?.permissions.join(', ') || 'none',
+);
+check(
+  'every listed library carries a permissions block',
+  libraryEntries.length > 0 && libraryEntries.every((entry) => entry.permissions.length > 0),
+  `${libraryEntries.filter((entry) => entry.permissions.length === 0).length} without permissions`,
+);
+
+// 6. Search returns real records.
 const search = await callTool('zotero_search', { limit: 3 });
 const lines = search.text.split('\n').filter((line) => /^[A-Z0-9]{8} \|/.test(line));
 check('zotero_search returns item lines', lines.length > 0, `${lines.length} line(s)`);
@@ -159,7 +286,7 @@ check(
 );
 
 if (firstKey) {
-  // 6. Single record.
+  // 7. Single record.
   const item = await callTool('zotero_get_item', { key: firstKey });
   let parsed = null;
   try {
@@ -171,7 +298,7 @@ if (firstKey) {
   check('record carries the requested key', parsed?.key === firstKey, parsed?.key);
   check('record carries a title', typeof parsed?.title === 'string' && parsed.title.length > 0);
 
-  // 7. Citation rendering.
+  // 8. Citation rendering.
   const citation = await callTool('zotero_citation', { keys: [firstKey] });
   check(
     'zotero_citation renders an entry',
@@ -179,7 +306,7 @@ if (firstKey) {
     `${citation.text.split('\n').filter(Boolean).length} line(s)`,
   );
 
-  // 8. Full text.
+  // 9. Full text.
   const fulltext = await callTool('zotero_fulltext', { itemKey: firstKey, maxChars: 600 });
   check(
     'zotero_fulltext returns indexed text',
@@ -188,13 +315,13 @@ if (firstKey) {
   );
 }
 
-// 9. Collections and tags.
+// 10. Collections and tags.
 const collections = await callTool('zotero_collections', {});
 check('zotero_collections lists collections', /collection/.test(collections.text), collections.text.split('\n')[0]);
 const tags = await callTool('zotero_tags', { limit: 5 });
 check('zotero_tags lists tags', /tag/.test(tags.text), tags.text.split('\n')[0]);
 
-// 10. Protocol edges.
+// 11. Protocol edges.
 {
   const unknown = await rpc('tools/call', { name: 'no_such_tool', arguments: {} });
   check(
@@ -210,7 +337,7 @@ check('zotero_tags lists tags', /tag/.test(tags.text), tags.text.split('\n')[0])
   check('GET on the endpoint returns 405', getMethod.status === 405, `HTTP ${getMethod.status}`);
 }
 
-// 11. Health.
+// 12. Health.
 {
   const health = await fetch(
     `${target.endsWith('/mcp') ? target.replace(/\/mcp$/, '') : target.replace(/\/$/, '')}/health`,
@@ -219,7 +346,7 @@ check('zotero_tags lists tags', /tag/.test(tags.text), tags.text.split('\n')[0])
   check('health endpoint answers', health.status === 200 && body?.ok === true);
 }
 
-// 11. Modern era (2026-07-28): no handshake, per-request metadata, mirrored headers.
+// 13. Modern era (2026-07-28): no handshake, per-request metadata, mirrored headers.
 {
   const post = async (message, headers) => {
     const response = await fetch(mcpUrl, {

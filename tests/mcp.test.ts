@@ -17,6 +17,7 @@ const READ_TOOL_NAMES = [
   'zotero_fulltext',
   'zotero_collections',
   'zotero_tags',
+  'zotero_libraries',
 ];
 const META = { 'io.modelcontextprotocol/protocolVersion': MODERN };
 
@@ -110,7 +111,7 @@ describe('auth and routing', () => {
   it('answers health without auth', async () => {
     const response = await SELF.fetch('https://example.com/health');
     expect(response.status).toBe(200);
-    expect(await readBody(response)).toMatchObject({ ok: true, tools: 14 });
+    expect(await readBody(response)).toMatchObject({ ok: true, tools: 15 });
   });
 
   it('returns 405 for GET on the endpoint', async () => {
@@ -185,19 +186,19 @@ describe('modern era', () => {
       modernHeaders('tools/list'),
     );
     const { result } = await readBody(response);
-    expect(result.tools).toHaveLength(14);
+    expect(result.tools).toHaveLength(15);
     expect(result.ttlMs).toBeGreaterThan(0);
     expect(['public', 'private']).toContain(result.cacheScope);
   });
 
-  it('declares the six read tools as read-only, idempotent, closed-world operations', async () => {
+  it('declares the seven read tools as read-only, idempotent, closed-world operations', async () => {
     const response = await rpc(
       { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: META } },
       modernHeaders('tools/list'),
     );
     const { result } = await readBody(response);
     const readTools = result.tools.filter((tool: { name: string }) => READ_TOOL_NAMES.includes(tool.name));
-    expect(readTools).toHaveLength(6);
+    expect(readTools).toHaveLength(7);
     for (const tool of result.tools) {
       expect(tool.title, tool.name).toBeTruthy();
       expect(tool.inputSchema.type, tool.name).toBe('object');

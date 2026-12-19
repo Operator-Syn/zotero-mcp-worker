@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findTool, TOOLS } from '../src/tools';
+import { clearLibraryCache } from '../src/zotero';
 
 interface Call {
   method: string;
@@ -84,10 +85,11 @@ afterEach(() => {
 
 beforeEach(() => {
   calls = [];
+  clearLibraryCache();
 });
 
 describe('catalogue', () => {
-  it('appends eight write tools after the six read tools, in order', () => {
+  it('lists the six original reads, then zotero_libraries, then the eight write tools, in order', () => {
     expect(TOOLS.map((t) => t.name)).toEqual([
       'zotero_search',
       'zotero_get_item',
@@ -95,8 +97,31 @@ describe('catalogue', () => {
       'zotero_fulltext',
       'zotero_collections',
       'zotero_tags',
+      'zotero_libraries',
       ...WRITE_TOOLS,
     ]);
+  });
+
+  it('every tool except zotero_libraries declares an optional string `library`', () => {
+    expect(TOOLS).toHaveLength(15);
+    for (const t of TOOLS) {
+      const schema = t.inputSchema as { properties: Record<string, { type?: string }>; required?: string[] };
+      if (t.name === 'zotero_libraries') {
+        expect(Object.keys(schema.properties), t.name).toEqual([]);
+        continue;
+      }
+      expect(schema.properties.library?.type, t.name).toBe('string');
+      expect(schema.required ?? [], t.name).not.toContain('library');
+    }
+  });
+
+  it('zotero_libraries carries the read-only hints', () => {
+    expect(tool('zotero_libraries').annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
   });
 
   it('declares the specified hints', () => {
@@ -469,4 +494,156 @@ describe('argument validation (no request is ever made)', () => {
       expect(calls).toHaveLength(0);
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Library routing. The deployment default in the test env is group 6767052; the
+// stubbed account is user 111 with two groups.
+// ---------------------------------------------------------------------------
+
+const ACCOUNT_ID = '111';
+const DEFAULT_GROUP = '6767052'; // wrangler.jsonc: ZOTERO_LIBRARY_TYPE=group
+const OTHER_GROUP = '222';
+
+/** Answers the account/group discovery calls; `rest` answers everything else. */
+function stubAccount(rest: (call: Call) => Response, opts: { write?: boolean } = {}): void {
+  stubFetch((call) => {
+    if (call.url.pathname === '/keys/current') {
+      return Response.json({
+        userID: Number(ACCOUNT_ID),
+        username: 'alice',
+        access: {
+          user: { library: true, files: true, notes: true, write: true },
+          groups: { [OTHER_GROUP]: { library: true, write: opts.write ?? true }, all: { library: true, write: false } },
+        },
+      });
+    }
+    if (call.url.pathname === `/users/${ACCOUNT_ID}/groups`) {
+      return Response.json([
+        { id: Number(DEFAULT_GROUP), data: { name: 'Lab Shared' } },
+        { id: Number(OTHER_GROUP), data: { name: 'Reading Club' } },
+      ]);
+    }
+    return rest(call);
+  });
+}
+
+const discovery = () => calls.filter((c) => c.url.pathname === '/keys/current' || c.url.pathname.endsWith('/groups'));
+const dataCalls = () => calls.filter((c) => !discovery().includes(c));
+
+describe('library routing', () => {
+  it('omitted library uses the deployment default, with no discovery request', async () => {
+    stubFetch(() => list());
+    await run('zotero_search', { q: 'x' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url.pathname).toBe(`/groups/${DEFAULT_GROUP}/items/top`);
+  });
+
+  it("library 'user' reads under /users/<accountId>/", async () => {
+    stubAccount(() => list());
+    await run('zotero_search', { q: 'x', library: 'user' });
+    expect(dataCalls().map((c) => c.url.pathname)).toEqual([`/users/${ACCOUNT_ID}/items/top`]);
+  });
+
+  it('a numeric group id reads under /groups/<id>/', async () => {
+    stubAccount(() => list());
+    await run('zotero_collections', { library: OTHER_GROUP });
+    expect(dataCalls().map((c) => c.url.pathname)).toEqual([`/groups/${OTHER_GROUP}/collections`]);
+  });
+
+  it('a group name resolves to that group', async () => {
+    stubAccount(() => list());
+    await run('zotero_tags', { library: 'reading club' });
+    expect(dataCalls().map((c) => c.url.pathname)).toEqual([`/groups/${OTHER_GROUP}/tags`]);
+  });
+
+  it('a group write goes to /groups/<id>/, never the users prefix, including its read-back', async () => {
+    stubAccount((call) => {
+      if (call.method === 'PATCH') return noContent();
+      if (isReadBack(call)) return list(item('AAAA1111', { deleted: 1 }));
+      return Response.json({ key: 'AAAA1111', version: 4 });
+    });
+    const text = await run('zotero_trash_item', { keys: ['AAAA1111'], library: OTHER_GROUP });
+    expect(text).toContain('trashed AAAA1111');
+    const touched = dataCalls();
+    expect(touched.some((c) => c.method === 'PATCH')).toBe(true);
+    for (const c of touched) expect(c.url.pathname.startsWith(`/groups/${OTHER_GROUP}/`), c.url.pathname).toBe(true);
+    expect(calls.some((c) => c.url.pathname.startsWith('/users/') && c.method !== 'GET')).toBe(false);
+  });
+
+  it("library 'user' write goes to /users/<accountId>/", async () => {
+    stubAccount((call) => {
+      if (call.method === 'POST') return Response.json({ success: { '0': 'COLL1111' }, failed: {} });
+      return list({ key: 'COLL1111', version: 1, data: { key: 'COLL1111', name: 'C' } });
+    });
+    await run('zotero_create_collection', { name: 'C', library: 'me' });
+    const post = calls.find((c) => c.method === 'POST');
+    expect(post?.url.pathname).toBe(`/users/${ACCOUNT_ID}/collections`);
+    for (const c of dataCalls()) expect(c.url.pathname.startsWith(`/users/${ACCOUNT_ID}/`), c.url.pathname).toBe(true);
+  });
+
+  it('every write tool honours the library argument on every request it makes', async () => {
+    const answer = (call: Call): Response => {
+      if (call.method === 'POST') return Response.json({ success: { '0': 'NEWKEY01' }, failed: {} });
+      if (call.method === 'PATCH' || call.method === 'DELETE') return noContent();
+      if (isReadBack(call)) return list(item('AAAA1111', { deleted: 1, title: 'T', itemType: 'book', name: 'N' }));
+      return Response.json({ key: 'AAAA1111', version: 4, data: { version: 4 } });
+    };
+    for (const name of WRITE_TOOLS) {
+      stubAccount(answer);
+      await run(name, { ...VALID_ARGS[name], library: OTHER_GROUP }).catch(() => undefined); // read-back may disagree; routing is the point
+      const touched = dataCalls();
+      expect(touched.length, name).toBeGreaterThan(0);
+      for (const c of touched)
+        expect(c.url.pathname.startsWith(`/groups/${OTHER_GROUP}/`), `${name} ${c.url.pathname}`).toBe(true);
+    }
+  });
+
+  it('an unknown library name returns the available libraries and makes no write request', async () => {
+    stubAccount(() => Response.json({}));
+    const message = await rejection(run('zotero_trash_item', { keys: ['AAAA1111'], library: 'nonexistent' }));
+    expect(message).toContain('No library matches "nonexistent"');
+    expect(message).toContain(`user ${ACCOUNT_ID} "alice"`);
+    expect(message).toContain(`group ${OTHER_GROUP} "Reading Club"`);
+    expect(calls.filter((c) => c.method !== 'GET')).toHaveLength(0);
+    expect(dataCalls()).toHaveLength(0);
+  });
+
+  it('a non-string library is rejected before any request', async () => {
+    stubFetch(() => Response.json({}));
+    expect(await rejection(run('zotero_search', { library: 5 }))).toContain('"library" must be a string');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a disabled deployment refuses before resolving any library (zero fetch calls)', async () => {
+    stubAccount(() => Response.json({}));
+    const off = { ...env, ZOTERO_WRITE_ENABLED: 'false' } as unknown as Env;
+    for (const name of WRITE_TOOLS) {
+      const message = await rejection(run(name, { ...VALID_ARGS[name], library: 'Reading Club' }, off));
+      expect(message, name).toContain('ZOTERO_WRITE_ENABLED=false');
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('a delete with a wrong confirm refuses before resolving any library (zero fetch calls)', async () => {
+    stubAccount(() => Response.json({}));
+    await rejection(run('zotero_delete_item', { keys: ['AAAA1111'], confirm: 'nope', library: 'Reading Club' }));
+    await rejection(run('zotero_delete_collection', { key: 'COLL1111', confirm: 'nope', library: OTHER_GROUP }));
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('zotero_libraries', () => {
+  it('lists the account library first, then groups, with permissions and the default marked', async () => {
+    stubAccount(() => Response.json({}));
+    const text = await run('zotero_libraries', {});
+    const lines = text.split('\n').filter((l) => l.includes(' | '));
+    expect(lines).toEqual([
+      'user | 111 | "alice" | read/write',
+      `group | ${DEFAULT_GROUP} | "Lab Shared" | read-only | [default]`,
+      `group | ${OTHER_GROUP} | "Reading Club" | read/write`,
+    ]);
+    expect(text.split('\n')[0]).toBe('3 libraries.');
+    expect(calls.every((c) => c.method === 'GET')).toBe(true);
+  });
 });

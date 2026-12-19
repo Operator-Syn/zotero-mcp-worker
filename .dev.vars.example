@@ -11,10 +11,23 @@ ZOTERO_API_KEY=replace-with-zotero-web-api-key
 # Generate with: openssl rand -hex 32
 MCP_AUTH_TOKEN=replace-with-a-long-random-token
 
+# --- Library routing -------------------------------------------------------
+# The default library for a tool call that omits its `library` argument. Every
+# tool can be pointed at another library per call (`user`, an account or group
+# id, or a group name); these only set the fallback. Leave both unset to default
+# to the account's own library.
+# ZOTERO_LIBRARY_TYPE=group
+# ZOTERO_LIBRARY_ID=6767052
+
+# Optional, and only needed when the account id cannot be discovered from the
+# key: GET /keys/current reports it, so leave this empty to look it up. It is
+# the fallback id for `library: "user"` and the /users/<id> prefix.
+# ZOTERO_USER_ID=
+
 # --- Write behaviour -------------------------------------------------------
-# Writes are OFF when ZOTERO_WRITE_ENABLED is the string "false". The six read
+# Writes are OFF when ZOTERO_WRITE_ENABLED is the string "false". The seven read
 # tools keep working in that state and every write tool refuses, so it is the
-# supported way to run this Worker against a shared group library.
+# supported way to run this Worker against libraries you only want to read.
 ZOTERO_WRITE_ENABLED=true
 
 # Write requests in flight at once, and objects per batched write request.

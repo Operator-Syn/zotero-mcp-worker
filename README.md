@@ -1,6 +1,6 @@
 # zotero-mcp-worker
 
-An [MCP](https://modelcontextprotocol.io) server that exposes a Zotero library — read and write — through the **Zotero Web API**, running on Cloudflare Workers.
+An [MCP](https://modelcontextprotocol.io) server that exposes Zotero libraries — your own and every group the key can reach — for reading and writing through the **Zotero Web API**, running on Cloudflare Workers.
 
 ## Why this exists
 
@@ -10,12 +10,13 @@ So this Worker sits in the middle: it holds a Zotero **Web API** key as a secret
 
 ## Tools
 
-Fourteen tools: six read, eight write.
+Fifteen tools: seven read, eight write.
 
 ### Read
 
 | Tool                 | What it does                                                                                                                |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `zotero_libraries`   | List every library the key can reach: the account's own first, then each group, with id, name and the key's permissions     |
 | `zotero_search`      | Search titles/creators/years (or full text with `qmode: everything`); returns `KEY \| Author (Year) \| Title \| type` lines |
 | `zotero_get_item`    | Full record: creators, venue, DOI, abstract, tags, collections, attachments, in-text citation                               |
 | `zotero_citation`    | Render bibliography entries + in-text citations in any CSL style, from the records                                          |
@@ -25,20 +26,35 @@ Fourteen tools: six read, eight write.
 
 Reads issue `GET` only, and every read tool is annotated `readOnlyHint: true`.
 
+### Choosing a library
+
+Every tool takes one optional `library` argument — all fifteen, read and write — so the library is chosen per call instead of being fixed at deploy time:
+
+| `library`                               | Target                                                                                                                |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| omitted                                 | the deployment default (`ZOTERO_LIBRARY_TYPE`/`ZOTERO_LIBRARY_ID`), or the account's own library when those are unset |
+| `user`, `me`, `mine`, or the account id | the account's own library                                                                                             |
+| a numeric id                            | the group with that id                                                                                                |
+| a group name                            | that group, matched case-insensitively (an exact name first, then a unique substring)                                 |
+
+Call `zotero_libraries` first: it is the only trustworthy list of what the key can reach, and it reports the permissions the key holds on each library. A name that matches nothing is refused with the available list rather than guessed at, and no tool quietly falls back to a different library. `ZOTERO_USER_ID` is only needed when the account id cannot be discovered from the key.
+
 ### Write
 
-| Tool                       | Arguments                                                             | What it does                                                                                                   |
-| -------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `zotero_create_item`       | `items` — 1–50 × `{itemType, fields, creators?, tags?, collections?}` | Create items in one batched request                                                                            |
-| `zotero_update_item`       | `items` — 1–50 × `{key, fields, version?}`                            | Overwrite fields on existing items. An omitted `version` is read first; a stale one is retried once            |
-| `zotero_trash_item`        | `keys` — 1–50                                                         | Move items to the trash. Recoverable, and they appear in `/items/trash`                                        |
-| `zotero_restore_item`      | `keys` — 1–50                                                         | Put trashed items back in the library                                                                          |
-| `zotero_delete_item`       | `keys` — 1–50, `confirm`                                              | Permanently delete items. `confirm` must equal the comma-joined key list exactly, or the tool refuses. No undo |
-| `zotero_create_collection` | `name`, `parentCollection?`                                           | Create a collection, optionally nested                                                                         |
-| `zotero_update_collection` | `key`, `name?`, `parentCollection?`                                   | Rename or move a collection                                                                                    |
-| `zotero_delete_collection` | `key`, `confirm`                                                      | Permanently delete a collection. `confirm` must equal the key                                                  |
+| Tool                       | Arguments                                                                         | What it does                                                                                                   |
+| -------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `zotero_create_item`       | `items` — 1–50 × `{itemType, fields, creators?, tags?, collections?}`, `library?` | Create items in one batched request                                                                            |
+| `zotero_update_item`       | `items` — 1–50 × `{key, fields, version?}`, `library?`                            | Overwrite fields on existing items. An omitted `version` is read first; a stale one is retried once            |
+| `zotero_trash_item`        | `keys` — 1–50, `library?`                                                         | Move items to the trash. Recoverable, and they appear in `/items/trash`                                        |
+| `zotero_restore_item`      | `keys` — 1–50, `library?`                                                         | Put trashed items back in the library                                                                          |
+| `zotero_delete_item`       | `keys` — 1–50, `confirm`, `library?`                                              | Permanently delete items. `confirm` must equal the comma-joined key list exactly, or the tool refuses. No undo |
+| `zotero_create_collection` | `name`, `parentCollection?`, `library?`                                           | Create a collection, optionally nested                                                                         |
+| `zotero_update_collection` | `key`, `name?`, `parentCollection?`, `library?`                                   | Rename or move a collection                                                                                    |
+| `zotero_delete_collection` | `key`, `confirm`, `library?`                                                      | Permanently delete a collection. `confirm` must equal the key                                                  |
 
 All eight write tools declare `readOnlyHint: false`. The item tools declare `destructiveHint: true` for update, trash and permanent delete — an overwrite destroys the value it replaces, a permanent delete destroys the item — and `idempotentHint: false` for create and permanent delete. Clients that surface these hints use them to gate their confirmation prompts, so the hints are part of the contract, not decoration.
+
+Every write tool also takes the shared `library` argument, so a write names its target as explicitly as a read does. An omitted `library` follows the same default and is never a shortcut to "some other library".
 
 ## Writes
 
@@ -48,14 +64,14 @@ All eight write tools declare `readOnlyHint: false`. The item tools declare `des
 
 **Every modifying request is versioned.** Updates send `If-Unmodified-Since-Version`. Omitting it would be `428` and a stale version is `412`, so a concurrent edit cannot be silently clobbered — the write client re-reads the object and retries once, bounded.
 
-**Writes can be turned off.** Set `ZOTERO_WRITE_ENABLED="false"` and the Worker is read-only again: the six read tools keep working and every write tool refuses. That is the supported setting for a shared group library.
+**Writes can be turned off.** Set `ZOTERO_WRITE_ENABLED="false"` and the Worker is read-only again: the seven read tools keep working and every write tool refuses. That switch is global — no `library` argument can narrow it — and it is the supported setting whenever the key reaches a library whose records you would not want changed.
 
 **Annotations mark what is destructive.** See the table above; a permanent delete is distinguishable from a trash without reading the description.
 
 ## Setup
 
-1. **Create a Zotero Web API key** at <https://www.zotero.org/settings/keys> → _Create new private key_. Grant **write** access to the library you want exposed (and to the specific group, if the items live in a group library). A key without write scope still serves the six read tools, but every write will be rejected by Zotero. Note the numeric **userID** shown on the same page; you need it to look up a group id.
-2. **Find the library id.** Personal library → your userID. Group library → `/groups` in the API; the group `id` is the numeric one, not the name.
+1. **Create a Zotero Web API key** at <https://www.zotero.org/settings/keys> → _Create new private key_. Grant **write** access to every library you want the tools to be able to change: your own library, and each group. A group left at read-only is still listed by `zotero_libraries`, and its writes are then rejected by Zotero rather than by this Worker. A key without any write scope still serves the seven read tools. Note the numeric **userID** shown on the same page; it is the fallback for `ZOTERO_USER_ID` and the id used to look up groups.
+2. **Note the ids you will address.** Your own library → your userID, or just `user`. A group → `/groups` in the API; the group `id` is the numeric one, not the name. Once the key works, `zotero_libraries` lists both, which is the simplest way to see what a key can actually reach.
 3. **Install and set secrets:**
 
 ```bash
@@ -66,7 +82,7 @@ npx wrangler secret put ZOTERO_API_KEY
 npx wrangler secret put MCP_AUTH_TOKEN   # openssl rand -hex 32
 ```
 
-4. **Set the library in `wrangler.jsonc`** (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id). Write support, write concurrency and batch size sit next to them: `ZOTERO_WRITE_ENABLED`, `ZOTERO_MAX_CONCURRENCY`, `ZOTERO_MAX_BATCH`. Then `npm run cf-typegen` if the bindings changed.
+4. **Set the default library in `wrangler.jsonc`** if you want one (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id); leave both unset and the default is the account's own library. `ZOTERO_USER_ID` is optional and only matters when the account id cannot be discovered from the key. Write support, write concurrency and batch size sit next to them: `ZOTERO_WRITE_ENABLED`, `ZOTERO_MAX_CONCURRENCY`, `ZOTERO_MAX_BATCH`. Then `npm run cf-typegen` if the bindings changed.
 
 ## Checks
 
@@ -81,17 +97,19 @@ npm run check         # typecheck + lint + tests
 
 `npm test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary.
 
-`scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration.
+`scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration and the routing surface: the tool list must be exactly the fifteen documented tools, every one must declare `library` as an optional string, and `zotero_libraries` must list at least the account library with a permissions block.
 
 `scripts/verify-write.mjs` is the write-side equivalent: it creates an item under a unique `verif…` title prefix, reads it back, updates it, confirms the update landed, trashes it, confirms it is gone from search, restores it, confirms it is live again, then trashes and permanently deletes it — plus a collection create/rename/delete round trip. It also asserts the two safety properties that matter: a mismatched `confirm` is refused, and a refused delete leaves the item in place.
 
-It refuses to run unless you pass **both** `--allow-write` and `--library user`, and it refuses outright when `wrangler.jsonc` declares a group library:
+It refuses to run unless you pass **both** `--allow-write` and the library to write to, and it prints the library it resolved before the first write:
 
 ```bash
 node scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
 ```
 
-Never point it at a group library. It mutates real records, and a bad run there damages data other people share. `--purge` adds a permanent-delete sweep of the run's leftovers in the `finally` block; without it, anything left behind is trashed rather than destroyed and stays identifiable by its `verif…` prefix.
+A personal library is the only target it reaches without being asked twice. A group has to be named explicitly — `--library Thesis_BJY` or `--library 6767052` — and additionally needs `--allow-group-write`, and it must resolve through `zotero_libraries`; a target that cannot be resolved is refused rather than guessed at. Every tool call the run makes names its library explicitly, so the deployment default never decides where a write lands.
+
+Writing to a group mutates records other people share, so treat it as a deliberate act. `--purge` adds a permanent-delete sweep of the run's leftovers in the `finally` block; without it, anything left behind is trashed rather than destroyed and stays identifiable by its `verif…` prefix.
 
 ## Dependencies
 
@@ -105,9 +123,9 @@ Kept deliberately small:
 | `@biomejs/biome`            | One tool for lint and format, no plugin graph to maintain.                                               |
 | `typescript`                | Types over the Worker source and tests.                                                                  |
 
-Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~250 lines with every rule visible, verified against the spec, and dual-era support in the SDK would need auditing first), `zod` (hand-written argument checks return better messages to the model for fourteen tools), and `hono` (two routes). None of them solved a problem this server has.
+Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~250 lines with every rule visible, verified against the spec, and dual-era support in the SDK would need auditing first), `zod` (hand-written argument checks return better messages to the model for fifteen tools), and `hono` (two routes). None of them solved a problem this server has.
 
-`scripts/verify.mjs` asserts behaviour, not just status codes: it checks that auth is enforced, the handshake negotiates, the read tools are listed, a search returns real item keys, a record round-trips, a citation renders, indexed full text comes back, and that unknown tools, unknown methods, a bad protocol version and `GET /mcp` fail the way the spec says they should. Point it at a deployment by passing the URL: `node scripts/verify.mjs https://zotero-mcp.<subdomain>.workers.dev/mcp`.
+`scripts/verify.mjs` asserts behaviour, not just status codes: it checks that auth is enforced, the handshake negotiates, the read tools are listed, `zotero_libraries` reports the account library and a permissions block, every tool accepts `library`, a search returns real item keys, a record round-trips, a citation renders, indexed full text comes back, and that unknown tools, unknown methods, a bad protocol version and `GET /mcp` fail the way the spec says they should. Point it at a deployment by passing the URL: `node scripts/verify.mjs https://zotero-mcp.<subdomain>.workers.dev/mcp`.
 
 ## Deploy
 
@@ -116,7 +134,7 @@ npm run typecheck
 npm run deploy
 ```
 
-The Worker is published at `https://zotero-mcp.<your-subdomain>.workers.dev`. `GET /health` is unauthenticated and returns `{"ok":true}`; everything else needs the bearer token.
+The Worker is published at `https://zotero-mcp.<your-subdomain>.workers.dev`. `GET /health` is unauthenticated and returns `{"ok":true}`; everything else needs the bearer token. An authenticated `GET /health` also reports the default library as `{"library":{"type","id"}}`, which is what the write script reads before it touches anything.
 
 ## Connect it to Claude
 
@@ -125,16 +143,16 @@ On **claude.ai** (the connector belongs to your account, which is what Duet read
 1. Settings → **Connectors** → **Add custom connector**.
 2. URL: `https://zotero-mcp.<your-subdomain>.workers.dev/mcp`
 3. Sign-in method: **API key** → send as `Authorization: Bearer <MCP_AUTH_TOKEN>`.
-4. Save, then ask Duet which tools it has from that connector. It should list the fourteen above.
+4. Save, then ask Duet which tools it has from that connector. It should list the fifteen above, and `zotero_libraries` should show your own library plus every group the key can reach.
 
 ## Security notes
 
-- `MCP_AUTH_TOKEN` is required. Requests without it get `401`; if the secret is missing entirely the Worker returns `500` rather than serving the library to everyone.
-- **The Zotero key now needs write scope**, and that changes the blast radius: a leaked token no longer just reads your library, it can rewrite and permanently delete it. Grant write access to one library, not to every library on the account.
+- `MCP_AUTH_TOKEN` is required. Requests without it get `401`; if the secret is missing entirely the Worker returns `500` rather than serving the libraries to everyone.
+- **The Zotero key now needs write scope on every library you expose, and that is a bigger blast radius than one library.** A leaked token no longer just reads: it can rewrite and permanently delete records in every group the key can reach, and `zotero_libraries` will tell it exactly which those are. Grant write only where you mean it.
 - Permanent delete cannot be undone. Keep `zotero_delete_item` behind a client that shows you the confirmation it requires, and prefer `zotero_trash_item` for anything you might want back.
-- For a shared group library, set `ZOTERO_WRITE_ENABLED="false"`. Every collaborator sees the damage a bad write does, and a library you only read has no need of a writable tool surface.
+- For anything you only want to read, set `ZOTERO_WRITE_ENABLED="false"`. The switch is global — it covers every library the Worker can reach, and no `library` argument narrows it — so it is the right setting when the key can reach a group whose records must not change.
 - Published on `workers.dev`, the URL is public. The token is the only access control — treat it like a password, and rotate it with `wrangler secret put` if it is ever exposed.
-- A shared group library is visible to every collaborator on it; anyone holding the token reads all of it, and can now change it.
+- A shared group library is visible to every collaborator on it; anyone holding the token reads all of it, and can now change it, along with every other writable group the key reaches.
 - `ZOTERO_API_KEY` and `MCP_AUTH_TOKEN` live only in Worker secrets. `.dev.vars` is gitignored.
 
 ## Layout
@@ -142,9 +160,9 @@ On **claude.ai** (the connector belongs to your account, which is what Duet read
 ```
 src/index.ts   routing + bearer-token auth
 src/mcp.ts     JSON-RPC 2.0 / Streamable HTTP (stateless, no session id)
-src/tools.ts   the tools: read records plus the batched write surface, argument validation, output shaping
-src/zotero.ts  Zotero Web API client: GET reads, versioned batched writes
+src/tools.ts   the tools: read records plus the batched write surface, the `library` argument, output shaping
+src/zotero.ts  Zotero Web API client: library discovery and routing, GET reads, versioned batched writes
 src/shape.ts   record types and LLM-friendly formatting
-scripts/verify.mjs        end-to-end read checks over real HTTP
-scripts/verify-write.mjs  end-to-end CRUDL checks, opt-in, user libraries only
+scripts/verify.mjs        end-to-end read checks and the routing surface, over real HTTP
+scripts/verify-write.mjs  end-to-end CRUDL checks, opt-in, one library at a time
 ```

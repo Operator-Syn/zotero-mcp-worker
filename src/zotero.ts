@@ -28,26 +28,42 @@ export interface ZoteroResponse<T> {
   total: number | null;
 }
 
-/** `/groups/<id>` or `/users/<id>`, validated so a typo fails loudly. */
-export function libraryPrefix(env: Env): string {
-  const type = (env.ZOTERO_LIBRARY_TYPE ?? '').trim().toLowerCase();
-  const id = (env.ZOTERO_LIBRARY_ID ?? '').trim();
+/** One Zotero library. Every client function takes one explicitly; none derives it from env. */
+export interface LibraryTarget {
+  type: 'user' | 'group';
+  id: string;
+  name?: string;
+}
 
-  if (type !== 'group' && type !== 'user') {
-    throw new Error(`ZOTERO_LIBRARY_TYPE must be "group" or "user" (got "${env.ZOTERO_LIBRARY_TYPE ?? ''}")`);
+export interface LibraryPermissions {
+  library: boolean;
+  write: boolean;
+  files?: boolean;
+  notes?: boolean;
+}
+
+export interface LibraryInfo extends LibraryTarget {
+  permissions: LibraryPermissions;
+}
+
+/** `/groups/<id>` or `/users/<id>`, validated so a typo fails loudly. */
+export function libraryPrefix(target: LibraryTarget): string {
+  if (target.type !== 'group' && target.type !== 'user') {
+    throw new Error(`Library type must be "group" or "user" (got "${String(target.type)}")`);
   }
-  if (!/^\d+$/.test(id)) {
-    throw new Error(`ZOTERO_LIBRARY_ID must be a numeric id (got "${env.ZOTERO_LIBRARY_ID ?? ''}")`);
+  if (!/^\d+$/.test(target.id)) {
+    throw new Error(`Library id must be numeric (got "${String(target.id)}")`);
   }
-  return `/${type}s/${id}`;
+  return `/${target.type}s/${target.id}`;
 }
 
 /**
- * GET a Zotero resource, returning the parsed body plus the Total-Results
- * header (null when the endpoint does not report one).
+ * GET a Zotero resource in `library`, returning the parsed body plus the
+ * Total-Results header (null when the endpoint does not report one).
  */
 export async function zget<T>(
   env: Env,
+  library: LibraryTarget,
   path: string,
   params: Record<string, string | number | undefined> = {},
   signal?: AbortSignal,
@@ -56,7 +72,7 @@ export async function zget<T>(
     throw new Error('ZOTERO_API_KEY is not configured on this Worker');
   }
 
-  const url = new URL(API_ORIGIN + libraryPrefix(env) + path);
+  const url = new URL(API_ORIGIN + libraryPrefix(library) + path);
   for (const [name, value] of Object.entries(params)) {
     if (value !== undefined && value !== '') url.searchParams.set(name, String(value));
   }
@@ -83,16 +99,199 @@ export async function zget<T>(
   return { data, total: Number.isFinite(total) ? total : null };
 }
 
-/** Zotero API hides the user's own id behind `0` on the *local* API only; the Web API needs the real one. */
-export async function resolveUserId(env: Env, signal?: AbortSignal): Promise<number> {
-  const response = await fetch(`${API_ORIGIN}/keys/current`, {
-    headers: { 'Zotero-API-Version': API_VERSION, 'Zotero-API-Key': env.ZOTERO_API_KEY },
+// ---------------------------------------------------------------------------
+// Library discovery. Account and group metadata changes rarely, and a Worker
+// isolate is reused across requests, so it is cached at module scope.
+// ---------------------------------------------------------------------------
+
+const LIBRARY_CACHE_TTL_MS = 60_000;
+
+interface KeyAccess {
+  user?: { library?: boolean; files?: boolean; notes?: boolean; write?: boolean };
+  groups?: Record<string, { library?: boolean; write?: boolean }>;
+}
+
+interface AccountMetadata {
+  userID: string;
+  username: string;
+  access: KeyAccess;
+  groups: { id: string; name: string }[];
+}
+
+let metadataCache: { apiKey: string; expires: number; promise: Promise<AccountMetadata> } | null = null;
+
+/** Drop the cached account/group metadata (tests, or after changing key access). */
+export function clearLibraryCache(): void {
+  metadataCache = null;
+}
+
+async function zotJson<T>(env: Env, path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(API_ORIGIN + path, {
+    method: 'GET',
+    headers: { 'Zotero-API-Version': API_VERSION, 'Zotero-API-Key': env.ZOTERO_API_KEY, Accept: 'application/json' },
     signal: signal ?? null,
   });
   if (!response.ok) throw new ZoteroError(response.status, (await response.text()).slice(0, 400));
-  const key = (await response.json()) as { userID?: number };
-  if (typeof key.userID !== 'number') throw new Error('Zotero did not report a userID for this key');
-  return key.userID;
+  return (await response.json()) as T;
+}
+
+async function fetchMetadata(env: Env, signal?: AbortSignal): Promise<AccountMetadata> {
+  const key = await zotJson<{ userID?: number | string; username?: string; access?: KeyAccess }>(
+    env,
+    '/keys/current',
+    signal,
+  );
+  if (key.userID === undefined || !/^\d+$/.test(String(key.userID))) {
+    throw new Error('Zotero did not report a userID for this key');
+  }
+  const userID = String(key.userID);
+  const groups = await zotJson<{ id: number | string; data?: { name?: string } }[]>(
+    env,
+    `/users/${userID}/groups?limit=100`,
+    signal,
+  );
+  return {
+    userID,
+    username: key.username ?? '',
+    access: key.access ?? {},
+    groups: groups.map((g) => ({ id: String(g.id), name: g.data?.name ?? '' })),
+  };
+}
+
+/**
+ * Cached for 60s; concurrent callers share one in-flight fetch. The shared
+ * fetch is deliberately not tied to any one caller's AbortSignal, so one
+ * cancelled request cannot fail the others; a failure is never cached.
+ */
+function accountMetadata(env: Env): Promise<AccountMetadata> {
+  if (!env.ZOTERO_API_KEY) return Promise.reject(new Error('ZOTERO_API_KEY is not configured on this Worker'));
+  const now = Date.now();
+  if (metadataCache && metadataCache.apiKey === env.ZOTERO_API_KEY && metadataCache.expires > now) {
+    return metadataCache.promise;
+  }
+  const promise = fetchMetadata(env);
+  const entry = { apiKey: env.ZOTERO_API_KEY, expires: now + LIBRARY_CACHE_TTL_MS, promise };
+  metadataCache = entry;
+  promise.catch(() => {
+    if (metadataCache === entry) metadataCache = null;
+  });
+  return promise;
+}
+
+/** Race a shared promise against the caller's own signal. */
+function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** The account's own library, plus every group the key can reach, with the key's permissions for each. */
+export async function listLibraries(env: Env, signal?: AbortSignal): Promise<LibraryInfo[]> {
+  const meta = await withSignal(accountMetadata(env), signal);
+  const user = meta.access.user ?? {};
+  const out: LibraryInfo[] = [
+    {
+      type: 'user',
+      id: meta.userID,
+      name: meta.username,
+      permissions: {
+        library: user.library === true,
+        write: user.write === true,
+        files: user.files === true,
+        notes: user.notes === true,
+      },
+    },
+  ];
+  for (const g of meta.groups) {
+    const access = meta.access.groups?.[g.id] ?? meta.access.groups?.all;
+    out.push({
+      type: 'group',
+      id: g.id,
+      name: g.name,
+      permissions: { library: access?.library === true, write: access?.write === true },
+    });
+  }
+  return out;
+}
+
+const USER_SELECTORS = new Set(['user', 'mine', 'me', '0']);
+
+/**
+ * The deployment default. ZOTERO_LIBRARY_TYPE/ZOTERO_LIBRARY_ID, when set,
+ * are used with no network call (a half-set or malformed pair fails loudly);
+ * when both are absent the default is the account's own library (ZOTERO_USER_ID
+ * when configured, otherwise looked up from the key).
+ */
+export async function defaultLibrary(env: Env, signal?: AbortSignal): Promise<LibraryTarget> {
+  const type = String(env.ZOTERO_LIBRARY_TYPE ?? '')
+    .trim()
+    .toLowerCase();
+  const id = String(env.ZOTERO_LIBRARY_ID ?? '').trim();
+  if (type === '' && id === '') {
+    // ZOTERO_USER_ID is optional: only needed when the account id cannot be discovered from the key.
+    const configured = String(env.ZOTERO_USER_ID ?? '').trim();
+    if (/^\d+$/.test(configured)) return { type: 'user', id: configured };
+    const meta = await withSignal(accountMetadata(env), signal);
+    return { type: 'user', id: meta.userID, name: meta.username };
+  }
+  if (type !== 'group' && type !== 'user') {
+    throw new Error(`ZOTERO_LIBRARY_TYPE must be "group" or "user" (got "${env.ZOTERO_LIBRARY_TYPE ?? ''}")`);
+  }
+  if (!/^\d+$/.test(id)) {
+    throw new Error(`ZOTERO_LIBRARY_ID must be a numeric id (got "${env.ZOTERO_LIBRARY_ID ?? ''}")`);
+  }
+  return { type, id };
+}
+
+function describeLibraries(libraries: LibraryInfo[]): string {
+  return libraries
+    .map((l) => `${l.type === 'user' ? 'user' : 'group'} ${l.id}${l.name ? ` "${l.name}"` : ''}`)
+    .join('; ');
+}
+
+/**
+ * Turn a model-supplied selector into a library. Empty -> deployment default;
+ * user/mine/me/0 -> the account's library; digits -> the account id (user) or a
+ * group id (accepted even if unlisted, since access may be granted later);
+ * otherwise a group name, exact then unique substring, case-insensitive.
+ */
+export async function resolveLibrary(env: Env, selector?: string, signal?: AbortSignal): Promise<LibraryTarget> {
+  const raw = (selector ?? '').trim();
+  if (raw === '') return defaultLibrary(env, signal);
+
+  const lower = raw.toLowerCase();
+  const meta = await withSignal(accountMetadata(env), signal);
+  const own: LibraryTarget = { type: 'user', id: meta.userID, name: meta.username };
+
+  if (USER_SELECTORS.has(lower)) return own;
+  if (/^\d+$/.test(raw)) {
+    return raw === meta.userID ? own : { type: 'group', id: raw, name: meta.groups.find((g) => g.id === raw)?.name };
+  }
+
+  const exact = meta.groups.filter((g) => g.name.toLowerCase() === lower);
+  const matches = exact.length > 0 ? exact : meta.groups.filter((g) => g.name.toLowerCase().includes(lower));
+  const [only] = matches;
+  if (matches.length === 1 && only) return { type: 'group', id: only.id, name: only.name };
+
+  const available = describeLibraries(await listLibraries(env, signal));
+  throw new Error(
+    matches.length > 1
+      ? `Library "${raw}" is ambiguous (matches ${matches.map((g) => `"${g.name}"`).join(', ')}). Available libraries: ${available}`
+      : `No library matches "${raw}". Available libraries: ${available}`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +394,7 @@ export class UncertainOutcome extends Error {
  */
 export async function zsend(
   env: Env,
+  library: LibraryTarget,
   method: WriteMethod,
   path: string,
   body: unknown,
@@ -206,7 +406,7 @@ export async function zsend(
     throw new Error('ZOTERO_API_KEY is not configured on this Worker');
   }
 
-  const url = API_ORIGIN + libraryPrefix(env) + path;
+  const url = API_ORIGIN + libraryPrefix(library) + path;
   let currentVersion = version;
   /**
    * A version the *caller* pinned is a precondition: a 412 then means someone
@@ -264,7 +464,7 @@ export async function zsend(
     // A POST has no existing object to re-read; a caller-supplied version is a
     // guard the caller wants enforced, so a conflict is reported, not papered over.
     if (response.status === 412 && method !== 'POST' && currentVersion !== undefined && !versionIsAuthoritative) {
-      currentVersion = await readVersion(env, path, signal);
+      currentVersion = await readVersion(env, library, path, signal);
       await jitter(signal);
       continue;
     }
@@ -274,8 +474,8 @@ export async function zsend(
 }
 
 /** Current `version` of an object, trashed or not. */
-async function readVersion(env: Env, path: string, signal?: AbortSignal): Promise<number> {
-  const { data } = await zget<{ version?: number }>(env, path, { includeTrashed: 1 }, signal);
+async function readVersion(env: Env, library: LibraryTarget, path: string, signal?: AbortSignal): Promise<number> {
+  const { data } = await zget<{ version?: number }>(env, library, path, { includeTrashed: 1 }, signal);
   if (typeof data.version !== 'number') throw new Error(`Zotero did not report a version for ${path}`);
   return data.version;
 }
@@ -356,12 +556,18 @@ interface MultiWriteResult {
   failed?: Record<string, { message?: string }>;
 }
 
-async function createObjects(env: Env, path: string, drafts: unknown[], signal?: AbortSignal): Promise<CreateOutcome> {
+async function createObjects(
+  env: Env,
+  library: LibraryTarget,
+  path: string,
+  drafts: unknown[],
+  signal?: AbortSignal,
+): Promise<CreateOutcome> {
   const chunks = chunk(drafts, CHUNK_SIZE);
   const outcomes = await mapLimit(chunks, resolveWriteConcurrency(env), async (objects, c): Promise<CreateOutcome> => {
     const offset = c * CHUNK_SIZE;
     try {
-      const { json } = await zsend(env, 'POST', path, objects, undefined, signal);
+      const { json } = await zsend(env, library, 'POST', path, objects, undefined, signal);
       const result = (json ?? {}) as MultiWriteResult;
       const created = Object.entries(result.success ?? {}).map(([i, key]) => ({ index: offset + Number(i), key }));
       const failed = Object.entries(result.failed ?? {}).map(([i, f]) => ({
@@ -389,16 +595,18 @@ async function createObjects(env: Env, path: string, drafts: unknown[], signal?:
 
 export async function createItems(
   env: Env,
+  library: LibraryTarget,
   drafts: Record<string, unknown>[],
   signal?: AbortSignal,
 ): Promise<CreateOutcome> {
   assertCap(drafts.length, 'items');
-  return createObjects(env, '/items', drafts, signal);
+  return createObjects(env, library, '/items', drafts, signal);
 }
 
 /** PATCH each object behind the pool; a missing version is fetched first. */
 async function patchEach(
   env: Env,
+  library: LibraryTarget,
   collection: 'items' | 'collections',
   updates: { key: string; fields: Record<string, unknown>; version?: number }[],
   signal?: AbortSignal,
@@ -409,8 +617,8 @@ async function patchEach(
     const path = `/${collection}/${u.key}`;
     try {
       const pinned = u.version !== undefined;
-      const version = u.version ?? (await readVersion(env, path, signal));
-      await zsend(env, 'PATCH', path, u.fields, version, signal, { authoritativeVersion: pinned });
+      const version = u.version ?? (await readVersion(env, library, path, signal));
+      await zsend(env, library, 'PATCH', path, u.fields, version, signal, { authoritativeVersion: pinned });
       return null;
     } catch (error) {
       return failureOf(u.key, error);
@@ -426,25 +634,38 @@ async function patchEach(
 
 export function updateItems(
   env: Env,
+  library: LibraryTarget,
   updates: { key: string; fields: Record<string, unknown>; version?: number }[],
   signal?: AbortSignal,
 ): Promise<WriteOutcome> {
-  return patchEach(env, 'items', updates, signal);
+  return patchEach(env, library, 'items', updates, signal);
 }
 
 /** Recoverable delete: PATCH deleted=1. */
-export function trashItems(env: Env, keys: string[], signal?: AbortSignal): Promise<WriteOutcome> {
+export function trashItems(
+  env: Env,
+  library: LibraryTarget,
+  keys: string[],
+  signal?: AbortSignal,
+): Promise<WriteOutcome> {
   return patchEach(
     env,
+    library,
     'items',
     keys.map((key) => ({ key, fields: { deleted: 1 } })),
     signal,
   );
 }
 
-export function restoreItems(env: Env, keys: string[], signal?: AbortSignal): Promise<WriteOutcome> {
+export function restoreItems(
+  env: Env,
+  library: LibraryTarget,
+  keys: string[],
+  signal?: AbortSignal,
+): Promise<WriteOutcome> {
   return patchEach(
     env,
+    library,
     'items',
     keys.map((key) => ({ key, fields: { deleted: 0 } })),
     signal,
@@ -452,13 +673,18 @@ export function restoreItems(env: Env, keys: string[], signal?: AbortSignal): Pr
 }
 
 /** PERMANENT delete. There is no undo. */
-export async function destroyItems(env: Env, keys: string[], signal?: AbortSignal): Promise<WriteOutcome> {
+export async function destroyItems(
+  env: Env,
+  library: LibraryTarget,
+  keys: string[],
+  signal?: AbortSignal,
+): Promise<WriteOutcome> {
   assertCap(keys.length, 'items');
   const results = await mapLimit(keys, resolveWriteConcurrency(env), async (key) => {
     const path = `/items/${key}`;
     try {
-      const version = await readVersion(env, path, signal);
-      await zsend(env, 'DELETE', path, undefined, version, signal);
+      const version = await readVersion(env, library, path, signal);
+      await zsend(env, library, 'DELETE', path, undefined, version, signal);
       return null;
     } catch (error) {
       return failureOf(key, error);
@@ -475,11 +701,12 @@ export async function destroyItems(env: Env, keys: string[], signal?: AbortSigna
 
 export async function createCollection(
   env: Env,
+  library: LibraryTarget,
   draft: { name: string; parentCollection?: string },
   signal?: AbortSignal,
 ): Promise<{ key: string }> {
   const body = { name: draft.name, parentCollection: draft.parentCollection ?? false };
-  const result = await createObjects(env, '/collections', [body], signal);
+  const result = await createObjects(env, library, '/collections', [body], signal);
   const created = result.created[0];
   if (!created) throw new Error(`Collection was not created: ${result.failed[0]?.message ?? 'unknown failure'}`);
   return { key: created.key };
@@ -487,16 +714,22 @@ export async function createCollection(
 
 export async function updateCollection(
   env: Env,
+  library: LibraryTarget,
   key: string,
   fields: Record<string, unknown>,
   version: number,
   signal?: AbortSignal,
 ): Promise<void> {
-  await zsend(env, 'PATCH', `/collections/${key}`, fields, version, signal, { authoritativeVersion: true });
+  await zsend(env, library, 'PATCH', `/collections/${key}`, fields, version, signal, { authoritativeVersion: true });
 }
 
-export async function destroyCollection(env: Env, key: string, signal?: AbortSignal): Promise<void> {
+export async function destroyCollection(
+  env: Env,
+  library: LibraryTarget,
+  key: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const path = `/collections/${key}`;
-  const version = await readVersion(env, path, signal);
-  await zsend(env, 'DELETE', path, undefined, version, signal);
+  const version = await readVersion(env, library, path, signal);
+  await zsend(env, library, 'DELETE', path, undefined, version, signal);
 }

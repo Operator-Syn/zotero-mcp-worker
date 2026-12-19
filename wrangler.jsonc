@@ -21,12 +21,22 @@
   "workers_dev": true,
   "preview_urls": true,
   "vars": {
+    // The default library a tool call targets when its `library` argument is
+    // omitted. Every tool can be pointed at another library per call; these two
+    // only decide the fallback, and both must be absent (not half-set) to fall
+    // back to the account's own library.
     "ZOTERO_LIBRARY_TYPE": "group",
     "ZOTERO_LIBRARY_ID": "6767052",
+    // Optional, and only needed when the account id cannot be discovered from
+    // the key: GET /keys/current reports it, so an empty value means "look it
+    // up". It is the fallback id for `library: "user"` and the `/users/<id>`
+    // prefix, and never a substitute for a group's own id.
+    "ZOTERO_USER_ID": "",
     "DEFAULT_STYLE": "apa",
     // Write support. Set ZOTERO_WRITE_ENABLED to "false" (the string, not the
-    // boolean) to restore read-only behaviour; that is a supported state, not
-    // an error. ZOTERO_MAX_BATCH must not exceed the API's 50-object limit.
+    // boolean) to restore read-only behaviour across every reachable library;
+    // that is a supported state, not an error. ZOTERO_MAX_BATCH must not exceed
+    // the API's 50-object limit.
     "ZOTERO_WRITE_ENABLED": "true",
     "ZOTERO_MAX_CONCURRENCY": "6",
     "ZOTERO_MAX_BATCH": "50"

@@ -1,7 +1,9 @@
 /**
- * Tool definitions and handlers. The six read tools only ever GET. The eight
+ * Tool definitions and handlers. The seven read tools only ever GET. The eight
  * write tools never call fetch themselves: every mutation goes through the
  * write client in ./zotero, and every write is read back before it is reported.
+ * Every tool resolves its target library once (the optional `library` argument)
+ * and passes it explicitly to each client call.
  */
 
 import {
@@ -18,8 +20,13 @@ import {
 import {
   createCollection,
   createItems,
+  defaultLibrary,
   destroyCollection,
   destroyItems,
+  type LibraryInfo,
+  type LibraryTarget,
+  listLibraries,
+  resolveLibrary,
   restoreItems,
   trashItems,
   updateCollection,
@@ -40,7 +47,7 @@ export interface ToolDefinition<A extends ToolAnnotations = ToolAnnotations> {
 
 /**
  * Every tool here is a bounded read of one library, so the same hints hold for
- * all six: nothing is written, repeated calls return the same answer, and the
+ * all seven: nothing is written, repeated calls return the same answer, and the
  * data set is closed (a fixed group library, not an open-ended world).
  */
 export const READ_ONLY_HINTS = {
@@ -72,6 +79,13 @@ function writeHints(title: string, destructive: boolean, idempotent: boolean): W
     openWorldHint: false,
   };
 }
+
+const LIBRARY_SCHEMA = {
+  type: 'string',
+  description:
+    "Which library to use. Omitted uses the deployment default; 'user' or 'me' selects your own library; " +
+    'a numeric id or a group name selects that group — call zotero_libraries to see the choices.',
+} as const;
 
 const DEFAULT_STYLE = 'apa';
 const MAX_LIMIT = 50;
@@ -258,6 +272,7 @@ type ObjectData = Record<string, unknown>;
 /** ONE read-back request for up to 50 objects, trashed ones included. Keyed by object key. */
 async function readBack(
   env: Env,
+  library: LibraryTarget,
   kind: 'items' | 'collections',
   keys: string[],
   signal?: AbortSignal,
@@ -265,6 +280,7 @@ async function readBack(
   const idParam = kind === 'items' ? 'itemKey' : 'collectionKey';
   const { data } = await zget<{ key: string; data?: ObjectData }[]>(
     env,
+    library,
     `/${kind}`,
     { [idParam]: keys.join(','), includeTrashed: 1, limit: MAX_WRITE_BATCH },
     signal,
@@ -284,6 +300,7 @@ interface Verified {
  */
 async function verifyWrites(
   env: Env,
+  library: LibraryTarget,
   kind: 'items' | 'collections',
   keys: string[],
   check: (key: string, data: ObjectData | undefined) => string | null,
@@ -293,7 +310,7 @@ async function verifyWrites(
   if (keys.length === 0) return result;
   let found: Map<string, ObjectData>;
   try {
-    found = await readBack(env, kind, keys, signal);
+    found = await readBack(env, library, kind, keys, signal);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     for (const key of keys) result.failures.push(`${key}: write returned success but the read-back failed (${reason})`);
@@ -341,6 +358,7 @@ const searchItems: ToolDefinition<ReadToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       q: { type: 'string', description: 'Search terms. Omit to list the most recently modified items.' },
       qmode: {
         type: 'string',
@@ -370,6 +388,7 @@ const searchItems: ToolDefinition<ReadToolAnnotations> = {
     additionalProperties: false,
   },
   async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
     const q = optionalString(args, 'q');
     const qmode = optionalEnum(args, 'qmode', ['titleCreatorYear', 'everything'] as const);
     const itemType = optionalString(args, 'itemType');
@@ -382,6 +401,7 @@ const searchItems: ToolDefinition<ReadToolAnnotations> = {
     const path = collection ? `/collections/${encodeURIComponent(collection)}/items/top` : '/items/top';
     const { data, total } = await zget<ZoteroItem[]>(
       env,
+      library,
       path,
       { q, qmode, itemType, tag, limit, sort: sort ?? 'dateModified', direction: direction ?? 'desc' },
       signal,
@@ -413,6 +433,7 @@ const getItem: ToolDefinition<ReadToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       key: { type: 'string', description: 'Zotero item key, e.g. 2TZF3ZAG.' },
       style: {
         type: 'string',
@@ -423,11 +444,13 @@ const getItem: ToolDefinition<ReadToolAnnotations> = {
     additionalProperties: false,
   },
   async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
     const key = requireString(args, 'key');
     const style = styleArg(args, env);
 
     const response = await zget<ZoteroItem & { citation?: string }>(
       env,
+      library,
       `/items/${encodeURIComponent(key)}`,
       { include: 'data,citation', style },
       signal,
@@ -437,12 +460,12 @@ const getItem: ToolDefinition<ReadToolAnnotations> = {
     if (!data || typeof data.itemType !== 'string') {
       throw new Error(`${key} did not return an item record — child items must be fetched by their parent key`);
     }
-    const children = await zget<ZoteroItem[]>(env, `/items/${encodeURIComponent(key)}/children`, {}, signal);
+    const children = await zget<ZoteroItem[]>(env, library, `/items/${encodeURIComponent(key)}/children`, {}, signal);
 
     const collectionKeys = data.collections ?? [];
     let collectionNames: string[] = collectionKeys;
     if (collectionKeys.length > 0) {
-      const collections = await zget<ZoteroCollection[]>(env, '/collections', { limit: 100 }, signal);
+      const collections = await zget<ZoteroCollection[]>(env, library, '/collections', { limit: 100 }, signal);
       const names = new Map(collections.data.map((entry) => [entry.data.key, entry.data.name]));
       collectionNames = collectionKeys.map((collectionKey) => names.get(collectionKey) ?? collectionKey);
     }
@@ -495,6 +518,7 @@ const citation: ToolDefinition<ReadToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       keys: {
         type: 'array',
         items: { type: 'string' },
@@ -508,6 +532,7 @@ const citation: ToolDefinition<ReadToolAnnotations> = {
     additionalProperties: false,
   },
   async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
     const keys = requireStringArray(args, 'keys', 25);
     const style = styleArg(args, env);
 
@@ -518,6 +543,7 @@ const citation: ToolDefinition<ReadToolAnnotations> = {
       try {
         const response = await zget<ZoteroItem & { bib?: string; citation?: string }>(
           env,
+          library,
           `/items/${encodeURIComponent(key)}`,
           { include: 'bib,citation', style },
           signal,
@@ -557,6 +583,7 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       itemKey: { type: 'string', description: 'Top-level item key or attachment key.' },
       maxChars: {
         type: 'integer',
@@ -569,13 +596,20 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
     additionalProperties: false,
   },
   async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
     const itemKey = requireString(args, 'itemKey');
     const maxChars = optionalInt(args, 'maxChars', 12000, 500, 40000);
 
     let attachmentKey = itemKey;
     let title: string | null = null;
 
-    const record = await zget<ZoteroItem>(env, `/items/${encodeURIComponent(itemKey)}`, { include: 'data' }, signal);
+    const record = await zget<ZoteroItem>(
+      env,
+      library,
+      `/items/${encodeURIComponent(itemKey)}`,
+      { include: 'data' },
+      signal,
+    );
     const data: ZoteroItemData = record.data.data;
     if (!data || typeof data.itemType !== 'string') {
       throw new Error(`${itemKey} did not return an item record — pass a top-level item key or an attachment key`);
@@ -583,7 +617,13 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
 
     if (data.itemType !== 'attachment') {
       title = data.title ?? null;
-      const children = await zget<ZoteroItem[]>(env, `/items/${encodeURIComponent(itemKey)}/children`, {}, signal);
+      const children = await zget<ZoteroItem[]>(
+        env,
+        library,
+        `/items/${encodeURIComponent(itemKey)}/children`,
+        {},
+        signal,
+      );
       const attachments = children.data.filter((child) => child.data.itemType === 'attachment');
       const pdf = attachments.find((child) => (child.data.contentType ?? '').includes('pdf')) ?? attachments[0];
       if (!pdf) {
@@ -596,6 +636,7 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
 
     const full = await zget<{ content?: string; indexedPages?: number; totalPages?: number; indexedChars?: number }>(
       env,
+      library,
       `/items/${encodeURIComponent(attachmentKey)}/fulltext`,
       {},
       signal,
@@ -624,9 +665,10 @@ const collections: ToolDefinition<ReadToolAnnotations> = {
   title: 'List Zotero collections',
   annotations: { ...READ_ONLY_HINTS, title: 'List Zotero collections' },
   description: "List the library's collections with their keys and item counts, so a search can be scoped to one.",
-  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  async run(env, _args, signal) {
-    const { data } = await zget<ZoteroCollection[]>(env, '/collections', { limit: 100 }, signal);
+  inputSchema: { type: 'object', properties: { library: LIBRARY_SCHEMA }, additionalProperties: false },
+  async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
+    const { data } = await zget<ZoteroCollection[]>(env, library, '/collections', { limit: 100 }, signal);
     if (data.length === 0) return 'This library has no collections.';
 
     const names = new Map(data.map((entry) => [entry.data.key, entry.data.name]));
@@ -655,13 +697,15 @@ const tags: ToolDefinition<ReadToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Tags to return. Default 40.' },
     },
     additionalProperties: false,
   },
   async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
     const limit = optionalInt(args, 'limit', 40, 1, 100);
-    const { data, total } = await zget<ZoteroTag[]>(env, '/tags', { limit: 100 }, signal);
+    const { data, total } = await zget<ZoteroTag[]>(env, library, '/tags', { limit: 100 }, signal);
 
     if (data.length === 0) return 'This library has no tags.';
 
@@ -673,6 +717,35 @@ const tags: ToolDefinition<ReadToolAnnotations> = {
         : `Showing ${sorted.length} of ${data.length} tags.`;
 
     return [header, '', ...lines].join('\n');
+  },
+};
+
+/** One line per library: type, id, name, the key's permissions, and a marker on the deployment default. */
+function libraryLine(info: LibraryInfo, fallback: LibraryTarget): string {
+  const { permissions } = info;
+  const access = permissions.library ? (permissions.write ? 'read/write' : 'read-only') : 'no access';
+  const isDefault = info.type === fallback.type && info.id === fallback.id;
+  return [info.type, info.id, info.name ? `"${info.name}"` : '(unnamed)', access, isDefault ? '[default]' : null]
+    .filter(Boolean)
+    .join(' | ');
+}
+
+const libraries: ToolDefinition<ReadToolAnnotations> = {
+  name: 'zotero_libraries',
+  title: 'List reachable Zotero libraries',
+  annotations: { ...READ_ONLY_HINTS, title: 'List reachable Zotero libraries' },
+  description:
+    "List every library this server's Zotero key can reach: your own library first, then each group, with the key's " +
+    'permissions (read-only or read/write) and the deployment default marked. Pass a library id or name from this ' +
+    'list as the `library` argument of any other tool; a numeric id is the only unambiguous way to name a group.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  async run(env, _args, signal) {
+    const [all, fallback] = await Promise.all([listLibraries(env, signal), defaultLibrary(env, signal)]);
+    return [
+      `${all.length} librar${all.length === 1 ? 'y' : 'ies'}.`,
+      '',
+      ...all.map((l) => libraryLine(l, fallback)),
+    ].join('\n');
   },
 };
 
@@ -700,6 +773,7 @@ const createItem: ToolDefinition<WriteToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       items: {
         type: 'array',
         minItems: 1,
@@ -732,12 +806,14 @@ const createItem: ToolDefinition<WriteToolAnnotations> = {
   async run(env, args, signal) {
     assertWritesEnabled(env);
     const drafts = requireObjectArray(args, 'items', MAX_WRITE_BATCH).map(parseDraft);
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
-    const outcome = await createItems(env, drafts, signal);
+    const outcome = await createItems(env, library, drafts, signal);
     const failures = outcome.failed.map((f) => `items[${f.index}]: ${f.message}`);
     const draftOf = new Map(outcome.created.map((c) => [c.key, drafts[c.index] ?? {}]));
     const verified = await verifyWrites(
       env,
+      library,
       'items',
       outcome.created.map((c) => c.key),
       (key, data) => {
@@ -768,6 +844,7 @@ const updateItem: ToolDefinition<WriteToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       items: {
         type: 'array',
         minItems: 1,
@@ -794,11 +871,13 @@ const updateItem: ToolDefinition<WriteToolAnnotations> = {
   async run(env, args, signal) {
     assertWritesEnabled(env);
     const updates = parseUpdates(args);
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
-    const outcome = await updateItems(env, updates, signal);
+    const outcome = await updateItems(env, library, updates, signal);
     const wanted = new Map(updates.map((u) => [u.key, u.fields]));
     const verified = await verifyWrites(
       env,
+      library,
       'items',
       outcome.succeeded,
       (key, data) => {
@@ -823,7 +902,7 @@ function trashStateTool(
   title: string,
   description: string,
   hints: WriteToolAnnotations,
-  call: (env: Env, keys: string[], signal?: AbortSignal) => Promise<WriteOutcome>,
+  call: (env: Env, library: LibraryTarget, keys: string[], signal?: AbortSignal) => Promise<WriteOutcome>,
   wantTrashed: boolean,
 ): ToolDefinition<WriteToolAnnotations> {
   return {
@@ -833,17 +912,19 @@ function trashStateTool(
     description,
     inputSchema: {
       type: 'object',
-      properties: { keys: keysSchema },
+      properties: { library: LIBRARY_SCHEMA, keys: keysSchema },
       required: ['keys'],
       additionalProperties: false,
     },
     async run(env, args, signal) {
       assertWritesEnabled(env);
       const keys = requireKeys(args, 'keys');
+      const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
-      const outcome = await call(env, keys, signal);
+      const outcome = await call(env, library, keys, signal);
       const verified = await verifyWrites(
         env,
+        library,
         'items',
         outcome.succeeded,
         (_key, data) => {
@@ -905,6 +986,7 @@ const deleteItem: ToolDefinition<WriteToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       keys: keysSchema,
       confirm: { type: 'string', description: 'The keys joined with "," exactly as given in `keys`.' },
     },
@@ -915,10 +997,12 @@ const deleteItem: ToolDefinition<WriteToolAnnotations> = {
     assertWritesEnabled(env);
     const keys = requireKeys(args, 'keys');
     requireConfirm(args, keys.join(','), 'permanent deletion of items');
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
-    const outcome = await destroyItems(env, keys, signal);
+    const outcome = await destroyItems(env, library, keys, signal);
     const verified = await verifyWrites(
       env,
+      library,
       'items',
       outcome.succeeded,
       (_key, data) => (data ? 'DELETE succeeded but the item is still present on read-back' : null),
@@ -940,6 +1024,7 @@ const createCollectionTool: ToolDefinition<WriteToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       name: { type: 'string', description: 'Collection name.' },
       parentCollection: {
         type: 'string',
@@ -953,10 +1038,17 @@ const createCollectionTool: ToolDefinition<WriteToolAnnotations> = {
     assertWritesEnabled(env);
     const name = requireString(args, 'name');
     const parentCollection = optionalString(args, 'parentCollection');
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
-    const { key } = await createCollection(env, parentCollection ? { name, parentCollection } : { name }, signal);
+    const { key } = await createCollection(
+      env,
+      library,
+      parentCollection ? { name, parentCollection } : { name },
+      signal,
+    );
     const verified = await verifyWrites(
       env,
+      library,
       'collections',
       [key],
       (_k, data) => {
@@ -986,6 +1078,7 @@ const updateCollectionTool: ToolDefinition<WriteToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       key: { type: 'string', description: 'Collection key (see zotero_collections).' },
       name: { type: 'string', description: 'New name.' },
       parentCollection: { type: 'string', description: 'Key of the new parent collection.' },
@@ -1004,9 +1097,11 @@ const updateCollectionTool: ToolDefinition<WriteToolAnnotations> = {
     const fields: Record<string, unknown> = {};
     if (name !== undefined) fields.name = name;
     if (parentCollection !== undefined) fields.parentCollection = parentCollection;
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
     const current = await zget<{ version?: number; data?: { version?: number } }>(
       env,
+      library,
       `/collections/${encodeURIComponent(key)}`,
       {},
       signal,
@@ -1014,9 +1109,10 @@ const updateCollectionTool: ToolDefinition<WriteToolAnnotations> = {
     const version = current.data.version ?? current.data.data?.version;
     if (typeof version !== 'number') throw new Error(`Zotero did not report a version for collection ${key}`);
 
-    await updateCollection(env, key, fields, version, signal);
+    await updateCollection(env, library, key, fields, version, signal);
     const verified = await verifyWrites(
       env,
+      library,
       'collections',
       [key],
       (_k, data) => {
@@ -1044,6 +1140,7 @@ const deleteCollectionTool: ToolDefinition<WriteToolAnnotations> = {
   inputSchema: {
     type: 'object',
     properties: {
+      library: LIBRARY_SCHEMA,
       key: { type: 'string', description: 'Collection key.' },
       confirm: { type: 'string', description: 'The same key, repeated, to confirm.' },
     },
@@ -1054,10 +1151,12 @@ const deleteCollectionTool: ToolDefinition<WriteToolAnnotations> = {
     assertWritesEnabled(env);
     const key = requireString(args, 'key');
     requireConfirm(args, key, 'permanent deletion of a collection');
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
-    await destroyCollection(env, key, signal);
+    await destroyCollection(env, library, key, signal);
     const verified = await verifyWrites(
       env,
+      library,
       'collections',
       [key],
       (_k, data) => (data ? 'DELETE succeeded but the collection is still present on read-back' : null),
@@ -1078,6 +1177,7 @@ export const TOOLS: ToolDefinition[] = [
   fulltext,
   collections,
   tags,
+  libraries,
   createItem,
   updateItem,
   trashItem,
