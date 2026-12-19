@@ -23,14 +23,11 @@
     "@biomejs/biome": "^2.6.11",
     "@cloudflare/vitest-plugin": "^1.13.0",
     "@types/node": "^25.9.3",
-    "bun": "1.5.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12",
     "wrangler": "^4.100.0"
   },
-  "trustedDependencies": [
-    "bun"
-  ],
+  "trustedDependencies": [],
   "allowScripts": {
     "esbuild@0.28.2": true,
     "workerd@1.20261216.1": true,

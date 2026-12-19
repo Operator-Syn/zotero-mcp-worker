@@ -6,7 +6,7 @@ Remote MCP server for a Zotero library, on Cloudflare Workers.
 
 - Workers APIs and limits move. Retrieve current docs; do not answer from memory. Start at https://developers.cloudflare.com/workers/ and https://modelcontextprotocol.io/specification/latest.
 - Run `bunx wrangler types` after editing bindings in `wrangler.jsonc`, so `worker-configuration.d.ts` matches reality. Secrets are declared in `src/env.d.ts` because generation order would otherwise decide whether they typecheck.
-- **This project is bun, not npm, and it carries its own bun.** `bun` is a devDependency pinned to an exact version, so `node_modules/.bin/bun` is this project's runtime: no global bun and no `PATH` change are needed to build or test it. Bootstrap a fresh clone once with `npx bun@1.5.0 install` (npx ships with node) or with bun's installer, then run everything as `./node_modules/.bin/bun run <script>`; a global bun works too, but the lockfile is the authority either way. There is no `package-lock.json`; `bun.lock` is the lockfile and it is committed.
+- **This project is bun, not npm.** Dependencies, scripts and one-off CLIs go through `bun install`, `bun run <script>` and `bunx <cli>`. `packageManager` pins the version the lockfile was produced with, and `bun.lock` is the lockfile that is committed; there is no `package-lock.json`. Bun itself is a machine-level tool like node, not something this project carries: a fresh machine installs it once, and nothing here needs it added to `PATH` if you call it by path.
 
 ## Commands
 
