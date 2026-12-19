@@ -86,31 +86,31 @@ Every write tool also takes the shared `library` argument, so a write names its 
 3. **Install and set secrets:**
 
 ```bash
-npm install
+bun install
 cp .dev.vars.example .dev.vars     # for local dev, then edit
-npx wrangler login                 # once
-npx wrangler secret put ZOTERO_API_KEY
-npx wrangler secret put MCP_AUTH_TOKEN   # openssl rand -hex 32
-npx wrangler secret put RENDER_TOKEN     # the page renderer's X-Render-Token
+bunx wrangler login                 # once
+bunx wrangler secret put ZOTERO_API_KEY
+bunx wrangler secret put MCP_AUTH_TOKEN   # openssl rand -hex 32
+bunx wrangler secret put RENDER_TOKEN     # the page renderer's X-Render-Token
 ```
 
 `RENDER_URL` (the renderer's base URL) is a plain var in `wrangler.jsonc`, not a secret. Without the URL and the secret, `zotero_pdf_pages` refuses with a message naming both and everything else keeps working.
 
-4. **Set the default library in `wrangler.jsonc`** if you want one (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id); leave both unset and the default is the account's own library. `ZOTERO_USER_ID` is optional and only matters when the account id cannot be discovered from the key. Write support, write concurrency and batch size sit next to them: `ZOTERO_WRITE_ENABLED`, `ZOTERO_MAX_CONCURRENCY`, `ZOTERO_MAX_BATCH`. Then `npm run cf-typegen` if the bindings changed.
-5. **Create the PDF bucket** that `zotero_download_pdf` and `zotero_pdf_pages` store copies in: `npx wrangler r2 bucket create zotero-mcp-pdfs`. `wrangler.jsonc` binds it as `PDF_BUCKET`; the binding names a bucket that must already exist, it does not create one. Whole files land under `<attachmentKey>/<filename>` and rendered pages under `<attachmentKey>/pages/page-<n>.png`.
+4. **Set the default library in `wrangler.jsonc`** if you want one (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id); leave both unset and the default is the account's own library. `ZOTERO_USER_ID` is optional and only matters when the account id cannot be discovered from the key. Write support, write concurrency and batch size sit next to them: `ZOTERO_WRITE_ENABLED`, `ZOTERO_MAX_CONCURRENCY`, `ZOTERO_MAX_BATCH`. Then `bun run cf-typegen` if the bindings changed.
+5. **Create the PDF bucket** that `zotero_download_pdf` and `zotero_pdf_pages` store copies in: `bunx wrangler r2 bucket create zotero-mcp-pdfs`. `wrangler.jsonc` binds it as `PDF_BUCKET`; the binding names a bucket that must already exist, it does not create one. Whole files land under `<attachmentKey>/<filename>` and rendered pages under `<attachmentKey>/pages/page-<n>.png`.
 
 ## Checks
 
 ```bash
-npm run typecheck     # tsc --noEmit
-npm run lint          # biome check .   (add --write to fix)
-npm test              # vitest, inside the real Workers runtime
-npm run verify        # MCP reads against a running endpoint
-npm run verify:write  # CRUDL round trip; mutates a real library, see below
-npm run check         # typecheck + lint + tests
+bun run typecheck     # tsc --noEmit
+bun run lint          # biome check .   (add --write to fix)
+bun run test          # vitest, inside the real Workers runtime
+bun run verify        # MCP reads against a running endpoint
+bun run verify:write  # CRUDL round trip; mutates a real library, see below
+bun run check         # typecheck + lint + tests
 ```
 
-`npm test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/item-detail.test.ts` covers the children, note and annotation reads; `tests/pdf.test.ts` covers the PDF download and the R2 object it stores; `tests/pdf-pages.test.ts` covers page rendering, the R2 objects it stores and every refusal, stubbing Zotero and the renderer as two different hosts so a test can prove the renderer was never contacted; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary.
+`bun run test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/item-detail.test.ts` covers the children, note and annotation reads; `tests/pdf.test.ts` covers the PDF download and the R2 object it stores; `tests/pdf-pages.test.ts` covers page rendering, the R2 objects it stores and every refusal, stubbing Zotero and the renderer as two different hosts so a test can prove the renderer was never contacted; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary.
 
 `scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration and the routing surface: the tool list must be exactly the twenty documented tools, every one must declare `library` as an optional string, and `zotero_libraries` must list at least the account library with a permissions block.
 
@@ -145,13 +145,13 @@ Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~
 ## Deploy
 
 ```bash
-npm run typecheck
-npm run deploy
+bun run typecheck
+bun run deploy
 ```
 
 The Worker is published at `https://zotero-mcp.syn-forge.com` — its custom domain, and the only endpoint to configure anywhere. The production `*.workers.dev` hostname is kept alive solely as a 308 redirect to it, so an old link still lands correctly, and preview URLs are deliberately not redirected. `GET /health` is unauthenticated and returns `{"ok":true}`; everything else needs the bearer token. An authenticated `GET /health` also reports the default library as `{"library":{"type","id"}}`, which is what the write script reads before it touches anything.
 
-**Current deployment (2026-12-19):** `https://zotero-mcp.syn-forge.com` — Cloudflare account `97b3e2bcddc2e99261da9fb3fbf86587`, default library the thesis group `6767052`, version `2a829bb8`. Verified live: `GET /health` `200` with a valid certificate, an authenticated `tools/list` returning 15 tools over the custom domain, and the `workers.dev` host answering `308` with `Location: https://zotero-mcp.syn-forge.com/…`.
+**Current deployment (2026-12-19):** `https://zotero-mcp.syn-forge.com` — Cloudflare account `97b3e2bcddc2e99261da9fb3fbf86587`, default library the thesis group `6767052`, version `591a6ead`. Verified live: `GET /health` `200` with a valid certificate, an authenticated `tools/list` returning 20 tools over the custom domain, and the `workers.dev` host answering `308` with `Location: https://zotero-mcp.syn-forge.com/…`.
 
 ## Connect it to Claude
 
