@@ -9,7 +9,7 @@ import {
   usageDay,
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
-import migrationSql from '../../../packages/core/migrations/0001_tenants.sql?raw';
+import migrationSql from '../migrations/0001_tenants.sql?raw';
 
 /**
  * Slice m1-schema: the D1 migration plus the repository for accounts, tenants,

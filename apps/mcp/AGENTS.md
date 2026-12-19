@@ -46,4 +46,4 @@ Run from this directory, or through the root scripts that delegate here.
 - `@cloudflare/vitest-plugin` replaced `@cloudflare/vitest-pool-workers`; it exports `cloudflareTest` as a Vite plugin, and the old `defineWorkersConfig` helper is gone.
 - The plugin bundles its own workerd, which lags wrangler's, so `vitest.config.ts` pins `miniflare.compatibilityDate` to a date that runtime supports. Raising `wrangler.jsonc`'s compat date without checking that pin breaks the suite with a `compatibility date ... newest date supported` error.
 - There is no `fetchMock` export in this version. Zotero is stubbed with `vi.stubGlobal('fetch', ...)`, which works inside workerd.
-- The suite lives in `apps/mcp/tests` even for modules owned by `@zmcp/core`; `bun run check` covers both workspaces' behaviour.
+- `tests/` holds this Worker's behaviour only, and `docs/` its documentation. A module owned by `@zmcp/core` is tested in `packages/core/tests`, beside the code it exercises, and documented in `packages/core/docs`; `bun run check` at the root runs both suites.

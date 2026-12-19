@@ -13,6 +13,8 @@ Remote MCP server for Zotero libraries, on Cloudflare Workers, split into bun wo
 
 Every workspace carries its own `AGENTS.md`, and that file owns the rules its code enforces. This root file owns only what is true of all of them. A rule lives in exactly one file — the workspace that enforces it — so it cannot drift into two disagreeing copies.
 
+**Every workspace also carries its own `tests/` and `docs/`, and they are not mixed.** A test lives beside the code it exercises, not in a central folder: a test for a `@zmcp/core` module belongs in `packages/core/tests`, even when the only thing calling that module today is the Worker. The same goes for documentation — `apps/mcp/docs` describes the Worker, `packages/core/docs` describes the schema and the shared modules, and a page belongs to whichever workspace owns the subject. The root `docs/planning/` holds only material that spans all of them, such as the milestone plan. A workspace with no code yet keeps empty `docs/` and `tests/` folders with a README saying so, rather than a placeholder that reports a pass for something that does not exist.
+
 ## Before you change anything
 
 - Workers APIs and limits move. Retrieve current docs; do not answer from memory. Start at https://developers.cloudflare.com/workers/ and https://modelcontextprotocol.io/specification/latest.
@@ -44,10 +46,14 @@ The rules that make those checks meaningful are in the workspace that enforces t
 
 Three levels, cheapest first. `bun run check` runs on every change; the end-to-end level you run depends on what you touched.
 
-| Level                | Command                | What it proves                                                                     | Needs                                                   |
-| -------------------- | ---------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Unit and protocol    | `bun run check`        | types, lint, request path and tool shaping inside workerd, ~2s                     | nothing                                                 |
-| Read-only end-to-end | `bun run verify`       | the real Zotero read integration, the 20-tool catalogue and the protocol edges     | a running endpoint plus a real key                      |
-| Write end-to-end     | `bun run verify:write` | create → read back → update → trash → restore → permanent delete on a live library | a running endpoint, a write-scoped key, a named library |
+| Level                | Command                                                                                              | What it proves                                                                       | Needs                                                   |
+| -------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| Unit and protocol    | `bun run check`                                                                                      | types, lint, request path and tool shaping inside workerd, ~2s                       | nothing                                                 |
+| Repository structure | `node .agents/skills/onboarding/scripts/check_repository_map.mjs`                                    | every path the onboarding map indexes exists, and every required document is indexed | nothing                                                 |
+| Documentation links  | `python3 .agents/skills/onboarding/scripts/check_md_links.py AGENTS.md README.md apps packages docs` | no relative link in the documentation points at a file that is not there             | nothing                                                 |
+| Read-only end-to-end | `bun run verify`                                                                                     | the real Zotero read integration, the 20-tool catalogue and the protocol edges       | a running endpoint plus a real key                      |
+| Write end-to-end     | `bun run verify:write`                                                                               | create → read back → update → trash → restore → permanent delete on a live library   | a running endpoint, a write-scoped key, a named library |
+
+Both scripts live in the repository's own onboarding skill, so a fresh clone has them. Each exits non-zero on a problem: run it directly rather than through a pipe, because a pipe reports the last command's status and a missing script then reads as a pass.
 
 A green `check` says nothing about upstream behaviour; a green `verify` says nothing about writes; neither replaces the other. The write check mutates real data, so it refuses to start unless it is told `--allow-write` and which library it is writing to; see `apps/mcp/AGENTS.md`.

@@ -13,7 +13,7 @@ Request-time logic both Workers need. `apps/mcp` calls it today; `apps/dashboard
 ## What it does not own
 
 - No Worker routing, auth, tool catalogue or deployment config. Those belong to an app.
-- No tests of its own. The suite that exercises these modules lives in `apps/mcp/tests`, because that is where the workerd and D1 bindings are configured.
+- No tests of another workspace's behaviour. It owns `tests/`, one file per module, and its own `vitest.config.ts` declaring the D1 binding the schema tests run against — an app's config is not the place to say what this package's schema is. Its docs live in `docs/`.
 
 ## Invariants
 
@@ -25,4 +25,4 @@ Request-time logic both Workers need. `apps/mcp` calls it today; `apps/dashboard
 
 ## Commands
 
-The package has no scripts of its own. Typechecking happens through `apps/mcp`'s `tsc --noEmit`, which follows the `@zmcp/core` imports; linting is the root `bun run lint`.
+`bun run test` (vitest in workerd, ~1s), `bun run typecheck`, `bun run lint` — or the same through the root scripts, which run this package's typecheck and suite before the app's, since the app imports this code.

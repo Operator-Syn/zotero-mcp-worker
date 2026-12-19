@@ -1,0 +1,26 @@
+# The tenant schema, and why it is applied only once
+
+`migrations/0001_tenants.sql` is the whole of the database this service owns: four tables, applied in order, with no `IF NOT EXISTS` anywhere. That last detail is deliberate — a second application of the migration fails loudly instead of quietly reporting success, which is what makes "was the schema applied?" answerable from the database alone.
+
+## The four tables
+
+| Table                | Holds                                                             | Key facts                                                                                                                                                                              |
+| -------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accounts`           | One row per person who signed in                                  | Unique on `(auth_issuer, auth_subject)`, so the same person cannot become two accounts by signing in twice, and two identity providers cannot collide on a subject                     |
+| `tenants`            | One row per paying customer, the unit every other table points at | Text id, an `account_id` reference, and the status this service acts on                                                                                                                |
+| `zotero_credentials` | The customer's Zotero key, encrypted, one per tenant              | `tenant_id` is `UNIQUE` and `ON DELETE CASCADE`: one credential per tenant, and deleting the tenant takes the credential with it rather than leaving an orphan nobody would find again |
+| `usage_daily`        | The daily weighted counters metering reads and renders            | Primary key `(tenant_id, day)`, so a counter is one row and an increment is an upsert, not a growing log                                                                               |
+
+## Rules this schema is built to enforce
+
+- **A credential cannot outlive its tenant.** The cascade is not tidiness: a row whose tenant is gone is a decryption path nobody is watching.
+- **The encrypted key is never the plaintext.** What is stored is the ciphertext, its IV and the key version, all produced by `src/crypto.ts`. The AAD binds the tenant id, so a ciphertext moved to another tenant's row fails to decrypt even though it is a valid row in a valid table.
+- **Counting is per tenant per day.** The day is supplied by the caller, never by the database's clock, so the reset boundary is one configured decision instead of something the schema decided in passing.
+
+## Applying it
+
+Locally, the tests read `0001_tenants.sql` as text and execute it against a real D1 database in workerd; `tests/tenants.test.ts` also proves a second application fails. A deployment applies it with `wrangler d1 migrations apply` before the tenant path is switched on.
+
+## Append-only
+
+Until a real database exists, the placeholder `database_id` in the app's `wrangler.jsonc` means local miniflare only: no test, verification script or migration command targets a remote database. **From the first remote apply, `0001_tenants.sql` is history.** A schema change is a new numbered file, never an edit to one that has been applied — an edited migration and a fresh database disagree forever, and nothing in the code would ever reveal which one a given deployment ran.
