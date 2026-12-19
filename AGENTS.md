@@ -20,6 +20,7 @@ Every workspace carries its own `AGENTS.md`, and that file owns the rules its co
 - Workers APIs and limits move. Retrieve current docs; do not answer from memory. Start at https://developers.cloudflare.com/workers/ and https://modelcontextprotocol.io/specification/latest.
 - **This project is bun, not npm.** Dependencies, scripts and one-off CLIs go through `bun install`, `bun run <script>` and `bunx <cli>`. `packageManager` pins the version the lockfile was produced with. Bun is a machine-level tool like node, not something this project carries.
 - **One lockfile.** `bun.lock` at the root is the only lockfile. Run `bun install` from the repository root, never from a workspace, and commit the root lockfile when dependencies move.
+- **A move updates the onboarding skill in the same commit.** `.agents/skills/onboarding/references/repository-map.md` indexes this checkout, so a file added, renamed, moved between workspaces, or retired — and any change to _which file owns a rule_ — updates the map before the commit lands. `bun run check` runs the map checker, so a stale path fails the gate; it cannot see a stale claim, which is why the rule is here and not only in the skill.
 - **Secrets stay out of the repo.** `.dev.vars` is gitignored; deployed values live in Worker secrets. Only `.dev.vars.example` is tracked, and it is a template, not a place for values.
 - **Tests run locally; the deployment is production.** Every test runs inside workerd or against `bun run dev`. The deployed Worker, the remote D1 database and any migration applied to it are production: no test, verification script or migration command targets them unless the task is explicitly a production operation.
 - **Deploy is per app.** Each app owns its `wrangler.jsonc`, generated types and deploy script; the root `deploy` delegates to `apps/mcp` today. A workspace with no deploy config does not get deployed.
@@ -35,7 +36,7 @@ Run from the repository root.
 | `bun run test`         | Vitest inside the real Workers runtime (workerd), ~1s                                 |
 | `bun run lint`         | Biome lint + format check across every workspace (`bun run lint:fix` applies fixes)   |
 | `bun run typecheck`    | `tsc --noEmit` for the MCP Worker                                                     |
-| `bun run check`        | typecheck + lint + tests                                                              |
+| `bun run check`        | typecheck + lint + tests + the onboarding map and link checks                         |
 | `bun run verify`       | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
 | `bun run verify:write` | Create/update/trash/restore/delete round trip; opt-in, one library at a time          |
 | `bun run deploy`       | Publish the MCP Worker to Cloudflare                                                  |
@@ -44,15 +45,15 @@ The rules that make those checks meaningful are in the workspace that enforces t
 
 ## Verifying a change
 
-Three levels, cheapest first. `bun run check` runs on every change; the end-to-end level you run depends on what you touched.
+Three levels, cheapest first. `bun run check` runs on every change and already includes the two documentation checks, so a moved path or a broken link fails the same gate as a failing test; the end-to-end level you run depends on what you touched.
 
-| Level                | Command                                                                                              | What it proves                                                                       | Needs                                                   |
-| -------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| Unit and protocol    | `bun run check`                                                                                      | types, lint, request path and tool shaping inside workerd, ~2s                       | nothing                                                 |
-| Repository structure | `node .agents/skills/onboarding/scripts/check_repository_map.mjs`                                    | every path the onboarding map indexes exists, and every required document is indexed | nothing                                                 |
-| Documentation links  | `python3 .agents/skills/onboarding/scripts/check_md_links.py AGENTS.md README.md apps packages docs` | no relative link in the documentation points at a file that is not there             | nothing                                                 |
-| Read-only end-to-end | `bun run verify`                                                                                     | the real Zotero read integration, the 20-tool catalogue and the protocol edges       | a running endpoint plus a real key                      |
-| Write end-to-end     | `bun run verify:write`                                                                               | create → read back → update → trash → restore → permanent delete on a live library   | a running endpoint, a write-scoped key, a named library |
+| Level                | Command                | What it proves                                                                                                 | Needs                                                   |
+| -------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| Unit and protocol    | `bun run check`        | types, lint, request path and tool shaping inside workerd, plus the onboarding map and links, ~3s              | nothing                                                 |
+| Repository structure | `bun run check:map`    | every path the onboarding map indexes exists, and every required document or playbook is indexed and reachable | nothing                                                 |
+| Documentation links  | `bun run check:links`  | no relative link in the tracked documentation points at a file that is not there                               | nothing                                                 |
+| Read-only end-to-end | `bun run verify`       | the real Zotero read integration, the 20-tool catalogue and the protocol edges                                 | a running endpoint plus a real key                      |
+| Write end-to-end     | `bun run verify:write` | create → read back → update → trash → restore → permanent delete on a live library                             | a running endpoint, a write-scoped key, a named library |
 
 Both scripts live in the repository's own onboarding skill, so a fresh clone has them. Each exits non-zero on a problem: run it directly rather than through a pipe, because a pipe reports the last command's status and a missing script then reads as a pass.
 

@@ -4,11 +4,16 @@
  *
  *   node check_repository_map.mjs [--root <repo>]
  *
- * Verifies two things and exits non-zero on either:
+ * Verifies three things and exits non-zero on any:
  *   1. every repository path indexed in references/repository-map.md exists
  *      and is tracked (paths git ignores are local artefacts and are skipped)
  *   2. every document and source file this project requires an onboarding
  *      reader to be routed to is named in the map and tracked
+ *   3. the skill still names the files that own the rules it routes to — the
+ *      half a path check cannot see. When a rule moves from one AGENTS.md to
+ *      another, every path stays valid and the skill goes quietly wrong.
+ *
+ * Runs as `bun run check:map`, so it is part of the repository's own gate.
  *
  * Resolution is from this file's own location, so it runs from any working
  * directory. No dependencies, no network, no writes.
@@ -205,6 +210,29 @@ for (const file of mdFiles) {
     if (!existsSync(resolve(dirname(file), target.split('#')[0]))) {
       problems.push(`relative link points at nothing: ${target} in ${basename(file)}`);
     }
+  }
+}
+
+// Ownership needles. These are the claims that go wrong silently: the rule
+// moved to another file, every path in the map still resolves, and the skill
+// keeps telling an agent to look where the rule used to live. Each entry is
+// [file relative to the skill, text it must still name, why it matters].
+const OWNERSHIP = [
+  ['SKILL.md', 'apps/mcp/AGENTS.md', "the Worker's invariants live in the app's AGENTS.md"],
+  ['SKILL.md', 'packages/core/AGENTS.md', "the schema and AAD rules live in core's AGENTS.md"],
+  ['SKILL.md', 'packages/core/vitest.config.ts', 'core pins its own test runtime and D1 binding'],
+  ['SKILL.md', 'docs/planning', 'planning stays declared intent, not status'],
+  ['references/repository-map.md', 'packages/core/vitest.config.ts', "a test author is routed to core's own runner"],
+  ['references/repository-map.md', 'packages/core/tests/', 'a shared-module test belongs beside the module'],
+];
+for (const [file, needle, why] of OWNERSHIP) {
+  const abs = join(SKILL_DIR, file);
+  if (!existsSync(abs)) {
+    problems.push(`ownership check has no file to read: ${file}`);
+    continue;
+  }
+  if (!readFileSync(abs, 'utf8').includes(needle)) {
+    problems.push(`${file} no longer names \`${needle}\` — ${why}`);
   }
 }
 

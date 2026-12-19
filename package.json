@@ -21,7 +21,9 @@
     "test:watch": "bun run --cwd apps/mcp test:watch",
     "verify": "bun run --cwd apps/mcp verify",
     "verify:write": "bun run --cwd apps/mcp verify:write",
-    "check": "bun run typecheck && bun run lint && bun run test"
+    "check:map": "node .agents/skills/onboarding/scripts/check_repository_map.mjs",
+    "check:links": "python3 .agents/skills/onboarding/scripts/check_md_links.py AGENTS.md README.md apps packages docs .agents/skills/onboarding",
+    "check": "bun run typecheck && bun run lint && bun run test && bun run check:map && bun run check:links"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11"

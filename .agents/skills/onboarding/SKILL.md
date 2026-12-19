@@ -85,3 +85,5 @@ The map checker exits non-zero on an indexed path that does not exist, a require
 Update the map and this file when a boundary moves, not on every change: a new or renamed source file, a new tool or a change to the routing/auth surface, a new authority document, or the toolchain changing again. Ordinary implementation edits are verified from the checkout, not written here — status belongs in `git log` and `.work/<task>/STATE.md`, never in the map.
 
 A new playbook must be linked from this file or from another playbook: the checker fails an orphan, because a guide nothing routes to will never be read.
+
+**The gate runs the checkers now.** `bun run check` calls `bun run check:map` and `bun run check:links`, so a moved path, a broken link or an unlinked playbook fails the same gate as a failing test. That covers paths. It cannot cover a claim: when a rule moves from one file to another, every path still resolves and this skill keeps sending an agent to the old home. That is what the ownership list inside `scripts/check_repository_map.mjs` is for — move a rule and add its new home there in the same commit, and the checker will hold you to it.
