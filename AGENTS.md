@@ -4,7 +4,9 @@ Remote MCP server for a Zotero library, on Cloudflare Workers.
 
 ## Read first
 
-`STATE.md` records where the work stands — what is verified, what is not, and the next action. Update it when something finishes or blocks, and read it before picking up work someone else started. `docs/planning/01-milestones.md` carries the path from this single-tenant deployment to the multi-tenant service.
+Work state lives in `.work/<task>/STATE.md`, private to this checkout and excluded from git — never a tracked state file at the root. Read it before picking up work someone else started, and update it when something finishes or blocks. It is scaffolded with `python3 -I ~/.hermes/skills/autonomous-ai-agents/omp/scripts/state.py init --repo . --task <id>`, and `check` must pass before any delegated run is dispatched.
+
+The tracked path to the multi-tenant service is `docs/planning/01-milestones.md`, which is meant to be read by anyone who clones the repository.
 
 ## Before you change anything
 
