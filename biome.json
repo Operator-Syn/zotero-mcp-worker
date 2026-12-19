@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!worker-configuration.d.ts", "!.wrangler"]
+    "includes": ["**", "!worker-configuration.d.ts", "!.wrangler", "!docs/planning/evidence"]
   },
   "formatter": {
     "enabled": true,
