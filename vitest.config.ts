@@ -19,6 +19,10 @@ export default defineConfig({
         compatibilityDate: '2026-08-22',
         bindings: {
           ZOTERO_API_KEY: 'test-zotero-key',
+          // The auth token is bound here for the same reason as the key above: the
+          // suite must pass on a fresh clone, and `.dev.vars` is gitignored. Without
+          // this, every authenticated test fails wherever that file is absent.
+          MCP_AUTH_TOKEN: 'test-mcp-token',
           // The renderer is a separate HTTP service; both its URL and secret are
           // bound here so a test never depends on (or calls) the deployed one.
           RENDER_URL: 'https://pdf-render.example',
