@@ -26,7 +26,6 @@ const SUPPORTED_PROTOCOLS = [...MODERN_PROTOCOLS, ...LEGACY_PROTOCOLS] as const;
 
 /** Per-request metadata keys (2026-07-28). */
 const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
-const META_CLIENT_INFO = 'io.modelcontextprotocol/clientInfo';
 const META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
 
 const INSTRUCTIONS = [
@@ -113,20 +112,22 @@ const PRIVATE_CACHE: CacheHints = { ttlMs: 3_600_000, cacheScope: 'private' };
 const LIST_CACHE: CacheHints = { ttlMs: 300_000, cacheScope: 'private' };
 
 function discover(modern: boolean, id: JsonRpcId): Outcome {
-  return result(id, withResultType({
-    supportedVersions: [...SUPPORTED_PROTOCOLS],
-    capabilities: { tools: {} },
-    _meta: { [META_SERVER_INFO]: SERVER_INFO },
-    instructions: INSTRUCTIONS,
-  }, modern, PRIVATE_CACHE));
+  return result(
+    id,
+    withResultType(
+      {
+        supportedVersions: [...SUPPORTED_PROTOCOLS],
+        capabilities: { tools: {} },
+        _meta: { [META_SERVER_INFO]: SERVER_INFO },
+        instructions: INSTRUCTIONS,
+      },
+      modern,
+      PRIVATE_CACHE,
+    ),
+  );
 }
 
-async function dispatch(
-  message: JsonRpcRequest,
-  env: Env,
-  signal: AbortSignal,
-  modern: boolean,
-): Promise<Outcome> {
+async function dispatch(message: JsonRpcRequest, env: Env, signal: AbortSignal, modern: boolean): Promise<Outcome> {
   const isNotification = !('id' in message);
   const id = (message.id ?? null) as JsonRpcId;
   const params = message.params ?? {};
@@ -139,10 +140,10 @@ async function dispatch(
       const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
       // Legacy handshake: pick the client's version if it is one we speak,
       // otherwise offer our newest legacy revision.
-      const negotiated = (SUPPORTED_PROTOCOLS as readonly string[]).includes(requested)
-        && !isModernProtocol(requested)
-        ? requested
-        : LEGACY_PROTOCOLS[0];
+      const negotiated =
+        (SUPPORTED_PROTOCOLS as readonly string[]).includes(requested) && !isModernProtocol(requested)
+          ? requested
+          : LEGACY_PROTOCOLS[0];
       return result(id, {
         protocolVersion: negotiated,
         capabilities: { tools: { listChanged: false } },
@@ -159,9 +160,10 @@ async function dispatch(
 
     case 'tools/call': {
       const name = typeof params.name === 'string' ? params.name : '';
-      const args = typeof params.arguments === 'object' && params.arguments !== null
-        ? (params.arguments as Record<string, unknown>)
-        : {};
+      const args =
+        typeof params.arguments === 'object' && params.arguments !== null
+          ? (params.arguments as Record<string, unknown>)
+          : {};
 
       const tool = findTool(name);
       if (!tool) {
@@ -293,7 +295,11 @@ export async function handleMcpPost(request: Request, env: Env): Promise<Respons
   for (const entry of batch) {
     if (!isRequest(entry)) {
       return Response.json(
-        { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: expected a JSON-RPC 2.0 message' } },
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Invalid Request: expected a JSON-RPC 2.0 message' },
+        },
         { status: 400 },
       );
     }

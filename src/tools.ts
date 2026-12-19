@@ -18,9 +18,27 @@ import { zget } from './zotero';
 
 export interface ToolDefinition {
   name: string;
+  title: string;
   description: string;
+  annotations: ToolAnnotations;
   inputSchema: Record<string, unknown>;
   run(env: Env, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+}
+
+/**
+ * Every tool here is a bounded read of one library, so the same hints hold for
+ * all six: nothing is written, repeated calls return the same answer, and the
+ * data set is closed (a fixed group library, not an open-ended world).
+ */
+export const READ_ONLY_HINTS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+export interface ToolAnnotations extends Readonly<typeof READ_ONLY_HINTS> {
+  title: string;
 }
 
 const DEFAULT_STYLE = 'apa';
@@ -60,13 +78,7 @@ function optionalEnum<T extends string>(
   return value as T;
 }
 
-function optionalInt(
-  args: Record<string, unknown>,
-  name: string,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
+function optionalInt(args: Record<string, unknown>, name: string, fallback: number, min: number, max: number): number {
   const value = args[name];
   if (value === undefined || value === null) return fallback;
   const parsed = typeof value === 'number' ? value : Number(value);
@@ -100,6 +112,8 @@ function styleArg(args: Record<string, unknown>, env: Env): string {
 
 const searchItems: ToolDefinition = {
   name: 'zotero_search',
+  title: 'Search the Zotero library',
+  annotations: { ...READ_ONLY_HINTS, title: 'Search the Zotero library' },
   description:
     'Search the Zotero library and return one line per matching item (key, author year, title, item type). ' +
     'Search runs over titles, creators and years by default; set qmode to "everything" to include full text. ' +
@@ -111,12 +125,21 @@ const searchItems: ToolDefinition = {
       qmode: {
         type: 'string',
         enum: ['titleCreatorYear', 'everything'],
-        description: 'titleCreatorYear (default) matches title, creators and year; everything also matches full text and other fields.',
+        description:
+          'titleCreatorYear (default) matches title, creators and year; everything also matches full text and other fields.',
       },
-      itemType: { type: 'string', description: 'Restrict to one Zotero item type, e.g. journalArticle, conferencePaper, book.' },
+      itemType: {
+        type: 'string',
+        description: 'Restrict to one Zotero item type, e.g. journalArticle, conferencePaper, book.',
+      },
       tag: { type: 'string', description: 'Restrict to items carrying this exact tag.' },
       collection: { type: 'string', description: 'Restrict to a collection key (see zotero_collections).' },
-      limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `Items to return, 1-${MAX_LIMIT}. Default 15.` },
+      limit: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_LIMIT,
+        description: `Items to return, 1-${MAX_LIMIT}. Default 15.`,
+      },
       sort: {
         type: 'string',
         enum: ['dateAdded', 'dateModified', 'title', 'creator', 'date'],
@@ -151,9 +174,10 @@ const searchItems: ToolDefinition = {
       ].join('\n');
     }
 
-    const header = total !== null && total > data.length
-      ? `Showing ${data.length} of ${total} matching items.`
-      : `${data.length} matching item${data.length === 1 ? '' : 's'}.`;
+    const header =
+      total !== null && total > data.length
+        ? `Showing ${data.length} of ${total} matching items.`
+        : `${data.length} matching item${data.length === 1 ? '' : 's'}.`;
 
     return [header, '', ...data.map(summaryLine)].join('\n');
   },
@@ -161,6 +185,8 @@ const searchItems: ToolDefinition = {
 
 const getItem: ToolDefinition = {
   name: 'zotero_get_item',
+  title: 'Get a Zotero item record',
+  annotations: { ...READ_ONLY_HINTS, title: 'Get a Zotero item record' },
   description:
     'Full record for one item by key: creators, year, venue, DOI, abstract, tags, collections and its in-text citation form. ' +
     'Also lists child attachments and notes so you know whether a PDF is held.',
@@ -168,7 +194,10 @@ const getItem: ToolDefinition = {
     type: 'object',
     properties: {
       key: { type: 'string', description: 'Zotero item key, e.g. 2TZF3ZAG.' },
-      style: { type: 'string', description: 'CSL style for the citation field, e.g. apa, chicago-author-date. Default apa.' },
+      style: {
+        type: 'string',
+        description: 'CSL style for the citation field, e.g. apa, chicago-author-date. Default apa.',
+      },
     },
     required: ['key'],
     additionalProperties: false,
@@ -203,8 +232,8 @@ const getItem: ToolDefinition = {
       itemType: data.itemType,
       title: data.title ?? null,
       citationKey: data.citationKey ?? null,
-      creators: (data.creators ?? []).map((creator) =>
-        creator.name ?? [creator.lastName, creator.firstName].filter(Boolean).join(', '),
+      creators: (data.creators ?? []).map(
+        (creator) => creator.name ?? [creator.lastName, creator.firstName].filter(Boolean).join(', '),
       ),
       authorYear: authorYear(data),
       date: data.date ?? null,
@@ -238,6 +267,8 @@ const getItem: ToolDefinition = {
 
 const citation: ToolDefinition = {
   name: 'zotero_citation',
+  title: 'Render a citation from Zotero',
+  annotations: { ...READ_ONLY_HINTS, title: 'Render a citation from Zotero' },
   description:
     'Render formatted bibliography entries and in-text citations for one or more items, from the library records themselves. ' +
     'Use this instead of typing a reference by hand.',
@@ -278,7 +309,9 @@ const citation: ToolDefinition = {
           failures.push(`${key}: the record rendered no bibliography entry`);
           continue;
         }
-        rendered.push([`${rendered.length + 1}. ${bib}`, inText ? `   in text: ${inText}` : null].filter(Boolean).join('\n'));
+        rendered.push(
+          [`${rendered.length + 1}. ${bib}`, inText ? `   in text: ${inText}` : null].filter(Boolean).join('\n'),
+        );
       } catch (error) {
         failures.push(`${key}: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -296,6 +329,8 @@ const citation: ToolDefinition = {
 
 const fulltext: ToolDefinition = {
   name: 'zotero_fulltext',
+  title: 'Read indexed full text',
+  annotations: { ...READ_ONLY_HINTS, title: 'Read indexed full text' },
   description:
     'Read the Zotero-indexed full text of an attachment (usually the PDF) for an item, or of an attachment key directly. ' +
     'Returns stored text, not a re-parse, and truncates at maxChars with an explicit marker.',
@@ -332,7 +367,9 @@ const fulltext: ToolDefinition = {
       const attachments = children.data.filter((child) => child.data.itemType === 'attachment');
       const pdf = attachments.find((child) => (child.data.contentType ?? '').includes('pdf')) ?? attachments[0];
       if (!pdf) {
-        throw new Error(`${itemKey} has no child attachment, so there is no text to read. Held PDFs are listed by zotero_get_item.`);
+        throw new Error(
+          `${itemKey} has no child attachment, so there is no text to read. Held PDFs are listed by zotero_get_item.`,
+        );
       }
       attachmentKey = pdf.key;
     }
@@ -364,7 +401,9 @@ const fulltext: ToolDefinition = {
 
 const collections: ToolDefinition = {
   name: 'zotero_collections',
-  description: 'List the library\'s collections with their keys and item counts, so a search can be scoped to one.',
+  title: 'List Zotero collections',
+  annotations: { ...READ_ONLY_HINTS, title: 'List Zotero collections' },
+  description: "List the library's collections with their keys and item counts, so a search can be scoped to one.",
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   async run(env, _args, signal) {
     const { data } = await zget<ZoteroCollection[]>(env, '/collections', { limit: 100 }, signal);
@@ -379,7 +418,9 @@ const collections: ToolDefinition = {
         entry.data.name,
         parent ? `sub of ${parent}` : null,
         count === undefined ? null : `${count} items`,
-      ].filter(Boolean).join(' | ');
+      ]
+        .filter(Boolean)
+        .join(' | ');
     });
 
     return [`${data.length} collection${data.length === 1 ? '' : 's'}.`, '', ...lines].join('\n');
@@ -388,6 +429,8 @@ const collections: ToolDefinition = {
 
 const tags: ToolDefinition = {
   name: 'zotero_tags',
+  title: 'List Zotero tags',
+  annotations: { ...READ_ONLY_HINTS, title: 'List Zotero tags' },
   description: 'List library tags with item counts, most-used first. Useful before a tag-filtered search.',
   inputSchema: {
     type: 'object',
@@ -404,9 +447,10 @@ const tags: ToolDefinition = {
 
     const sorted = [...data].sort((a, b) => (b.meta?.numItems ?? 0) - (a.meta?.numItems ?? 0)).slice(0, limit);
     const lines = sorted.map((entry) => `${entry.tag} | ${entry.meta?.numItems ?? 0} items`);
-    const header = total !== null && total > 100
-      ? `Showing the ${limit} most-used of ${total} tags.`
-      : `Showing ${sorted.length} of ${data.length} tags.`;
+    const header =
+      total !== null && total > 100
+        ? `Showing the ${limit} most-used of ${total} tags.`
+        : `Showing ${sorted.length} of ${data.length} tags.`;
 
     return [header, '', ...lines].join('\n');
   },
@@ -418,7 +462,19 @@ export function findTool(name: string): ToolDefinition | undefined {
   return TOOLS.find((tool) => tool.name === name);
 }
 
-/** Exported for the tool listing: name, description, schema only. */
-export function toolCatalog(): { name: string; description: string; inputSchema: Record<string, unknown> }[] {
-  return TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+/** Exported for the tool listing: everything a host needs, nothing internal. */
+export function toolCatalog(): {
+  name: string;
+  title: string;
+  description: string;
+  annotations: ToolAnnotations;
+  inputSchema: Record<string, unknown>;
+}[] {
+  return TOOLS.map(({ name, title, description, annotations, inputSchema }) => ({
+    name,
+    title,
+    description,
+    annotations,
+    inputSchema,
+  }));
 }

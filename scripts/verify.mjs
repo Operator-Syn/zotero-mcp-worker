@@ -92,8 +92,11 @@ const init = await rpc('initialize', {
   capabilities: {},
   clientInfo: { name: 'verify-script', version: '0.0.1' },
 });
-check('initialize returns a protocol version', typeof init.json?.result?.protocolVersion === 'string',
-  init.json?.result?.protocolVersion);
+check(
+  'initialize returns a protocol version',
+  typeof init.json?.result?.protocolVersion === 'string',
+  init.json?.result?.protocolVersion,
+);
 check('initialize reports serverInfo.name', init.json?.result?.serverInfo?.name === 'zotero-mcp');
 check('initialize advertises tools capability', Boolean(init.json?.result?.capabilities?.tools));
 
@@ -111,15 +114,21 @@ check('initialize advertises tools capability', Boolean(init.json?.result?.capab
 const list = await rpc('tools/list', {});
 const tools = list.json?.result?.tools ?? [];
 check('tools/list returns the six tools', tools.length === 6, tools.map((tool) => tool.name).join(', '));
-check('every tool declares an object schema',
-  tools.every((tool) => tool.inputSchema?.type === 'object'));
+check(
+  'every tool declares an object schema',
+  tools.every((tool) => tool.inputSchema?.type === 'object'),
+);
 
 // 5. Search returns real records.
 const search = await callTool('zotero_search', { limit: 3 });
 const lines = search.text.split('\n').filter((line) => /^[A-Z0-9]{8} \|/.test(line));
 check('zotero_search returns item lines', lines.length > 0, `${lines.length} line(s)`);
 const firstKey = lines[0]?.split(' | ')[0] ?? null;
-check('search lines carry an 8-character item key', Boolean(firstKey && /^[A-Z0-9]{8}$/.test(firstKey)), firstKey ?? 'none');
+check(
+  'search lines carry an 8-character item key',
+  Boolean(firstKey && /^[A-Z0-9]{8}$/.test(firstKey)),
+  firstKey ?? 'none',
+);
 
 if (firstKey) {
   // 6. Single record.
@@ -136,13 +145,19 @@ if (firstKey) {
 
   // 7. Citation rendering.
   const citation = await callTool('zotero_citation', { keys: [firstKey] });
-  check('zotero_citation renders an entry', /Style: /.test(citation.text) && citation.text.length > 40,
-    `${citation.text.split('\n').filter(Boolean).length} line(s)`);
+  check(
+    'zotero_citation renders an entry',
+    /Style: /.test(citation.text) && citation.text.length > 40,
+    `${citation.text.split('\n').filter(Boolean).length} line(s)`,
+  );
 
   // 8. Full text.
   const fulltext = await callTool('zotero_fulltext', { itemKey: firstKey, maxChars: 600 });
-  check('zotero_fulltext returns indexed text', /^Text: /.test(fulltext.text) && fulltext.text.length > 300,
-    `${fulltext.text.length} chars`);
+  check(
+    'zotero_fulltext returns indexed text',
+    /^Text: /.test(fulltext.text) && fulltext.text.length > 300,
+    `${fulltext.text.length} chars`,
+  );
 }
 
 // 9. Collections and tags.
@@ -154,7 +169,11 @@ check('zotero_tags lists tags', /tag/.test(tags.text), tags.text.split('\n')[0])
 // 10. Protocol edges.
 {
   const unknown = await rpc('tools/call', { name: 'no_such_tool', arguments: {} });
-  check('unknown tool returns a JSON-RPC error', unknown.json?.error?.code === -32602, `code ${unknown.json?.error?.code}`);
+  check(
+    'unknown tool returns a JSON-RPC error',
+    unknown.json?.error?.code === -32602,
+    `code ${unknown.json?.error?.code}`,
+  );
   const badMethod = await rpc('no/such/method', {});
   check('unknown method returns -32601', badMethod.json?.error?.code === -32601, `code ${badMethod.json?.error?.code}`);
   const badVersion = await rpc('tools/list', {}, { headers: { 'MCP-Protocol-Version': '1999-01-01' } });
@@ -165,7 +184,9 @@ check('zotero_tags lists tags', /tag/.test(tags.text), tags.text.split('\n')[0])
 
 // 11. Health.
 {
-  const health = await fetch(`${target.endsWith('/mcp') ? target.replace(/\/mcp$/, '') : target.replace(/\/$/, '')}/health`);
+  const health = await fetch(
+    `${target.endsWith('/mcp') ? target.replace(/\/mcp$/, '') : target.replace(/\/$/, '')}/health`,
+  );
   const body = await health.json().catch(() => null);
   check('health endpoint answers', health.status === 200 && body?.ok === true);
 }
@@ -196,18 +217,27 @@ check('zotero_tags lists tags', /tag/.test(tags.text), tags.text.split('\n')[0])
   );
   const supported = discovered.json?.result?.supportedVersions ?? [];
   check('server/discover lists supported versions', supported.includes('2026-07-28'), supported.join(', '));
-  check('server/discover reports serverInfo',
-    discovered.json?.result?._meta?.['io.modelcontextprotocol/serverInfo']?.name === 'zotero-mcp');
+  check(
+    'server/discover reports serverInfo',
+    discovered.json?.result?._meta?.['io.modelcontextprotocol/serverInfo']?.name === 'zotero-mcp',
+  );
 
   const modernList = await post(
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: meta } },
     { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list' },
   );
-  check('modern tools/list works without initialize',
-    (modernList.json?.result?.tools ?? []).length === 6 && modernList.json?.result?.resultType === 'complete');
+  check(
+    'modern tools/list works without initialize',
+    (modernList.json?.result?.tools ?? []).length === 6 && modernList.json?.result?.resultType === 'complete',
+  );
 
   const modernCall = await post(
-    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'zotero_search', arguments: { limit: 1 }, _meta: meta } },
+    {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'zotero_search', arguments: { limit: 1 }, _meta: meta },
+    },
     { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'zotero_search' },
   );
   check('modern tools/call works', !modernCall.json?.result?.isError && modernCall.status === 200);
@@ -216,40 +246,52 @@ check('zotero_tags lists tags', /tag/.test(tags.text), tags.text.split('\n')[0])
     { jsonrpc: '2.0', id: 4, method: 'tools/list', params: { _meta: meta } },
     { 'MCP-Protocol-Version': '2026-07-28' },
   );
-  check('missing Mcp-Method header returns -32020',
-    noMethodHeader.status === 400 && noMethodHeader.json?.error?.code === -32020, `HTTP ${noMethodHeader.status}`);
+  check(
+    'missing Mcp-Method header returns -32020',
+    noMethodHeader.status === 400 && noMethodHeader.json?.error?.code === -32020,
+    `HTTP ${noMethodHeader.status}`,
+  );
 
   const mismatch = await post(
     { jsonrpc: '2.0', id: 5, method: 'tools/list', params: { _meta: meta } },
     { 'MCP-Protocol-Version': '2025-06-18', 'Mcp-Method': 'tools/list' },
   );
-  check('header/body version mismatch returns -32020',
-    mismatch.status === 400 && mismatch.json?.error?.code === -32020, `HTTP ${mismatch.status}`);
+  check(
+    'header/body version mismatch returns -32020',
+    mismatch.status === 400 && mismatch.json?.error?.code === -32020,
+    `HTTP ${mismatch.status}`,
+  );
 
   const unknownVersion = await post(
     { jsonrpc: '2.0', id: 6, method: 'tools/list', params: {} },
     { 'MCP-Protocol-Version': '1900-01-01', 'Mcp-Method': 'tools/list' },
   );
-  check('unsupported version returns -32022 with the supported list',
-    unknownVersion.status === 400
-      && unknownVersion.json?.error?.code === -32022
-      && Array.isArray(unknownVersion.json?.error?.data?.supported),
-    `HTTP ${unknownVersion.status}`);
+  check(
+    'unsupported version returns -32022 with the supported list',
+    unknownVersion.status === 400 &&
+      unknownVersion.json?.error?.code === -32022 &&
+      Array.isArray(unknownVersion.json?.error?.data?.supported),
+    `HTTP ${unknownVersion.status}`,
+  );
 
   const modernUnknownMethod = await post(
     { jsonrpc: '2.0', id: 7, method: 'no/such/method', params: { _meta: meta } },
     { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'no/such/method' },
   );
-  check('modern unknown method returns 404 with -32601',
+  check(
+    'modern unknown method returns 404 with -32601',
     modernUnknownMethod.status === 404 && modernUnknownMethod.json?.error?.code === -32601,
-    `HTTP ${modernUnknownMethod.status}`);
+    `HTTP ${modernUnknownMethod.status}`,
+  );
 
   const mcpNameMismatch = await post(
     { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'zotero_tags', arguments: {}, _meta: meta } },
     { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/call', 'Mcp-Name': 'zotero_search' },
   );
-  check('Mcp-Name mismatch returns -32020',
-    mcpNameMismatch.status === 400 && mcpNameMismatch.json?.error?.code === -32020);
+  check(
+    'Mcp-Name mismatch returns -32020',
+    mcpNameMismatch.status === 400 && mcpNameMismatch.json?.error?.code === -32020,
+  );
 }
 
 console.log(`\n${failed === 0 ? 'All checks passed.' : `${failed} check(s) failed.`}`);

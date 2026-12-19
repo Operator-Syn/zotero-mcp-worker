@@ -10,20 +10,20 @@ So this Worker sits in the middle: it holds a Zotero **Web API** key as a secret
 
 ## Tools
 
-| Tool | What it does |
-|---|---|
-| `zotero_search` | Search titles/creators/years (or full text with `qmode: everything`); returns `KEY \| Author (Year) \| Title \| type` lines |
-| `zotero_get_item` | Full record: creators, venue, DOI, abstract, tags, collections, attachments, in-text citation |
-| `zotero_citation` | Render bibliography entries + in-text citations in any CSL style, from the records |
-| `zotero_fulltext` | Read Zotero's indexed PDF text for an item or attachment, with an explicit truncation marker |
-| `zotero_collections` | List collections with keys and item counts |
-| `zotero_tags` | List tags with item counts, most used first |
+| Tool                 | What it does                                                                                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `zotero_search`      | Search titles/creators/years (or full text with `qmode: everything`); returns `KEY \| Author (Year) \| Title \| type` lines |
+| `zotero_get_item`    | Full record: creators, venue, DOI, abstract, tags, collections, attachments, in-text citation                               |
+| `zotero_citation`    | Render bibliography entries + in-text citations in any CSL style, from the records                                          |
+| `zotero_fulltext`    | Read Zotero's indexed PDF text for an item or attachment, with an explicit truncation marker                                |
+| `zotero_collections` | List collections with keys and item counts                                                                                  |
+| `zotero_tags`        | List tags with item counts, most used first                                                                                 |
 
 Every tool issues `GET` only. There is no write path.
 
 ## Setup
 
-1. **Create a Zotero Web API key** at <https://www.zotero.org/settings/keys> → *Create new private key*. Grant **read** access to the library you want exposed (and to the specific group, if the items live in a group library). Read-only is the point — this server has no use for write scope. Note the numeric **userID** shown on the same page; you need it to look up a group id.
+1. **Create a Zotero Web API key** at <https://www.zotero.org/settings/keys> → _Create new private key_. Grant **read** access to the library you want exposed (and to the specific group, if the items live in a group library). Read-only is the point — this server has no use for write scope. Note the numeric **userID** shown on the same page; you need it to look up a group id.
 2. **Find the library id.** Personal library → your userID. Group library → `/groups` in the API; the group `id` is the numeric one, not the name.
 3. **Install and set secrets:**
 
@@ -37,12 +37,31 @@ npx wrangler secret put MCP_AUTH_TOKEN   # openssl rand -hex 32
 
 4. **Set the library in `wrangler.jsonc`** (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id). Then `npm run cf-typegen` if the bindings changed.
 
-## Run locally
+## Checks
 
 ```bash
-npm run dev        # http://127.0.0.1:8787
-npm run verify     # full MCP handshake + every tool against the real library
+npm run typecheck   # tsc --noEmit
+npm run lint        # biome check .   (add --write to fix)
+npm test            # vitest, inside the real Workers runtime
+npm run verify      # MCP against a running endpoint
+npm run check       # typecheck + lint + tests
 ```
+
+`npm test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary. `scripts/verify.mjs` is the end-to-end check against real library data, and it is the only one of the three that proves the Zotero integration.
+
+## Dependencies
+
+Kept deliberately small:
+
+| Dependency                  | Why it earns its place                                                                                   |
+| --------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `wrangler`                  | Build, dev and deploy. Mandatory.                                                                        |
+| `@cloudflare/vitest-plugin` | Unit and protocol tests in the real Workers runtime, ~1s for the suite. This is the iteration-speed win. |
+| `vitest`                    | Test runner. Pinned to `^4.1.12`; the plugin also supports `^5`, but no 5-only feature was needed.       |
+| `@biomejs/biome`            | One tool for lint and format, no plugin graph to maintain.                                               |
+| `typescript`                | Types over the Worker source and tests.                                                                  |
+
+Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~250 lines with every rule visible, verified against the spec, and dual-era support in the SDK would need auditing first), `zod` (hand-written argument checks return better messages to the model for six tools), and `hono` (two routes). None of them solved a problem this server has.
 
 `scripts/verify.mjs` asserts behaviour, not just status codes: it checks that auth is enforced, the handshake negotiates, all six tools are listed, a search returns real item keys, a record round-trips, a citation renders, indexed full text comes back, and that unknown tools, unknown methods, a bad protocol version and `GET /mcp` fail the way the spec says they should. Point it at a deployment by passing the URL: `node scripts/verify.mjs https://zotero-mcp.<subdomain>.workers.dev/mcp`.
 

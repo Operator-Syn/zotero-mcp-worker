@@ -80,9 +80,12 @@ export function yearOf(data: ZoteroItemData): string | null {
 export function authorYear(data: ZoteroItemData): string {
   const creators = data.creators ?? [];
   const year = yearOf(data);
-  const lead = creators.length > 2 ? `${firstCreator(data)} et al.` : creators.length === 2
-    ? `${firstCreator(data)} & ${creators[1]?.lastName ?? creators[1]?.name ?? 'Unknown'}`
-    : firstCreator(data);
+  const lead =
+    creators.length > 2
+      ? `${firstCreator(data)} et al.`
+      : creators.length === 2
+        ? `${firstCreator(data)} & ${creators[1]?.lastName ?? creators[1]?.name ?? 'Unknown'}`
+        : firstCreator(data);
   return year ? `${lead} (${year})` : lead;
 }
 

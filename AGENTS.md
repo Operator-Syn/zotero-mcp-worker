@@ -9,13 +9,16 @@ Remote MCP server for a Zotero library, on Cloudflare Workers.
 
 ## Commands
 
-| Command | Purpose |
-|---|---|
-| `npm run dev` | Local Worker on http://127.0.0.1:8787 |
-| `npm run verify` | End-to-end MCP checks against the real library (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
-| `npm run typecheck` | `tsc --noEmit` |
-| `npm run cf-typegen` | Regenerate `worker-configuration.d.ts` |
-| `npm run deploy` | Publish to Cloudflare |
+| Command              | Purpose                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------- |
+| `npm run dev`        | Local Worker on http://127.0.0.1:8787                                                 |
+| `npm test`           | Vitest inside the real Workers runtime (workerd), ~1s                                 |
+| `npm run lint`       | Biome lint + format check (`npm run lint:fix` applies fixes)                          |
+| `npm run verify`     | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
+| `npm run typecheck`  | `tsc --noEmit`                                                                        |
+| `npm run check`      | typecheck + lint + tests                                                              |
+| `npm run cf-typegen` | Regenerate `worker-configuration.d.ts`                                                |
+| `npm run deploy`     | Publish to Cloudflare                                                                 |
 
 ## Invariants
 
@@ -27,4 +30,10 @@ Remote MCP server for a Zotero library, on Cloudflare Workers.
 
 ## Verifying a change
 
-`npm run verify` is the bar. It exercises auth, handshake, tool listing, and every tool against live data, plus the protocol error cases. A green run is the only evidence that the endpoint works; a `200` from `/health` proves nothing about `/mcp`.
+`npm run check` is the fast bar (types, lint, runtime tests in ~2s). `npm run verify` is the bar that proves the Zotero integration, and it needs a running endpoint plus real credentials. A green `check` does not cover upstream behaviour; a green `verify` does not cover the protocol edge cases as tightly as the unit suite. Run both before calling a change done.
+
+### Test-runtime notes
+
+- `@cloudflare/vitest-plugin` replaced `@cloudflare/vitest-pool-workers`; it exports `cloudflareTest` as a Vite plugin, and the old `defineWorkersConfig` helper is gone.
+- The plugin bundles its own workerd, which lags wrangler's, so `vitest.config.ts` pins `miniflare.compatibilityDate` to a date that runtime supports. Raising `wrangler.jsonc`'s compat date without checking that pin breaks the suite with a `compatibility date ... newest date supported` error.
+- There is no `fetchMock` export in this version. Zotero is stubbed with `vi.stubGlobal('fetch', ...)`, which works inside workerd.

@@ -1,0 +1,324 @@
+import { env, SELF } from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * Protocol tests against the running Worker. The Zotero side is stubbed at the
+ * global fetch boundary, so these assert our request/response handling and not
+ * the library's contents.
+ */
+
+const TOKEN = (env as unknown as { MCP_AUTH_TOKEN: string }).MCP_AUTH_TOKEN;
+const ENDPOINT = 'https://example.com/mcp';
+const MODERN = '2026-07-28';
+const META = { 'io.modelcontextprotocol/protocolVersion': MODERN };
+
+const ITEM = {
+  key: 'AAAABBBB',
+  version: 1,
+  data: {
+    key: 'AAAABBBB',
+    itemType: 'journalArticle',
+    title: 'Federated Learning under Heterogeneous Client Availability',
+    creators: [{ creatorType: 'author', firstName: 'Ana', lastName: 'Rodio' }],
+    date: '2023-06-01',
+    publicationTitle: 'IEEE INFOCOM',
+    DOI: '10.1109/example',
+    tags: [{ tag: 'Federated Learning' }],
+    collections: [],
+  },
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** Stub outbound HTTP; the handler sees the full URL and must answer. */
+function mockUpstream(handler: (url: string) => Response): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return handler(url);
+    }),
+  );
+}
+
+function json(body: unknown, headers: Record<string, string> = {}): Response {
+  return Response.json(body, { headers: { 'Content-Type': 'application/json', ...headers } });
+}
+
+/**
+ * Test-only JSON reader. A wrong shape must fail the assertion that consumes it,
+ * so this stays permissive instead of duplicating the response types here.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: assertions below pin the shape they read
+async function readBody(response: Response): Promise<any> {
+  return response.json();
+}
+
+function mockSearch(items: unknown[] = [ITEM], total = '1'): void {
+  mockUpstream((url) =>
+    url.includes('/items/top')
+      ? json(items, { 'Total-Results': total })
+      : json({ error: 'unexpected' }, { 'Total-Results': '0' }),
+  );
+}
+
+function rpc(message: Record<string, unknown>, headers: Record<string, string> = {}): Promise<Response> {
+  return SELF.fetch(ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}`, ...headers },
+    body: JSON.stringify(message),
+  });
+}
+
+function modernHeaders(method: string, name?: string): Record<string, string> {
+  return {
+    'MCP-Protocol-Version': MODERN,
+    'Mcp-Method': method,
+    ...(name === undefined ? {} : { 'Mcp-Name': name }),
+  };
+}
+
+describe('auth and routing', () => {
+  it('rejects a request with no token', async () => {
+    const response = await SELF.fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(response.status).toBe(401);
+  });
+
+  it('rejects a wrong token', async () => {
+    const response = await SELF.fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer nope' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(response.status).toBe(401);
+  });
+
+  it('answers health without auth', async () => {
+    const response = await SELF.fetch('https://example.com/health');
+    expect(response.status).toBe(200);
+    expect(await readBody(response)).toMatchObject({ ok: true, tools: 6 });
+  });
+
+  it('returns 405 for GET on the endpoint', async () => {
+    const response = await SELF.fetch(ENDPOINT, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    expect(response.status).toBe(405);
+    expect(response.headers.get('allow')).toBe('POST');
+  });
+
+  it('rejects a foreign Origin', async () => {
+    const response = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { Origin: 'https://evil.example' });
+    expect(response.status).toBe(403);
+  });
+});
+
+describe('legacy era', () => {
+  it('negotiates a legacy version on initialize', async () => {
+    const response = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } },
+    });
+    const body = await readBody(response);
+    expect(body.result.protocolVersion).toBe('2025-06-18');
+    expect(body.result.serverInfo.name).toBe('zotero-mcp');
+  });
+
+  it('never answers initialize with a modern version', async () => {
+    const response = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: MODERN, capabilities: {}, clientInfo: { name: 't', version: '1' } },
+    });
+    const body = await readBody(response);
+    expect(body.result.protocolVersion).not.toBe(MODERN);
+  });
+
+  it('accepts a notification with 202 and no body', async () => {
+    const response = await SELF.fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    });
+    expect(response.status).toBe(202);
+    expect(await response.text()).toBe('');
+  });
+
+  it('returns -32601 for an unknown method', async () => {
+    const response = await rpc({ jsonrpc: '2.0', id: 1, method: 'nope/nothing' });
+    expect((await readBody(response)).error.code).toBe(-32601);
+  });
+});
+
+describe('modern era', () => {
+  it('answers server/discover with versions, serverInfo and cache hints', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: META } },
+      modernHeaders('server/discover'),
+    );
+    const { result } = await readBody(response);
+    expect(result.supportedVersions).toContain(MODERN);
+    expect(result._meta['io.modelcontextprotocol/serverInfo'].name).toBe('zotero-mcp');
+    expect(result.resultType).toBe('complete');
+    expect(typeof result.ttlMs).toBe('number');
+    expect(result.cacheScope).toBe('private');
+  });
+
+  it('lists tools without an initialize handshake, with cache hints', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: META } },
+      modernHeaders('tools/list'),
+    );
+    const { result } = await readBody(response);
+    expect(result.tools).toHaveLength(6);
+    expect(result.ttlMs).toBeGreaterThan(0);
+    expect(['public', 'private']).toContain(result.cacheScope);
+  });
+
+  it('declares every tool as a read-only, idempotent, closed-world operation', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: META } },
+      modernHeaders('tools/list'),
+    );
+    const { result } = await readBody(response);
+    for (const tool of result.tools) {
+      expect(tool.title, tool.name).toBeTruthy();
+      expect(tool.inputSchema.type, tool.name).toBe('object');
+      expect(tool.annotations, tool.name).toMatchObject({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+    }
+  });
+
+  it('keeps the tool order stable across calls', async () => {
+    const fetchNames = async (): Promise<string[]> => {
+      const response = await rpc(
+        { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: META } },
+        modernHeaders('tools/list'),
+      );
+      return ((await readBody(response)).result.tools as { name: string }[]).map((tool) => tool.name);
+    };
+    expect(await fetchNames()).toEqual(await fetchNames());
+  });
+
+  it('rejects a missing Mcp-Method header', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: META } },
+      { 'MCP-Protocol-Version': MODERN },
+    );
+    expect(response.status).toBe(400);
+    expect((await readBody(response)).error.code).toBe(-32020);
+  });
+
+  it('rejects a header/body version mismatch', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: META } },
+      { 'MCP-Protocol-Version': '2025-06-18', 'Mcp-Method': 'tools/list' },
+    );
+    expect(response.status).toBe(400);
+    expect((await readBody(response)).error.code).toBe(-32020);
+  });
+
+  it('rejects a mismatched Mcp-Name', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'zotero_tags', arguments: {}, _meta: META } },
+      modernHeaders('tools/call', 'zotero_search'),
+    );
+    expect(response.status).toBe(400);
+    expect((await readBody(response)).error.code).toBe(-32020);
+  });
+
+  it('reports unsupported versions with the supported list', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+      { 'MCP-Protocol-Version': '1900-01-01', 'Mcp-Method': 'tools/list' },
+    );
+    const body = await readBody(response);
+    expect(response.status).toBe(400);
+    expect(body.error.code).toBe(-32022);
+    expect(body.error.data.supported).toContain(MODERN);
+    expect(body.error.data.requested).toBe('1900-01-01');
+  });
+
+  it('returns 404 for an unknown method', async () => {
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'no/such/method', params: { _meta: META } },
+      modernHeaders('no/such/method'),
+    );
+    expect(response.status).toBe(404);
+    expect((await readBody(response)).error.code).toBe(-32601);
+  });
+});
+
+describe('tool calls', () => {
+  it('returns -32602 for an unknown tool', async () => {
+    const response = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'nope', arguments: {} },
+    });
+    expect((await readBody(response)).error.code).toBe(-32602);
+  });
+
+  it('searches and formats one line per item', async () => {
+    mockSearch();
+    const response = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'zotero_search', arguments: {}, _meta: META } },
+      modernHeaders('tools/call', 'zotero_search'),
+    );
+    const { result } = await readBody(response);
+    expect(result.isError).toBe(false);
+    expect(result.content[0].text).toContain('AAAABBBB | Rodio, A. (2023) | Federated Learning');
+  });
+
+  it('reports a bad argument as a tool error the model can act on', async () => {
+    const response = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'zotero_search', arguments: { limit: 900 } },
+    });
+    const { result } = await readBody(response);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('"limit" must be between 1 and 50');
+  });
+
+  it('surfaces an upstream failure as a tool error, not a transport fault', async () => {
+    mockUpstream(() => new Response('Forbidden', { status: 403 }));
+
+    const response = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'zotero_search', arguments: {} },
+    });
+    const { result } = await readBody(response);
+    expect(response.status).toBe(200);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('403');
+  });
+
+  it('says plainly when a search matches nothing', async () => {
+    mockSearch([], '0');
+    const response = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'zotero_search', arguments: { q: 'nothing at all' } },
+    });
+    const { result } = await readBody(response);
+    expect(result.isError).toBe(false);
+    expect(result.content[0].text).toContain('No items matched');
+  });
+});

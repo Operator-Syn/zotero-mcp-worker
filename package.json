@@ -9,15 +9,26 @@
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "cf-typegen": "wrangler types",
-    "verify": "node scripts/verify.mjs"
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify": "node scripts/verify.mjs",
+    "check": "npm run typecheck && npm run lint && npm test"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@cloudflare/vitest-plugin": "^1.13.0",
     "@types/node": "^25.9.3",
     "typescript": "^6.0.3",
+    "vitest": "^4.1.12",
     "wrangler": "^4.100.0"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
-    "workerd@1.20261216.1": true
+    "workerd@1.20261216.1": true,
+    "workerd@1.20260815.1": true,
+    "esbuild@0.28.1": true
   }
 }

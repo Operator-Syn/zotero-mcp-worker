@@ -15,8 +15,8 @@
     "module": "es2022",
     "noEmit": true,
     "lib": ["es2024"],
-    "types": ["./worker-configuration.d.ts", "@types/node"]
+    "types": ["./worker-configuration.d.ts", "@types/node", "@cloudflare/vitest-plugin/types"]
   },
   "exclude": ["node_modules", "dist"],
-  "include": ["src", "worker-configuration.d.ts"]
+  "include": ["src", "tests", "worker-configuration.d.ts", "vitest.config.ts"]
 }
