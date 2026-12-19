@@ -72,12 +72,13 @@ export interface ZoteroAccess {
    */
   writeConcurrency?: number;
   /**
-   * Tenant mode only: whether the tenant opted in to writes. The gate refuses
-   * an unopted tenant before dispatch and therefore does not need to set this;
-   * when it is set to `false` the write client refuses as well, so a caller
-   * that bypasses the gate cannot write by omission. `undefined` is not a
-   * second policy decision: it means the gate owns the check (or single-tenant
-   * mode, where ZOTERO_WRITE_ENABLED is the switch).
+   * Tenant mode only: whether the tenant opted in to writes. Every tenant
+   * access states it explicitly — the gate sets `true` only when the tenant row
+   * says so and `false` otherwise — and the write guards require literally
+   * `true`. `undefined` is a refusal in tenant mode, not a second policy: a
+   * caller that bypasses the gate cannot write by omitting the field. The
+   * single-tenant adapter leaves it unset, where ZOTERO_WRITE_ENABLED is the
+   * switch.
    */
   writesOptIn?: boolean;
   /**
@@ -744,15 +745,17 @@ export function libraryWriteGrant(access: ZoteroAccess, library: LibraryTarget):
 }
 
 /**
- * Refuse before any write leaves: a tenant whose access says it has not opted
- * in, and a key whose grant does not cover this library. The grant is per
- * target, because a key can write its own library and not a group it only
- * reads. Single-tenant mode is untouched (ZOTERO_WRITE_ENABLED is its switch),
- * and no message names the key.
+ * Refuse before any write leaves: a tenant whose access does not say it opted
+ * in — absent and `false` alike — and a key whose grant does not cover this
+ * library. "Nobody said this tenant opted in" reads as "it has not", so an
+ * access built without the field fails closed instead of falling through to the
+ * key's grant. The grant is per target, because a key can write its own library
+ * and not a group it only reads. Single-tenant mode is untouched
+ * (ZOTERO_WRITE_ENABLED is its switch), and no message names the key.
  */
 export function assertWriteAllowed(access: ZoteroAccess, library: LibraryTarget): void {
   if (access.mode !== 'tenant') return;
-  if (access.writesOptIn === false) throw new Error(WRITE_OPT_IN_REFUSAL);
+  if (access.writesOptIn !== true) throw new Error(WRITE_OPT_IN_REFUSAL);
   if (libraryWriteGrant(access, library) === true) return;
   const target = library.type === 'user' ? 'your own library' : `group ${library.id}`;
   throw new Error(`Write refused: this Zotero key has no write access to ${target}. Reads still work.`);
