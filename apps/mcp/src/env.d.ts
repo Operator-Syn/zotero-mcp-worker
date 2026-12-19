@@ -12,4 +12,20 @@ interface Env {
   MCP_AUTH_TOKEN: string;
   /** The page renderer's `X-Render-Token`. Set with `wrangler secret put RENDER_TOKEN`. */
   RENDER_TOKEN: string;
+  /**
+   * The versioned AES-GCM master keyring the tenant gate decrypts with: a JSON
+   * object mapping key version to a base64-encoded 32-byte secret, e.g.
+   * `{"1":"<base64>"}`. Set with `wrangler secret put ZOTERO_KEYRING`.
+   */
+  ZOTERO_KEYRING: string;
+}
+
+/**
+ * A migration read as text at build time. Workerd has no filesystem, so the
+ * gate test imports the same `.sql` files the deployment applies instead of a
+ * paraphrase of the schema written into the test.
+ */
+declare module '*.sql?raw' {
+  const content: string;
+  export default content;
 }

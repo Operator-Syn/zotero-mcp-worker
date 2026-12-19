@@ -1,0 +1,439 @@
+import { env } from 'cloudflare:test';
+import { encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository } from '@zmcp/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
+import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
+import worker from '../src/index';
+import { authorizeTenantRequest } from '../src/principal';
+import { clearLibraryCache } from '../src/zotero';
+
+/**
+ * Slice m1-tenant-gate: the request gate.
+ *
+ * Every test names the leak it would miss. The cases, in the order the brief
+ * lists them: tenancy off is today's behaviour; a valid principal reaches a
+ * tool with its own credential; suspended, read-only, not-opted-in, revoked and
+ * credential-less tenants are refused before dispatch; an unknown tenant and a
+ * suspended one are indistinguishable; the deployment token authenticates
+ * nothing; `/health` carries no tenant state; and every refusal sends zero
+ * Zotero requests. `read_only` is proved in both directions: a read works and a
+ * write does not, in the same tenant, in the same file.
+ */
+
+const CTX = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+const db = env.DB as D1Database;
+const OWN = '111';
+const TENANT_A = 'tenant-a';
+const TOKEN_A = 'tenant-a-token';
+const OPERATOR_TOKEN = String((env as unknown as Env).MCP_AUTH_TOKEN);
+
+/** 32 bytes, the AES-256 size `crypto.ts` requires. */
+const KEYRING_BYTES = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+const KEYRING: MasterKeyring = { 1: KEYRING_BYTES };
+/** The same secret as the Worker's `ZOTERO_KEYRING` secret: version -> base64. */
+const KEYRING_JSON = JSON.stringify({ 1: btoa(String.fromCharCode(...KEYRING_BYTES)) });
+
+interface Call {
+  method: string;
+  url: URL;
+  headers: Headers;
+  body: unknown;
+}
+
+let calls: Call[] = [];
+
+function stubFetch(handler: (call: Call) => Response): void {
+  calls = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const call: Call = {
+        method: init?.method ?? 'GET',
+        url: new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url),
+        headers: new Headers(init?.headers),
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      };
+      calls.push(call);
+      return handler(call);
+    }),
+  );
+}
+
+/** A store that answers the gate's metadata fetch and nothing else. */
+function stubMetadataOnly(): void {
+  stubFetch((call) => {
+    if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+    if (call.url.pathname === `/users/${OWN}/groups`) return Response.json([]);
+    throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+  });
+}
+
+const KEY_BODY = {
+  userID: Number(OWN),
+  username: 'tenant-a',
+  access: { user: { library: true, write: true } },
+};
+
+function tenancyEnv(overrides: Record<string, unknown> = {}): Env {
+  return {
+    ...(env as unknown as Env),
+    TENANCY_MODE: 'on',
+    ZOTERO_KEYRING: KEYRING_JSON,
+    ...overrides,
+  } as unknown as Env;
+}
+
+function statements(sql: string): string[] {
+  return sql
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n')
+    .split(';')
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.length > 0);
+}
+
+/** D1 survives between tests in this runtime, so every test starts from no schema. */
+async function resetSchema(): Promise<void> {
+  await db.batch([
+    db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
+    db.prepare('DROP TABLE IF EXISTS usage_daily'),
+    db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
+    db.prepare('DROP TABLE IF EXISTS tenants'),
+    db.prepare('DROP TABLE IF EXISTS accounts'),
+  ]);
+  await db.batch([...statements(migration0001), ...statements(migration0002)].map((sql) => db.prepare(sql)));
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+interface SeedOptions {
+  tenantId?: string;
+  status?: TenantStatus;
+  writesOptIn?: boolean;
+  token?: string | null;
+  /** `plain` stores a credential that decrypts; `bogus` stores one that cannot. */
+  credential?: 'plain' | 'bogus' | null;
+  revoked?: boolean;
+}
+
+async function seedTenant(options: SeedOptions = {}): Promise<string> {
+  const id = options.tenantId ?? TENANT_A;
+  const repo = new TenantsRepository(db);
+  const account = await repo.createAccount({ authIssuer: 'https://auth.example', authSubject: `subject-${id}` });
+  await repo.createTenant({
+    id,
+    accountId: account.id,
+    status: options.status ?? 'active',
+    writesOptIn: options.writesOptIn ?? false,
+  });
+  const token = options.token === undefined ? TOKEN_A : options.token;
+  if (token !== null) {
+    await repo.createTenantToken({ tenantId: id, tokenHash: await sha256Hex(token) });
+  }
+  if (options.credential === 'plain') {
+    const encrypted = await encryptKey({
+      plaintext: `${id}-zotero-key`,
+      tenantId: id,
+      keyVersion: 1,
+      masterKeys: KEYRING,
+    });
+    await repo.createCredential({
+      tenantId: id,
+      zoteroUserId: OWN,
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      keyVersion: encrypted.keyVersion,
+    });
+  }
+  if (options.credential === 'bogus') {
+    await repo.createCredential({
+      tenantId: id,
+      zoteroUserId: OWN,
+      ciphertext: btoa('this is not a valid AES-GCM ciphertext, only a row'),
+      iv: btoa('0123456789ab'),
+      keyVersion: 1,
+    });
+  }
+  if (options.revoked === true) await repo.revokeCredential(id);
+  return id;
+}
+
+function mcpRequest(
+  method: string,
+  params: Record<string, unknown> = {},
+  token: string | null = TOKEN_A,
+  headers: Record<string, string> = {},
+): Request {
+  return new Request('https://example.com/mcp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
+      ...headers,
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+}
+
+const toolCall = (name: string, args: Record<string, unknown> = {}, token: string | null = TOKEN_A) =>
+  mcpRequest('tools/call', { name, arguments: args }, token);
+
+interface ResponseBody {
+  /** A tool result: the gate never fabricates one. */
+  result?: { isError?: boolean; content?: { type: string; text?: string }[] };
+  /** A gate refusal is `{error: string}`; JSON-RPC errors carry an object. */
+  error?: string | { code: number; message: string };
+}
+
+async function bodyOf(response: Response): Promise<ResponseBody> {
+  return (await response.json()) as ResponseBody;
+}
+
+async function errorText(response: Response): Promise<string> {
+  const { error } = await bodyOf(response);
+  return typeof error === 'string' ? error : (error?.message ?? '');
+}
+
+async function resultText(response: Response): Promise<string> {
+  const body = await bodyOf(response);
+  return body.result?.content?.[0]?.text ?? '';
+}
+
+const run = (request: Request, e: Env = tenancyEnv()) => worker.fetch(request, e, CTX);
+
+beforeEach(async () => {
+  clearLibraryCache();
+  calls = [];
+  await resetSchema();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('tenancy off', () => {
+  it('keeps the deployment token as the only credential', async () => {
+    stubMetadataOnly();
+    const withToken = await run(mcpRequest('tools/list', {}, OPERATOR_TOKEN), { ...env, TENANCY_MODE: 'off' } as Env);
+    const withoutToken = await run(mcpRequest('tools/list', {}, null), { ...env, TENANCY_MODE: 'off' } as Env);
+
+    expect(withToken.status).toBe(200);
+    expect(withoutToken.status).toBe(401);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('tenancy on: a valid principal', () => {
+  it('reaches the tool handler with the credential of its own tenant', async () => {
+    await seedTenant({ credential: 'plain' });
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json([]);
+      if (call.url.pathname === `/users/${OWN}/items/top`)
+        return Response.json([], { headers: { 'Total-Results': '0' } });
+      throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+    });
+
+    const response = await run(toolCall('zotero_search', {}));
+    expect(response.status).toBe(200);
+    expect(await resultText(response)).toContain('No items matched');
+
+    expect(calls.map((call) => call.url.pathname)).toEqual([
+      '/keys/current',
+      `/users/${OWN}/groups`,
+      `/users/${OWN}/items/top`,
+    ]);
+    for (const call of calls) expect(call.headers.get('Zotero-API-Key')).toBe(`${TENANT_A}-zotero-key`);
+    for (const call of calls) {
+      const key = call.headers.get('Zotero-API-Key');
+      expect(key).not.toBe(String((env as unknown as Env).ZOTERO_API_KEY));
+      expect(key).not.toBe(OPERATOR_TOKEN);
+    }
+  });
+
+  it('carries the deployment write concurrency on the access it builds', async () => {
+    await seedTenant({ credential: 'plain' });
+    stubMetadataOnly();
+
+    const configured = await authorizeTenantRequest(
+      toolCall('zotero_search', {}),
+      tenancyEnv({ ZOTERO_MAX_CONCURRENCY: '3' }),
+    );
+    const garbage = await authorizeTenantRequest(
+      toolCall('zotero_search', {}),
+      tenancyEnv({ ZOTERO_MAX_CONCURRENCY: 'not-a-number' }),
+    );
+
+    expect(configured.ok).toBe(true);
+    expect(garbage.ok).toBe(true);
+    if (configured.ok && garbage.ok) {
+      // F8: omitting this silently yields 6 instead of the deployment's value.
+      expect(configured.access.writeConcurrency).toBe(3);
+      expect(garbage.access.writeConcurrency).toBe(6);
+    }
+  });
+});
+
+describe('refusals before dispatch', () => {
+  it('refuses a suspended tenant before anything is decrypted or sent', async () => {
+    await seedTenant({ status: 'suspended', credential: 'bogus' });
+    stubFetch(() => {
+      throw new Error('a refusal must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_search', {}));
+
+    // 401, not the 403 a credential failure produces: the status check runs
+    // before the credential row is touched, so the bogus ciphertext is never
+    // presented to the key.
+    expect(response.status).toBe(401);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('allows a read and refuses a write for the same read_only tenant', async () => {
+    await seedTenant({ status: 'read_only', credential: 'plain' });
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json([]);
+      if (call.url.pathname === `/users/${OWN}/items/top`)
+        return Response.json([], { headers: { 'Total-Results': '0' } });
+      throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+    });
+
+    const read = await run(toolCall('zotero_search', {}));
+    expect(read.status).toBe(200);
+    expect(await resultText(read)).toContain('No items matched');
+
+    // A refused write must not even refresh the metadata: the cache is cleared
+    // so a gate that fetched reach before checking the policy would show up.
+    clearLibraryCache();
+    calls = [];
+    const write = await run(toolCall('zotero_create_item', { items: [{ itemType: 'book', title: 'T' }] }));
+
+    expect(write.status).toBe(403);
+    expect(await errorText(write)).toContain('read-only');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a write from an active tenant that has not opted in', async () => {
+    await seedTenant({ status: 'active', writesOptIn: false, credential: 'plain' });
+    stubFetch(() => {
+      throw new Error('a refusal must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_create_item', { items: [{ itemType: 'book', title: 'T' }] }));
+
+    expect(response.status).toBe(403);
+    expect(await errorText(response)).toContain('writes are not enabled');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a tenant whose credential row is revoked', async () => {
+    await seedTenant({ credential: 'plain', revoked: true });
+    stubFetch(() => {
+      throw new Error('a refusal must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_search', {}));
+
+    expect(response.status).toBe(403);
+    expect(await errorText(response)).toBe('No Zotero key is linked to this account.');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a tenant with no credential row, with the same answer as a revoked one', async () => {
+    await seedTenant({ credential: null });
+    stubFetch(() => {
+      throw new Error('a refusal must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_search', {}));
+
+    expect(response.status).toBe(403);
+    expect(await errorText(response)).toBe('No Zotero key is linked to this account.');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a credential row that does not decrypt', async () => {
+    await seedTenant({ credential: 'bogus' });
+    stubFetch(() => {
+      throw new Error('a refusal must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_search', {}));
+
+    expect(response.status).toBe(403);
+    expect(await errorText(response)).toBe('No Zotero key is linked to this account.');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('cannot tell an unknown token from a suspended tenant', async () => {
+    await seedTenant({ tenantId: 'tenant-suspended', status: 'suspended', token: 'suspended-token' });
+    stubFetch(() => {
+      throw new Error('a refusal must not reach Zotero');
+    });
+
+    const unknown = await run(toolCall('zotero_search', {}, 'no-such-token'));
+    const suspended = await run(toolCall('zotero_search', {}, 'suspended-token'));
+
+    expect(unknown.status).toBe(401);
+    expect(suspended.status).toBe(401);
+    expect(unknown.headers.get('WWW-Authenticate')).toBe(suspended.headers.get('WWW-Authenticate'));
+    expect(await unknown.text()).toBe(await suspended.text());
+    expect(calls).toHaveLength(0);
+  });
+
+  it('does not accept the deployment token once tenancy is on', async () => {
+    await seedTenant({ credential: 'plain' });
+    stubFetch(() => {
+      throw new Error('a refusal must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_search', {}, OPERATOR_TOKEN));
+
+    expect(response.status).toBe(401);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('/health under tenancy', () => {
+  it('exposes no tenant state, with or without a credential', async () => {
+    await seedTenant({ credential: 'plain' });
+    stubMetadataOnly();
+
+    const anonymous = await run(new Request('https://example.com/health'));
+    const withTenant = await run(
+      new Request('https://example.com/health', { headers: { Authorization: `Bearer ${TOKEN_A}` } }),
+    );
+    const withOperator = await run(
+      new Request('https://example.com/health', { headers: { Authorization: `Bearer ${OPERATOR_TOKEN}` } }),
+    );
+
+    for (const response of [anonymous, withTenant, withOperator]) {
+      expect(response.status).toBe(200);
+      const payload = (await response.json()) as Record<string, unknown>;
+      expect(Object.keys(payload).sort()).toEqual(['ok', 'service', 'tools']);
+      expect(payload).not.toHaveProperty('library');
+      expect(JSON.stringify(payload)).not.toContain(TENANT_A);
+      expect(JSON.stringify(payload)).not.toContain(TOKEN_A);
+    }
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('the mode flag', () => {
+  it('fails closed on a value it does not recognise', async () => {
+    stubFetch(() => {
+      throw new Error('a misconfigured mode must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_search', {}), tenancyEnv({ TENANCY_MODE: 'sometimes' }));
+
+    expect(response.status).toBe(500);
+    expect(calls).toHaveLength(0);
+  });
+});

@@ -65,6 +65,20 @@ export interface CreateCredentialInput {
   createdAt?: string;
 }
 
+/** An opaque request credential for one tenant. Only its hash is stored. */
+export interface TenantToken {
+  tokenHash: string;
+  tenantId: string;
+  createdAt: string;
+}
+
+export interface CreateTenantTokenInput {
+  tenantId: string;
+  /** SHA-256 of the bearer token, lowercase hex. Never the token itself. */
+  tokenHash: string;
+  createdAt?: string;
+}
+
 /**
  * The usage day boundary, in minutes east of UTC. Zero means the counter rolls
  * over at 00:00 UTC. This constant is the only place the boundary is decided;
@@ -122,6 +136,17 @@ export const SQL = {
     SET revoked_at = ?
     WHERE tenant_id = ? AND revoked_at IS NULL
   `,
+  insertTenantToken: `
+    INSERT INTO tenant_tokens (token_hash, tenant_id, created_at)
+    VALUES (?, ?, ?)
+    RETURNING token_hash, tenant_id, created_at
+  `,
+  findTenantByTokenHash: `
+    SELECT k.token_hash, t.id, t.account_id, t.status, t.writes_opt_in, t.created_at
+    FROM tenant_tokens k
+    JOIN tenants t ON t.id = k.tenant_id
+    WHERE k.token_hash = ?
+  `,
   incrementUsage: `
     INSERT INTO usage_daily (tenant_id, day, weight)
     VALUES (?, ?, ?)
@@ -162,6 +187,16 @@ interface CredentialRow {
   created_at: string;
 }
 
+interface TenantTokenRow {
+  token_hash: string;
+  tenant_id: string;
+  created_at: string;
+}
+
+interface TenantByTokenRow extends TenantRow {
+  token_hash: string;
+}
+
 function isoNow(): string {
   return new Date().toISOString();
 }
@@ -199,6 +234,10 @@ function toCredential(row: CredentialRow): Credential {
     revokedAt: row.revoked_at,
     createdAt: row.created_at,
   };
+}
+
+function toTenantToken(row: TenantTokenRow): TenantToken {
+  return { tokenHash: row.token_hash, tenantId: row.tenant_id, createdAt: row.created_at };
 }
 
 export class TenantsRepository {
@@ -266,6 +305,26 @@ export class TenantsRepository {
   async revokeCredential(tenantId: string, revokedAt: string = isoNow()): Promise<boolean> {
     const result = await this.db.prepare(SQL.revokeCredential).bind(revokedAt, tenantId).run();
     return result.meta.changes > 0;
+  }
+
+  async createTenantToken(input: CreateTenantTokenInput): Promise<TenantToken> {
+    const row = await this.db
+      .prepare(SQL.insertTenantToken)
+      .bind(input.tokenHash, input.tenantId, input.createdAt ?? isoNow())
+      .first<TenantTokenRow>();
+    if (row === null) throw new Error('tenant_tokens: insert returned no row');
+    return toTenantToken(row);
+  }
+
+  /**
+   * The tenant a token hash authenticates, with the stored hash so the caller
+   * can compare it in constant time. `null` for an unknown hash; a token whose
+   * tenant row is gone resolves to `null` through the join, which is the same
+   * refusal as a token that was never issued.
+   */
+  async findTenantByTokenHash(tokenHash: string): Promise<{ tokenHash: string; tenant: Tenant } | null> {
+    const row = await this.db.prepare(SQL.findTenantByTokenHash).bind(tokenHash).first<TenantByTokenRow>();
+    return row === null ? null : { tokenHash: row.token_hash, tenant: toTenant(row) };
   }
 
   /** Adds `weight` to the tenant's counter for the configured day; returns the new total. */
