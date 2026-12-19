@@ -103,13 +103,36 @@ export function singleTenantAccess(env: Env): ZoteroAccess {
   };
 }
 
+/**
+ * A credential is an access only when it carries both identity fields *and* a
+ * valid mode. The mode is not decoration: `resolveTarget` keys its tenant branch
+ * on it, so an object that has `apiKey` and `tenantId` but no mode would skip
+ * that branch and resolve through the single-tenant resolver, reaching whatever
+ * the deployment default points at. Guessing is the bug, so it is refused.
+ */
 function isAccess(value: ZoteroCredential): value is ZoteroAccess {
-  return typeof (value as ZoteroAccess).apiKey === 'string' && typeof (value as ZoteroAccess).tenantId === 'string';
+  const candidate = value as Partial<ZoteroAccess>;
+  return (
+    typeof candidate.apiKey === 'string' &&
+    typeof candidate.tenantId === 'string' &&
+    (candidate.mode === 'single-tenant' || candidate.mode === 'tenant')
+  );
 }
 
-/** `Env` is accepted only on the single-tenant path; a tenant call always supplies its own access. */
+/** The shape of an access, whatever its mode claims to be. */
+function looksLikeAccess(value: ZoteroCredential): boolean {
+  const candidate = value as Partial<ZoteroAccess>;
+  return typeof candidate.apiKey === 'string' && typeof candidate.tenantId === 'string';
+}
+
 function accessFrom(credential: ZoteroCredential): ZoteroAccess {
-  return isAccess(credential) ? credential : singleTenantAccess(credential);
+  if (isAccess(credential)) return credential;
+  if (looksLikeAccess(credential)) {
+    throw new Error(
+      'Credential carries apiKey and tenantId but no valid mode; refusing to guess which deployment it belongs to',
+    );
+  }
+  return singleTenantAccess(credential as Env);
 }
 
 /** `/groups/<id>` or `/users/<id>`, validated so a typo fails loudly. */
@@ -423,6 +446,21 @@ function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
       },
     );
   });
+}
+
+/**
+ * The reachable set for a tenant credential, built from the one cached metadata
+ * fetch. This exists so the tenant gate has no reason to call `/keys/current` or
+ * `/users/<id>/groups` itself: two code paths asking Zotero "what can this key
+ * reach" can disagree inside the cache TTL, and the disagreement would be a
+ * routing difference, which is the one thing this module refuses to improvise.
+ */
+export async function tenantReach(
+  access: ZoteroAccess,
+  signal?: AbortSignal,
+): Promise<{ userID: string; access: KeyAccess; groups: { id: string; name: string }[] }> {
+  const meta = await withSignal(accountMetadata(access), signal);
+  return { userID: meta.userID, access: meta.access, groups: meta.groups };
 }
 
 /** The account's own library, plus every group the key can reach, with the key's permissions for each. */
