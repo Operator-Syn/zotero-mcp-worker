@@ -1,4 +1,4 @@
-import { SECTIONS, type SectionId, WORKING_NAME } from '~/content/site';
+import { PRODUCT_NAME, SECTIONS, type SectionId } from '~/content/site';
 import { useActiveSection } from '~/hooks/useActiveSection';
 
 const SECTION_IDS: readonly SectionId[] = SECTIONS.map((section) => section.id);
@@ -21,7 +21,7 @@ export function Masthead() {
               strokeLinejoin="round"
             />
           </svg>
-          {WORKING_NAME}
+          {PRODUCT_NAME}
         </a>
 
         <nav aria-label="Sections" className="hidden md:block">
