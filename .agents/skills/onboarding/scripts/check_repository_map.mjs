@@ -16,7 +16,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // <repo>/.agents/skills/onboarding
@@ -54,11 +54,25 @@ const REQUIRED = [
   'packages/core/AGENTS.md',
   'packages/core/package.json',
   'packages/core/tsconfig.json',
+  'packages/core/vitest.config.ts',
   'packages/core/src/index.ts',
   'packages/core/src/crypto.ts',
   'packages/core/src/tenants.ts',
   'packages/core/src/reach.ts',
   'packages/core/migrations/0001_tenants.sql',
+  'packages/core/tests/crypto.test.ts',
+  'packages/core/tests/reach.test.ts',
+  'packages/core/tests/tenants.test.ts',
+  'packages/core/tests/vite-raw.d.ts',
+  // Each workspace documents itself; the two with code have docs, the scaffolds
+  // say why theirs are empty
+  'apps/mcp/docs/01-verify.md',
+  'apps/mcp/docs/02-verify-write.md',
+  'packages/core/docs/01-schema-and-migrations.md',
+  'apps/dashboard/docs/README.md',
+  'apps/dashboard/tests/README.md',
+  'apps/landing/docs/README.md',
+  'apps/landing/tests/README.md',
   // Scaffolds
   'apps/dashboard/AGENTS.md',
   'apps/dashboard/package.json',
@@ -157,6 +171,41 @@ for (const required of REQUIRED) {
 const skill = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf8');
 for (const needle of ['Scope check', 'references/repository-map.md', 'docs/planning']) {
   if (!skill.includes(needle)) problems.push(`SKILL.md no longer covers: ${needle}`);
+}
+
+// Every playbook must be reachable, and every relative link in the skill's own
+// markdown must resolve. A playbook nothing links to is dead weight an author
+// forgot to route; a link to a file that is not there sends an agent nowhere.
+const refDir = join(SKILL_DIR, 'references');
+const playbooks = existsSync(refDir)
+  ? readdirSync(refDir)
+      .filter((name) => name.endsWith('.md'))
+      .sort()
+  : [];
+
+for (const name of playbooks) {
+  const rel = `references/${name}`;
+  const linked =
+    skill.includes(rel) ||
+    playbooks.some((other) => other !== name && readFileSync(join(refDir, other), 'utf8').includes(rel));
+  if (!linked) problems.push(`playbook is linked from nowhere: ${rel}`);
+}
+
+const mdFiles = [
+  join(SKILL_DIR, 'SKILL.md'),
+  join(refDir, 'repository-map.md'),
+  ...playbooks.map((name) => join(refDir, name)),
+];
+for (const file of mdFiles) {
+  if (!existsSync(file)) continue;
+  const text = readFileSync(file, 'utf8');
+  for (const match of text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
+    const target = match[1];
+    if (/^[a-z]+:/i.test(target) || target.startsWith('#') || target.startsWith('/')) continue;
+    if (!existsSync(resolve(dirname(file), target.split('#')[0]))) {
+      problems.push(`relative link points at nothing: ${target} in ${basename(file)}`);
+    }
+  }
 }
 
 if (problems.length) {

@@ -1,8 +1,8 @@
 ---
 
 name: zotero-mcp-worker-onboarding
-description: "Enter the zotero-mcp Worker repo, recover context, find where a task lives."
-version: 0.1.0
+description: "Use when entering or resuming the zotero-mcp Worker repo: task → owner, contract, check."
+version: 0.2.0
 author: Hermes
 metadata:
 hermes:
@@ -34,42 +34,54 @@ If the name differs, stop: this skill's map is project-specific. A different nam
 
 ```
 terminal   git status --short --branch  and  git log --oneline -5
-read_file  AGENTS.md                     the binding rules for changing anything
-read_file  references/repository-map.md  the task → path table
-read_file  README.md                     the only design document; read the section the map names
+read_file  AGENTS.md                        the workspace map, the root commands, the docs/tests rule
+read_file  references/repository-map.md     your task's row: governing rule, implementation, check
+read_file  <app|packages>/…/AGENTS.md       the workspace that owns the change — its invariants are binding
+read_file  README.md                        the design narrative, by section
 ```
 
-Load a README section rather than the whole file: it is 22 KB and the map says which part answers which question.
+Three `AGENTS.md` files govern, and they split by owner: the root one for the workspace map, the commands and the "each workspace owns its `tests/` and `docs/`" rule; `apps/mcp/AGENTS.md` for the Worker's invariants (reads are `GET` only, one batched write client, versioned writes, permanent delete needs `confirm`, the library is a routing argument, fail closed, one canonical hostname); `packages/core/AGENTS.md` for the schema, the AAD rule and the no-`env` rule. Reading the root file alone leaves you without the invariants your change has to keep.
+
+Load a README section rather than the whole file: it is about 24 KB and the map says which part answers which question.
+
+Two playbooks carry what the map cannot: `references/cross-workspace-flows.md` when a change crosses `apps/mcp` and `packages/core`, and `references/recovering-interrupted-work.md` when you are resuming someone's half-finished run.
+
+## Two depths
+
+A question about where something lives, or a small edit whose owner is obvious, ends after the map row plus one read of the file it names — and the row's check if you changed something. Substantial implementation, review, or interrupted-work recovery goes through all eight steps below. Steps 4 to 6 are the ones an agent skips when it is in a hurry, and they are the ones that catch a wrong assumption before it becomes a diff.
 
 ## Procedure
 
 1. **Read the live checkout before trusting any document.** `git status --short --branch` and `git log --oneline -5`. Uncommitted work may be someone else's — another session may be editing this checkout, so re-read a file's header before you rewrite it.
-2. **Read `AGENTS.md` in full.** It is short and it is binding: the command table, the invariants (reads are `GET` only, writes go through one batched client, permanent delete is never the default, the library is a routing argument, fail closed, one canonical hostname), and the three verification levels.
+2. **Read the `AGENTS.md` that owns the change, in full.** The root file for the workspace map, the commands and the docs/tests rule; `apps/mcp/AGENTS.md` or `packages/core/AGENTS.md` for the invariants your edit has to keep. A change that crosses both is governed by both — `references/cross-workspace-flows.md` names the seam.
 3. **Open `references/repository-map.md`** and take the row for the task in hand. Each row names the governing instruction, the implementation file, and the check that proves it.
-4. **Verify the current behaviour in source and tests, not in prose.** A README claim is a claim; `apps/mcp/src/` and `apps/mcp/tests/` are the state. When they disagree, the code wins and the document is a defect to report.
+4. **Verify the current behaviour in source and tests, not in prose.** A README claim is a claim; the workspace's `src/` and `tests/` are the state. When they disagree, the code wins and the document is a defect to report.
 5. **Treat `docs/planning/` as intent, never as status.** `docs/planning/01-milestones.md` describes a multi-tenant service that does not exist yet; the code is single-tenant, one bearer token, one library from configuration. Nothing in `docs/` is a description of what runs today.
 6. **Check for private state before assuming anything is lost.** `.work/<task>/STATE.md` is this checkout's own note of what was verified, what was not, and the next action. It is gitignored, so a fresh clone will not have it — absent means "no local state here", not "no work happened".
-7. **Summarise before continuing.** Three or four lines: the entry points relevant to the task, any local changes that overlap it, and what you could not verify. Then do the task.
+7. **State four things before continuing.** One line each: the **owner** — which workspace's file, and which `AGENTS.md` governs it; the **contract** that constrains the change — an invariant, the append-only migration rule, a pinned compatibility date; **overlapping local work** — dirty paths from `git status`, other worktrees from `git worktree list`, and `.work/<task>/STATE.md` claims; and the **first check** you will run. If you cannot name all four, you are still orienting: read, do not edit. Then do the task.
 8. **Surface conflicts you cannot resolve.** If the plan and the code, or a document and a test, disagree in a way no instruction decides, say so plainly with both sides quoted. Do not pick silently.
 
 ## Pitfalls
 
 - **`npm` is retired here.** The toolchain is bun: `bun run check`, `bunx wrangler …`, `bun.lock` is the lockfile. A command block that says `npm` predates the migration and should be reported, not followed.
 - **A green `bun run check` says nothing about upstream behaviour.** It proves types, lint and the protocol inside workerd with Zotero stubbed. The live integration is `bun run verify`, which needs a running endpoint and a real key; `bun run verify:write` mutates a real library and needs `--allow-write` plus an explicit library.
-- **The test runtime's workerd lags wrangler's.** `vitest.config.ts` pins `miniflare.compatibilityDate` below production's on purpose. Raising the production compat date without checking that pin breaks the suite with a "newest date supported" error.
-- **A fresh clone fails 22 tests without `.dev.vars`.** The server fails closed when `MCP_AUTH_TOKEN` is missing, so those assertions read `expected 500 to be 401`. Copy `.dev.vars.example` to `apps/mcp/.dev.vars` before suspecting the code.
+- **The test runtime's workerd lags wrangler's.** There are two configs, `apps/mcp/vitest.config.ts` and `packages/core/vitest.config.ts`, and each pins `miniflare.compatibilityDate` below production's on purpose. Raising the production compat date without checking both pins breaks the suite with a "newest date supported" error.
+- **The suite is hermetic; `.dev.vars` is not needed to run it.** `apps/mcp/vitest.config.ts` binds `ZOTERO_API_KEY`, `MCP_AUTH_TOKEN`, `RENDER_URL` and `RENDER_TOKEN` as test values, so `bun run test` passes on a fresh clone with no local file. `.dev.vars` is what `bun run dev` and the two live verify scripts read; creating it does not change the suite, and its absence does not fail one. If an auth test expects `500`, that is the fail-closed path being asserted, not a missing secret.
 - **Two tools write outside Zotero.** `zotero_download_pdf` and `zotero_pdf_pages` store objects in R2; the second also calls an external renderer at `RENDER_URL`. Nothing else in the repo touches a non-Zotero upstream, and none of them change Zotero itself.
 - **Do not edit `.work/`, `node_modules/`, `.wrangler/` or `worker-configuration.d.ts`.** The first is private state, the last is generated by `bunx wrangler types`.
 
 ## Verification
 
 ```
-bun check_repository_map.mjs        # from this skill's scripts/ directory
-git diff --check                            # no whitespace errors in the tree
+node .agents/skills/onboarding/scripts/check_repository_map.mjs
+python3 .agents/skills/onboarding/scripts/check_md_links.py AGENTS.md README.md apps packages docs
+git diff --check
 ```
 
-The checker exits non-zero on a missing indexed path or an uncovered required document. Onboarding itself is read-only: it must not install, deploy, or call the live endpoint.
+The map checker exits non-zero on an indexed path that does not exist, a required document that is not indexed, or a playbook nothing links to. The link checker exits non-zero on a relative link pointing at a file that is not there. Run each one directly rather than through a pipe: a pipe reports the last command's status, so a missing script reads as a pass. Onboarding itself is read-only: it must not install, deploy, or call the live endpoint.
 
 ## Keeping this current
 
 Update the map and this file when a boundary moves, not on every change: a new or renamed source file, a new tool or a change to the routing/auth surface, a new authority document, or the toolchain changing again. Ordinary implementation edits are verified from the checkout, not written here — status belongs in `git log` and `.work/<task>/STATE.md`, never in the map.
+
+A new playbook must be linked from this file or from another playbook: the checker fails an orphan, because a guide nothing routes to will never be read.
