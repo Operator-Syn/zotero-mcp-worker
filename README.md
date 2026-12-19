@@ -136,6 +136,8 @@ npm run deploy
 
 The Worker is published at `https://zotero-mcp.<your-subdomain>.workers.dev`. `GET /health` is unauthenticated and returns `{"ok":true}`; everything else needs the bearer token. An authenticated `GET /health` also reports the default library as `{"library":{"type","id"}}`, which is what the write script reads before it touches anything.
 
+**Current deployment (2026-12-19):** `https://zotero-mcp.johnronanbeira100404.workers.dev` — Cloudflare account `97b3e2bcddc2e99261da9fb3fbf86587`, default library the thesis group `6767052`, version `48bd29e9`. Verified live: read-only end-to-end green, mcpjam doctor `ready` on protocol `2026-07-28` with 15 tools, and compat 34/34 hosts `works` with zero findings.
+
 ## Connect it to Claude
 
 On **claude.ai** (the connector belongs to your account, which is what Duet reads):
