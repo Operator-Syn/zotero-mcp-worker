@@ -34,22 +34,39 @@ const REQUIRED = [
   // Build and toolchain
   'package.json',
   'bun.lock',
-  'wrangler.jsonc',
-  'tsconfig.json',
-  'vitest.config.ts',
+  'tsconfig.base.json',
   'biome.json',
   '.dev.vars.example',
-  // Entry points
-  'src/index.ts',
-  'src/mcp.ts',
-  'src/tools.ts',
-  'src/zotero.ts',
-  'src/shape.ts',
-  'src/render.ts',
-  'src/env.d.ts',
+  // MCP app
+  'apps/mcp/AGENTS.md',
+  'apps/mcp/package.json',
+  'apps/mcp/tsconfig.json',
+  'apps/mcp/wrangler.jsonc',
+  'apps/mcp/vitest.config.ts',
+  'apps/mcp/src/index.ts',
+  'apps/mcp/src/mcp.ts',
+  'apps/mcp/src/tools.ts',
+  'apps/mcp/src/zotero.ts',
+  'apps/mcp/src/shape.ts',
+  'apps/mcp/src/render.ts',
+  'apps/mcp/src/env.d.ts',
+  // Shared package
+  'packages/core/AGENTS.md',
+  'packages/core/package.json',
+  'packages/core/tsconfig.json',
+  'packages/core/src/index.ts',
+  'packages/core/src/crypto.ts',
+  'packages/core/src/tenants.ts',
+  'packages/core/src/reach.ts',
+  'packages/core/migrations/0001_tenants.sql',
+  // Scaffolds
+  'apps/dashboard/AGENTS.md',
+  'apps/dashboard/package.json',
+  'apps/landing/AGENTS.md',
+  'apps/landing/package.json',
   // Checks
-  'scripts/verify.mjs',
-  'scripts/verify-write.mjs',
+  'apps/mcp/scripts/verify.mjs',
+  'apps/mcp/scripts/verify-write.mjs',
 ];
 
 function argRoot() {

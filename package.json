@@ -5,27 +5,26 @@
   "description": "Remote MCP server exposing a Zotero library (Web API) to Claude and other MCP clients.",
   "type": "module",
   "packageManager": "bun@1.5.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
-    "cf-typegen": "wrangler types",
+    "dev": "bun run --cwd apps/mcp dev",
+    "deploy": "bun run --cwd apps/mcp deploy",
+    "typecheck": "bun run --cwd apps/mcp typecheck",
+    "cf-typegen": "bun run --cwd apps/mcp cf-typegen",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "verify": "bun scripts/verify.mjs",
-    "verify:write": "bun scripts/verify-write.mjs",
+    "test": "bun run --cwd apps/mcp test",
+    "test:watch": "bun run --cwd apps/mcp test:watch",
+    "verify": "bun run --cwd apps/mcp verify",
+    "verify:write": "bun run --cwd apps/mcp verify:write",
     "check": "bun run typecheck && bun run lint && bun run test"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
-    "@cloudflare/vitest-plugin": "^1.13.0",
-    "@types/node": "^25.9.3",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.12",
-    "wrangler": "^4.100.0"
+    "@biomejs/biome": "^2.6.11"
   },
   "trustedDependencies": [],
   "allowScripts": {

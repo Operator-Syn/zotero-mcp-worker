@@ -1,5 +1,5 @@
+import { type ReachAccess, type ReachGroup, type ReachResult, resolveReach } from '@zmcp/core';
 import { describe, expect, it } from 'vitest';
-import { type ReachAccess, type ReachGroup, type ReachResult, resolveReach } from '../src/reach';
 
 /**
  * The isolation case table from `.work/multitenant/plans/m1-plan.md` section 2,

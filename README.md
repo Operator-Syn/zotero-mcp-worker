@@ -86,18 +86,19 @@ Every write tool also takes the shared `library` argument, so a write names its 
 3. **Install and set secrets:**
 
 ```bash
-bun install
-cp .dev.vars.example .dev.vars     # for local dev, then edit
-bunx wrangler login                 # once
+bun install                                # from the repository root: one lockfile
+cp .dev.vars.example apps/mcp/.dev.vars    # for local dev, then edit
+cd apps/mcp                                 # wrangler reads this workspace's config and .dev.vars
+bunx wrangler login                         # once
 bunx wrangler secret put ZOTERO_API_KEY
 bunx wrangler secret put MCP_AUTH_TOKEN   # openssl rand -hex 32
 bunx wrangler secret put RENDER_TOKEN     # the page renderer's X-Render-Token
 ```
 
-`RENDER_URL` (the renderer's base URL) is a plain var in `wrangler.jsonc`, not a secret. Without the URL and the secret, `zotero_pdf_pages` refuses with a message naming both and everything else keeps working.
+`RENDER_URL` (the renderer's base URL) is a plain var in `apps/mcp/wrangler.jsonc`, not a secret. Without the URL and the secret, `zotero_pdf_pages` refuses with a message naming both and everything else keeps working.
 
-4. **Set the default library in `wrangler.jsonc`** if you want one (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id); leave both unset and the default is the account's own library. `ZOTERO_USER_ID` is optional and only matters when the account id cannot be discovered from the key. Write support, write concurrency and batch size sit next to them: `ZOTERO_WRITE_ENABLED`, `ZOTERO_MAX_CONCURRENCY`, `ZOTERO_MAX_BATCH`. Then `bun run cf-typegen` if the bindings changed.
-5. **Create the PDF bucket** that `zotero_download_pdf` and `zotero_pdf_pages` store copies in: `bunx wrangler r2 bucket create zotero-mcp-pdfs`. `wrangler.jsonc` binds it as `PDF_BUCKET`; the binding names a bucket that must already exist, it does not create one. Whole files land under `<attachmentKey>/<filename>` and rendered pages under `<attachmentKey>/pages/page-<n>.png`.
+4. **Set the default library in `apps/mcp/wrangler.jsonc`** if you want one (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id); leave both unset and the default is the account's own library. `ZOTERO_USER_ID` is optional and only matters when the account id cannot be discovered from the key. Write support, write concurrency and batch size sit next to them: `ZOTERO_WRITE_ENABLED`, `ZOTERO_MAX_CONCURRENCY`, `ZOTERO_MAX_BATCH`. Then `bun run cf-typegen` from the root if the bindings changed.
+5. **Create the PDF bucket** that `zotero_download_pdf` and `zotero_pdf_pages` store copies in: `bunx wrangler r2 bucket create zotero-mcp-pdfs`. `apps/mcp/wrangler.jsonc` binds it as `PDF_BUCKET`; the binding names a bucket that must already exist, it does not create one. Whole files land under `<attachmentKey>/<filename>` and rendered pages under `<attachmentKey>/pages/page-<n>.png`.
 
 ## Checks
 
@@ -110,16 +111,16 @@ bun run verify:write  # CRUDL round trip; mutates a real library, see below
 bun run check         # typecheck + lint + tests
 ```
 
-`bun run test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/item-detail.test.ts` covers the children, note and annotation reads; `tests/pdf.test.ts` covers the PDF download and the R2 object it stores; `tests/pdf-pages.test.ts` covers page rendering, the R2 objects it stores and every refusal, stubbing Zotero and the renderer as two different hosts so a test can prove the renderer was never contacted; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary.
+`bun run test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `apps/mcp/tests/shape.test.ts` covers the formatting helpers; `apps/mcp/tests/item-detail.test.ts` covers the children, note and annotation reads; `apps/mcp/tests/pdf.test.ts` covers the PDF download and the R2 object it stores; `apps/mcp/tests/pdf-pages.test.ts` covers page rendering, the R2 objects it stores and every refusal, stubbing Zotero and the renderer as two different hosts so a test can prove the renderer was never contacted; `apps/mcp/tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary. The suite also covers `@zmcp/core` (`apps/mcp/tests/crypto.test.ts`, `reach.test.ts`, `tenants.test.ts`), because that is where the D1 and workerd bindings are configured.
 
-`scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration and the routing surface: the tool list must be exactly the twenty documented tools, every one must declare `library` as an optional string, and `zotero_libraries` must list at least the account library with a permissions block.
+`apps/mcp/scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration and the routing surface: the tool list must be exactly the twenty documented tools, every one must declare `library` as an optional string, and `zotero_libraries` must list at least the account library with a permissions block.
 
-`scripts/verify-write.mjs` is the write-side equivalent: it creates an item under a unique `verif…` title prefix, reads it back, updates it, confirms the update landed, trashes it, confirms it is gone from search, restores it, confirms it is live again, then trashes and permanently deletes it — plus a collection create/rename/delete round trip. It also asserts the two safety properties that matter: a mismatched `confirm` is refused, and a refused delete leaves the item in place.
+`apps/mcp/scripts/verify-write.mjs` is the write-side equivalent: it creates an item under a unique `verif…` title prefix, reads it back, updates it, confirms the update landed, trashes it, confirms it is gone from search, restores it, confirms it is live again, then trashes and permanently deletes it — plus a collection create/rename/delete round trip. It also asserts the two safety properties that matter: a mismatched `confirm` is refused, and a refused delete leaves the item in place.
 
 It refuses to run unless you pass **both** `--allow-write` and the library to write to, and it prints the library it resolved before the first write:
 
 ```bash
-bun scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
+bun apps/mcp/scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
 ```
 
 A personal library is the only target it reaches without being asked twice. A group has to be named explicitly — `--library Thesis_BJY` or `--library 6767052` — and additionally needs `--allow-group-write`, and it must resolve through `zotero_libraries`; a target that cannot be resolved is refused rather than guessed at. Every tool call the run makes names its library explicitly, so the deployment default never decides where a write lands.
@@ -140,7 +141,7 @@ Kept deliberately small:
 
 Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~250 lines with every rule visible, verified against the spec, and dual-era support in the SDK would need auditing first), `zod` (hand-written argument checks return better messages to the model for nineteen tools), and `hono` (two routes). None of them solved a problem this server has.
 
-`scripts/verify.mjs` asserts behaviour, not just status codes: it checks that auth is enforced, the handshake negotiates, the read tools are listed, `zotero_libraries` reports the account library and a permissions block, every tool accepts `library`, a search returns real item keys, a record round-trips, a citation renders, indexed full text comes back, and that unknown tools, unknown methods, a bad protocol version and `GET /mcp` fail the way the spec says they should. Point it at a deployment by passing the URL: `bun scripts/verify.mjs https://zotero-mcp.syn-forge.com/mcp`.
+`apps/mcp/scripts/verify.mjs` asserts behaviour, not just status codes: it checks that auth is enforced, the handshake negotiates, the read tools are listed, `zotero_libraries` reports the account library and a permissions block, every tool accepts `library`, a search returns real item keys, a record round-trips, a citation renders, indexed full text comes back, and that unknown tools, unknown methods, a bad protocol version and `GET /mcp` fail the way the spec says they should. Point it at a deployment by passing the URL: `bun apps/mcp/scripts/verify.mjs https://zotero-mcp.syn-forge.com/mcp`.
 
 ## Deploy
 
@@ -175,11 +176,24 @@ On **claude.ai** (the connector belongs to your account, which is what Duet read
 ## Layout
 
 ```
-src/index.ts   routing + bearer-token auth
-src/mcp.ts     JSON-RPC 2.0 / Streamable HTTP (stateless, no session id)
-src/tools.ts   the tools: read records plus the batched write surface, the `library` argument, output shaping
-src/zotero.ts  Zotero Web API client: library discovery and routing, GET reads, versioned batched writes
-src/shape.ts   record types and LLM-friendly formatting
-scripts/verify.mjs        end-to-end read checks and the routing surface, over real HTTP
-scripts/verify-write.mjs  end-to-end CRUDL checks, opt-in, one library at a time
+apps/mcp/                 the deployed Worker (@zmcp/mcp)
+  src/index.ts            routing + bearer-token auth
+  src/mcp.ts              JSON-RPC 2.0 / Streamable HTTP (stateless, no session id)
+  src/tools.ts            the tools: read records plus the batched write surface, the `library` argument, output shaping
+  src/zotero.ts           Zotero Web API client: library discovery and routing, GET reads, versioned batched writes
+  src/shape.ts            record types and LLM-friendly formatting
+  src/render.ts           client for the external PDF page renderer
+  tests/                  the workerd suite, including the shared layer's tests
+  scripts/verify.mjs      end-to-end read checks and the routing surface, over real HTTP
+  scripts/verify-write.mjs end-to-end CRUDL checks, opt-in, one library at a time
+  wrangler.jsonc          bindings, vars, secrets, D1 migrations directory, canonical route
+packages/core/            request-time logic both Workers need (@zmcp/core)
+  src/crypto.ts           AES-GCM credential crypto with the tenant id as AAD
+  src/tenants.ts          prepared D1 statements for accounts, tenants, credentials and usage
+  src/reach.ts            pure selector -> library resolution against the key's reachable set
+  migrations/             the D1 schema, append-only once applied remotely
+apps/dashboard/           scaffold: sessions, the Connect page, terms, usage
+apps/landing/             scaffold: homepage, terms, privacy policy
 ```
+
+`@zmcp/core` is TypeScript source with no build step: both Workers import it directly, and the root `bun.lock` is the only lockfile.

@@ -6,12 +6,33 @@
       "name": "zotero-mcp-worker",
       "devDependencies": {
         "@biomejs/biome": "^2.6.11",
+      },
+    },
+    "apps/dashboard": {
+      "name": "@zmcp/dashboard",
+      "version": "0.1.0",
+    },
+    "apps/landing": {
+      "name": "@zmcp/landing",
+      "version": "0.1.0",
+    },
+    "apps/mcp": {
+      "name": "@zmcp/mcp",
+      "version": "0.1.0",
+      "dependencies": {
+        "@zmcp/core": "workspace:*",
+      },
+      "devDependencies": {
         "@cloudflare/vitest-plugin": "^1.13.0",
         "@types/node": "^25.9.3",
         "typescript": "^6.0.3",
         "vitest": "^4.1.12",
         "wrangler": "^4.100.0",
       },
+    },
+    "packages/core": {
+      "name": "@zmcp/core",
+      "version": "0.1.0",
     },
   },
   "trustedDependencies": [],
@@ -251,6 +272,14 @@
     "@vitest/spy": ["@vitest/spy@4.1.12", "", {}, "sha512-RGq9x4JNGNTZHEJxvN0oSiJjeSCExm0n2gZKKJZHY9cX5AVA6M7VJILBT3ZJ/tJ/0J9uWT7fETV9/btoi//vSg=="],
 
     "@vitest/utils": ["@vitest/utils@4.1.12", "", { "dependencies": { "@vitest/pretty-format": "4.1.12", "convert-source-map": "^2.0.0", "tinyrainbow": "^3.1.0" } }, "sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA=="],
+
+    "@zmcp/core": ["@zmcp/core@workspace:packages/core"],
+
+    "@zmcp/dashboard": ["@zmcp/dashboard@workspace:apps/dashboard"],
+
+    "@zmcp/landing": ["@zmcp/landing@workspace:apps/landing"],
+
+    "@zmcp/mcp": ["@zmcp/mcp@workspace:apps/mcp"],
 
     "abort-controller": ["abort-controller@3.0.0", "", { "dependencies": { "event-target-shim": "^5.0.0" } }, "sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg=="],
 

@@ -1,0 +1,6 @@
+{
+  "name": "@zmcp/dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scaffold only. The user-facing dashboard arrives with its first real code."
+}
