@@ -6,10 +6,21 @@
  *   GET  /health   liveness; reports the library only to an authenticated caller
  *   POST /mcp      MCP (JSON-RPC 2.0, Streamable HTTP, stateless)
  *
- * Auth: `Authorization: Bearer <MCP_AUTH_TOKEN>` (or x-api-key / x-auth-token).
+ * With `TENANCY_MODE=off` (the default) auth is the deployment's
+ * `MCP_AUTH_TOKEN` and the library is the configured default. With
+ * `TENANCY_MODE=on` every request is authenticated to a tenant principal by
+ * `src/principal.ts`, and the deployment token authenticates nothing.
  */
 
 import { handleMcpPost, methodNotAllowed } from './mcp';
+import {
+  authorized,
+  authorizeTenantRequest,
+  type GateOutcome,
+  type TenancyMode,
+  tenancyMode,
+  unauthorized,
+} from './principal';
 import { toolCatalog } from './tools';
 
 /**
@@ -21,46 +32,12 @@ import { toolCatalog } from './tools';
  */
 const CANONICAL_HOST = 'zotero-mcp.syn-forge.com';
 const PRODUCTION_WORKERS_HOST = 'zotero-mcp.johnronanbeira100404.workers.dev';
-const BEARER_PREFIX = /^bearer\s+/i;
 
-function presentedToken(request: Request): string | null {
-  const authorization = request.headers.get('authorization');
-  if (authorization && BEARER_PREFIX.test(authorization)) {
-    return authorization.replace(BEARER_PREFIX, '').trim();
-  }
-  const apiKey = request.headers.get('x-api-key');
-  if (apiKey) return apiKey.trim();
-  const authToken = request.headers.get('x-auth-token');
-  if (authToken) return authToken.trim();
-  return null;
-}
-
-async function digest(value: string): Promise<Uint8Array> {
-  const bytes = new TextEncoder().encode(value);
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-}
-
-/** Constant-time comparison: comparing digests avoids leaking length and prefix. */
-async function tokensMatch(presented: string, expected: string): Promise<boolean> {
-  const [a, b] = await Promise.all([digest(presented), digest(expected)]);
-  let difference = 0;
-  for (let index = 0; index < a.length; index += 1) {
-    difference |= (a[index] ?? 0) ^ (b[index] ?? 0);
-  }
-  return difference === 0;
-}
-
-async function authorized(request: Request, env: Env): Promise<boolean> {
-  if (!env.MCP_AUTH_TOKEN) return false;
-  const token = presentedToken(request);
-  if (token === null || token === '') return false;
-  return tokensMatch(token, env.MCP_AUTH_TOKEN);
-}
-
-function unauthorized(): Response {
-  return new Response(JSON.stringify({ error: 'Unauthorized: send a valid bearer token' }), {
-    status: 401,
-    headers: { 'WWW-Authenticate': 'Bearer realm="zotero-mcp"', 'Content-Type': 'application/json' },
+function serverError(failure: unknown): Response {
+  const message = failure instanceof Error ? failure.message : String(failure);
+  return new Response(JSON.stringify({ error: `Server misconfigured: ${message}` }), {
+    status: 500,
+    headers: { 'Content-Type': 'application/json' },
   });
 }
 
@@ -87,12 +64,24 @@ export default {
       });
     }
 
+    // An unrecognised mode is a misconfiguration, never a silent fallback to
+    // single-tenant: that would re-enable the shared token and key on a tenant
+    // deployment. Fail closed, before any route answers.
+    let mode: TenancyMode;
+    try {
+      mode = tenancyMode(env);
+    } catch (failure) {
+      return serverError(failure);
+    }
+
     if (url.pathname === '/health') {
       const payload: Record<string, unknown> = { ok: true, service: 'zotero-mcp', tools: toolCatalog().length };
       // Which library this endpoint serves is reported only to an authenticated
       // caller: the write-verification script relies on it to refuse a shared
       // group library, and an anonymous caller has no business knowing it.
-      if (await authorized(request, env)) {
+      // In tenant mode there is no deployment library to report, and the shared
+      // token must not authenticate, so /health stays liveness only.
+      if (mode === 'off' && (await authorized(request, env))) {
         payload.library = { type: env.ZOTERO_LIBRARY_TYPE, id: env.ZOTERO_LIBRARY_ID };
       }
       return Response.json(payload);
@@ -105,12 +94,21 @@ export default {
       });
     }
 
+    if (mode === 'on') {
+      let gate: GateOutcome;
+      try {
+        gate = await authorizeTenantRequest(request, env);
+      } catch (failure) {
+        return serverError(failure);
+      }
+      if (!gate.ok) return gate.response;
+      if (request.method === 'POST') return handleMcpPost(request, env, gate.access);
+      return methodNotAllowed();
+    }
+
     if (!env.MCP_AUTH_TOKEN) {
       // Fail closed and loudly: an unset token must never mean "open to the world".
-      return new Response(JSON.stringify({ error: 'Server misconfigured: MCP_AUTH_TOKEN is not set' }), {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return serverError(new Error('MCP_AUTH_TOKEN is not set'));
     }
 
     if (!(await authorized(request, env))) {

@@ -23,6 +23,13 @@ export default defineConfig({
           // suite must pass on a fresh clone, and `.dev.vars` is gitignored. Without
           // this, every authenticated test fails wherever that file is absent.
           MCP_AUTH_TOKEN: 'test-mcp-token',
+          // The tenant gate's two bindings. TENANCY_MODE is "off" by default so
+          // the existing suite exercises today's deployment; the gate tests
+          // override it to "on". The keyring is a valid one-version keyring
+          // (base64 of bytes 1..32) so a test that forgets to override it fails
+          // on behaviour, not on a missing secret.
+          TENANCY_MODE: 'off',
+          ZOTERO_KEYRING: '{"1":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="}',
           // The renderer is a separate HTTP service; both its URL and secret are
           // bound here so a test never depends on (or calls) the deployed one.
           RENDER_URL: 'https://pdf-render.example',

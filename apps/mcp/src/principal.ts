@@ -1,0 +1,264 @@
+/**
+ * The request gate for a tenant deployment.
+ *
+ * With `TENANCY_MODE=on`, a request is authenticated to a tenant principal and
+ * that principal's encrypted Zotero key is opened for this request only. Every
+ * refusal happens here, before `handleMcpPost` dispatches anything and before
+ * any request leaves for Zotero: a suspended tenant, a credential that is
+ * missing, revoked or does not decrypt, and a write from a tenant that is
+ * read-only or has not opted in.
+ *
+ * Refusal shapes are deliberate. Every identity failure — no token, an unknown
+ * token, the deployment token, a suspended tenant, a token whose tenant row is
+ * gone — returns the identical 401 byte for byte, because "this tenant exists
+ * but is suspended" is itself information. A tenant that authenticated but has
+ * no usable key gets one 403 whose text is the same for absent, revoked and
+ * undecryptable rows. Only the caller's own policy refusal (read-only, no write
+ * opt-in) names its reason, and that reveals nothing about another tenant.
+ *
+ * The interim principal is an opaque bearer token stored as SHA-256 in
+ * `tenant_tokens`; M2 replaces `authorizeTenantRequest` with a JWT `iss`/`sub`
+ * to account mapping and keeps the refusals as they are.
+ */
+
+import { decryptKey, type MasterKeyring, TenantsRepository } from '@zmcp/core';
+import { findTool } from './tools';
+import { resolveWriteConcurrency, tenantReach, type ZoteroAccess, ZoteroError } from './zotero';
+
+export type TenancyMode = 'off' | 'on';
+
+const BEARER_PREFIX = /^bearer\s+/i;
+
+/** One body for every identity refusal, so none of them is an oracle. */
+const UNAUTHORIZED_BODY = { error: 'Unauthorized: send a valid bearer token' };
+
+const NO_KEY = 'No Zotero key is linked to this account.';
+const READ_ONLY_WRITE = 'Write refused: this account is read-only. Reads still work.';
+const NO_WRITE_OPT_IN = 'Write refused: writes are not enabled for this account.';
+const UPSTREAM_DOWN = 'Zotero is unavailable; nothing was performed.';
+
+/** `TENANCY_MODE` unset or `off` keeps the single-tenant deployment; anything else is a refusal. */
+export function tenancyMode(env: Env): TenancyMode {
+  const raw = String(env.TENANCY_MODE ?? '')
+    .trim()
+    .toLowerCase();
+  if (raw === '' || raw === 'off') return 'off';
+  if (raw === 'on') return 'on';
+  throw new Error(`TENANCY_MODE must be "on" or "off" (got "${raw}")`);
+}
+
+export function presentedToken(request: Request): string | null {
+  const authorization = request.headers.get('authorization');
+  if (authorization && BEARER_PREFIX.test(authorization)) {
+    return authorization.replace(BEARER_PREFIX, '').trim();
+  }
+  const apiKey = request.headers.get('x-api-key');
+  if (apiKey) return apiKey.trim();
+  const authToken = request.headers.get('x-auth-token');
+  if (authToken) return authToken.trim();
+  return null;
+}
+
+async function digest(value: string): Promise<Uint8Array> {
+  const bytes = new TextEncoder().encode(value);
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+}
+
+/** Constant-time comparison: comparing digests avoids leaking length and prefix. */
+export async function tokensMatch(presented: string, expected: string): Promise<boolean> {
+  const [a, b] = await Promise.all([digest(presented), digest(expected)]);
+  let difference = 0;
+  for (let index = 0; index < a.length; index += 1) {
+    difference |= (a[index] ?? 0) ^ (b[index] ?? 0);
+  }
+  return difference === 0;
+}
+
+/** The single-tenant deployment's shared token, and nothing else in tenant mode. */
+export async function authorized(request: Request, env: Env): Promise<boolean> {
+  if (!env.MCP_AUTH_TOKEN) return false;
+  const token = presentedToken(request);
+  if (token === null || token === '') return false;
+  return tokensMatch(token, env.MCP_AUTH_TOKEN);
+}
+
+export function unauthorized(): Response {
+  return new Response(JSON.stringify(UNAUTHORIZED_BODY), {
+    status: 401,
+    headers: { 'WWW-Authenticate': 'Bearer realm="zotero-mcp"', 'Content-Type': 'application/json' },
+  });
+}
+
+function refused(status: number, message: string): Response {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
+/** Fixed-length hash compare; an unknown hash never reaches it, but keep it constant-time anyway. */
+function hashesMatch(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return difference === 0;
+}
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+/**
+ * `ZOTERO_KEYRING` is a JSON object mapping key version to a base64-encoded
+ * 32-byte AES-256 secret, e.g. `{"1":"<base64>"}`. A version that is absent,
+ * malformed or the wrong size is a misconfiguration, not a caller's error: the
+ * gate refuses with 500 rather than guessing a key.
+ */
+function parseKeyring(value: string | undefined): MasterKeyring {
+  const raw = String(value ?? '').trim();
+  if (raw === '') throw new Error('ZOTERO_KEYRING is not set');
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('ZOTERO_KEYRING is not valid JSON');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('ZOTERO_KEYRING must be a JSON object of version -> base64 secret');
+  }
+
+  const keyring: Record<number, Uint8Array> = {};
+  for (const [version, secret] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!/^[1-9]\d*$/.test(version)) throw new Error(`ZOTERO_KEYRING has an invalid version "${version}"`);
+    if (typeof secret !== 'string') throw new Error(`ZOTERO_KEYRING version ${version} is not a string`);
+    let bytes: Uint8Array;
+    try {
+      bytes = decodeBase64(secret);
+    } catch {
+      throw new Error(`ZOTERO_KEYRING version ${version} is not base64`);
+    }
+    if (bytes.byteLength !== 32) throw new Error(`ZOTERO_KEYRING version ${version} must decode to 32 bytes`);
+    keyring[Number(version)] = bytes;
+  }
+  if (Object.keys(keyring).length === 0) throw new Error('ZOTERO_KEYRING is empty');
+  return keyring;
+}
+
+/** The tool names one request asks to run, or `[]` when the body is absent or unparseable. */
+async function requestedToolCalls(request: Request): Promise<string[]> {
+  if (request.method !== 'POST') return [];
+
+  let body: unknown;
+  try {
+    body = await request.clone().json();
+  } catch {
+    // A malformed body is `handleMcpPost`'s 400, not a gate decision: nothing
+    // can dispatch from it, so there is no write to check and no reach to load.
+    return [];
+  }
+
+  const names: string[] = [];
+  for (const entry of Array.isArray(body) ? body : [body]) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const message = entry as { jsonrpc?: unknown; method?: unknown; params?: unknown };
+    if (message.jsonrpc !== '2.0' || message.method !== 'tools/call') continue;
+    const params =
+      typeof message.params === 'object' && message.params !== null ? (message.params as Record<string, unknown>) : {};
+    if (typeof params.name === 'string' && params.name !== '') names.push(params.name);
+  }
+  return names;
+}
+
+export type GateOutcome = { ok: true; access: ZoteroAccess } | { ok: false; response: Response };
+
+/**
+ * Authenticate a request to its tenant and build the per-request access, or
+ * return the refusal. Nothing in here dispatches a tool, and nothing reaches
+ * Zotero until every check above it has passed.
+ */
+export async function authorizeTenantRequest(request: Request, env: Env): Promise<GateOutcome> {
+  const keyring = parseKeyring(env.ZOTERO_KEYRING);
+
+  const token = presentedToken(request);
+  if (token === null || token === '') return { ok: false, response: unauthorized() };
+
+  // The operator's shared token must never name a tenant: if it did, one leaked
+  // deployment secret would open every library the service can reach.
+  if (env.MCP_AUTH_TOKEN && (await tokensMatch(token, env.MCP_AUTH_TOKEN))) {
+    return { ok: false, response: unauthorized() };
+  }
+
+  const tokenHash = await sha256Hex(token);
+  const repository = new TenantsRepository(env.DB);
+  const found = await repository.findTenantByTokenHash(tokenHash);
+  if (found === null || !hashesMatch(found.tokenHash, tokenHash)) {
+    return { ok: false, response: unauthorized() };
+  }
+
+  const { tenant } = found;
+  // A suspended tenant is indistinguishable from one that does not exist: both
+  // are 401 with the same body, and neither reaches the credential row.
+  if (tenant.status === 'suspended') return { ok: false, response: unauthorized() };
+
+  const credential = await repository.getActiveCredential(tenant.id);
+  if (credential === null) return { ok: false, response: refused(403, NO_KEY) };
+
+  const decrypted = await decryptKey({
+    ciphertext: credential.ciphertext,
+    iv: credential.iv,
+    tenantId: tenant.id,
+    keyVersion: credential.keyVersion,
+    masterKeys: keyring,
+  });
+  // One answer for a revoked row, a moved ciphertext and a corrupt one.
+  if (!decrypted.ok) return { ok: false, response: refused(403, NO_KEY) };
+
+  const access: ZoteroAccess = {
+    mode: 'tenant',
+    apiKey: decrypted.plaintext,
+    tenantId: tenant.id,
+    keyVersion: credential.keyVersion,
+    writeConcurrency: resolveWriteConcurrency(env),
+  };
+
+  const toolNames = await requestedToolCalls(request);
+  const writeTool = toolNames.find((name) => {
+    const tool = findTool(name);
+    return tool !== undefined && tool.annotations.readOnlyHint !== true;
+  });
+  if (writeTool !== undefined) {
+    // Policy before reach: a refused write performs no Zotero request at all,
+    // not even the metadata fetch `tenantReach` would reuse.
+    if (tenant.status === 'read_only') return { ok: false, response: refused(403, READ_ONLY_WRITE) };
+    if (!tenant.writesOptIn) return { ok: false, response: refused(403, NO_WRITE_OPT_IN) };
+  }
+
+  if (toolNames.some((name) => findTool(name) !== undefined)) {
+    try {
+      access.reach = await tenantReach(access, request.signal);
+    } catch (failure) {
+      if (failure instanceof ZoteroError && (failure.status === 401 || failure.status === 403)) {
+        // The key was revoked at Zotero. Record it so the next request refuses
+        // before decrypting, and answer as we do for any unusable key.
+        await repository.revokeCredential(tenant.id);
+        return { ok: false, response: refused(403, NO_KEY) };
+      }
+      return { ok: false, response: refused(502, UPSTREAM_DOWN) };
+    }
+  }
+
+  return { ok: true, access };
+}
