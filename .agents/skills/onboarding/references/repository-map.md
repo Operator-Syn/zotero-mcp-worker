@@ -2,7 +2,7 @@
 
 Task-oriented index. Each row names what governs the change, where it is implemented, and what proves it. Paths are repository-relative.
 
-Authoritative instructions, in order of precedence when they disagree: `AGENTS.md` (binding rules) → the code and `tests/` (current behaviour) → `README.md` (design narrative, the only long-form document) → `docs/planning/` (intent, not status).
+Authoritative instructions, in order of precedence when they disagree: `AGENTS.md` (binding rules) → the code and `tests/` (current behaviour) → `README.md` (design narrative) → `docs/` (intent and reference, not status).
 
 ## Tasks
 
@@ -21,6 +21,7 @@ Authoritative instructions, in order of precedence when they disagree: `AGENTS.m
 | Deploy                                                   | `README.md` section "Deploy"; `wrangler.jsonc` `routes` for the custom domain                                                                               | `bun run typecheck && bun run deploy`; `AGENTS.md` "One canonical hostname"                                                                                                                                                                                                |
 | Recover lost context                                     | `git log --oneline -10`, then `.work/<task>/STATE.md` if this checkout has one                                                                              | `README.md` sections "Why this exists" and "Layout"; `AGENTS.md`                                                                                                                                                                                                           |
 | Find out what is planned, not built                      | `docs/planning/01-milestones.md`                                                                                                                            | Treat as intent only: the code is single-tenant and the plan describes a multi-tenant service                                                                                                                                                                              |
+| Understand what an end-to-end script does                | `docs/scripts/01-verify.md`, `docs/scripts/02-verify-write.md`                                                                                              | The read check never writes; the write check mutates a real library and refuses without `--allow-write` plus a named `--library`                                                                                                                                           |
 | Understand why a document looks stale                    | Compare it to `src/` and `tests/`; the code is the state                                                                                                    | Report the discrepancy rather than following the document                                                                                                                                                                                                                  |
 
 ## Toolchain
