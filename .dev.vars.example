@@ -25,7 +25,7 @@ MCP_AUTH_TOKEN=replace-with-a-long-random-token
 # ZOTERO_USER_ID=
 
 # --- Write behaviour -------------------------------------------------------
-# Writes are OFF when ZOTERO_WRITE_ENABLED is the string "false". The seven read
+# Writes are OFF when ZOTERO_WRITE_ENABLED is the string "false". The ten read
 # tools keep working in that state and every write tool refuses, so it is the
 # supported way to run this Worker against libraries you only want to read.
 ZOTERO_WRITE_ENABLED=true

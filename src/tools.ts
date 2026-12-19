@@ -1,5 +1,5 @@
 /**
- * Tool definitions and handlers. The seven read tools only ever GET. The eight
+ * Tool definitions and handlers. The ten read tools only ever GET. The eight
  * write tools never call fetch themselves: every mutation goes through the
  * write client in ./zotero, and every write is read back before it is reported.
  * Every tool resolves its target library once (the optional `library` argument)
@@ -10,8 +10,10 @@ import {
   authorYear,
   clip,
   htmlToText,
+  noteHtmlToText,
   summaryLine,
   venueOf,
+  type ZoteroAnnotationItem,
   type ZoteroCollection,
   type ZoteroItem,
   type ZoteroItemData,
@@ -47,7 +49,7 @@ export interface ToolDefinition<A extends ToolAnnotations = ToolAnnotations> {
 
 /**
  * Every tool here is a bounded read of one library, so the same hints hold for
- * all seven: nothing is written, repeated calls return the same answer, and the
+ * all ten: nothing is written, repeated calls return the same answer, and the
  * data set is closed (a fixed group library, not an open-ended world).
  */
 export const READ_ONLY_HINTS = {
@@ -750,6 +752,228 @@ const libraries: ToolDefinition<ReadToolAnnotations> = {
 };
 
 // ---------------------------------------------------------------------------
+// Item detail reads: children, notes and PDF annotations. Each one takes a key
+// and never writes; the empty answers are stated in words because "nothing
+// there" is a result, not a failed call.
+// ---------------------------------------------------------------------------
+
+const listChildren: ToolDefinition<ReadToolAnnotations> = {
+  name: 'zotero_list_children',
+  title: "List an item's attachments and notes",
+  annotations: { ...READ_ONLY_HINTS, title: "List an item's attachments and notes" },
+  description:
+    'List the child items of one item by key. An attachment is reported as key, filename, contentType and linkMode; ' +
+    'a note as key plus the first 200 characters of plain text. Says plainly when the item has no children, and when ' +
+    'it has children but no attachments, so "no PDF is held" never comes back as an empty answer.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      library: LIBRARY_SCHEMA,
+      itemKey: { type: 'string', description: 'Parent item key, e.g. XAAY76XG.' },
+    },
+    required: ['itemKey'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
+    const itemKey = requireString(args, 'itemKey');
+
+    const { data } = await zget<ZoteroItem[]>(
+      env,
+      library,
+      `/items/${encodeURIComponent(itemKey)}/children`,
+      {},
+      signal,
+    );
+
+    if (data.length === 0) {
+      return `${itemKey} has no child items. No attachments exist and no notes are attached.`;
+    }
+
+    const attachments = data.filter((child) => child.data.itemType === 'attachment');
+    const notes = data.filter((child) => child.data.itemType === 'note');
+    const other = data.length - attachments.length - notes.length;
+
+    const counts = [
+      `${attachments.length} attachment${attachments.length === 1 ? '' : 's'}`,
+      `${notes.length} note${notes.length === 1 ? '' : 's'}`,
+    ];
+    if (other > 0) counts.push(`${other} other child item${other === 1 ? '' : 's'}`);
+    const header = [
+      `${itemKey} has ${data.length} child item${data.length === 1 ? '' : 's'}: ${counts.join(', ')}.`,
+      attachments.length === 0 ? 'No attachments exist — no PDF or file is held for this item.' : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const lines = [
+      ...attachments.map((child) => {
+        const childData = child.data;
+        return [
+          child.key,
+          'attachment',
+          childData.filename ?? childData.title ?? '(no filename)',
+          childData.contentType ?? '(unknown type)',
+          childData.linkMode ?? '(unknown link mode)',
+        ].join(' | ');
+      }),
+      ...notes.map((child) => {
+        const plain = noteHtmlToText(child.data.note ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (plain === '') return [child.key, 'note', '(no text)'].join(' | ');
+        const cut = clip(plain, 200);
+        return [child.key, 'note', cut.truncated ? `${cut.text}… [truncated]` : cut.text].join(' | ');
+      }),
+    ];
+
+    return lines.length === 0 ? header : [header, '', ...lines].join('\n');
+  },
+};
+
+const getNote: ToolDefinition<ReadToolAnnotations> = {
+  name: 'zotero_get_note',
+  title: 'Read a Zotero note',
+  annotations: { ...READ_ONLY_HINTS, title: 'Read a Zotero note' },
+  description:
+    "Read one note's full text from the HTML Zotero stores. format 'text' (the default) resolves markup and entities " +
+    "into readable plain text; format 'html' returns the stored HTML unmodified. Pass a note key — " +
+    'zotero_list_children reports the note keys of an item.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      library: LIBRARY_SCHEMA,
+      noteKey: { type: 'string', description: 'Key of a note item (itemType note).' },
+      format: { type: 'string', enum: ['text', 'html'], description: "Output format: 'text' (default) or 'html'." },
+    },
+    required: ['noteKey'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
+    const noteKey = requireString(args, 'noteKey');
+    const format = optionalEnum(args, 'format', ['text', 'html'] as const) ?? 'text';
+
+    const record = await zget<ZoteroItem>(
+      env,
+      library,
+      `/items/${encodeURIComponent(noteKey)}`,
+      { include: 'data' },
+      signal,
+    );
+    const data: ZoteroItemData = record.data.data;
+    if (!data || typeof data.itemType !== 'string') {
+      throw new Error(`${noteKey} did not return an item record — pass a note key from zotero_list_children`);
+    }
+    if (data.itemType !== 'note') {
+      throw new Error(
+        `${noteKey} is a ${data.itemType}, not a note. Call zotero_list_children with the parent item key to find its ` +
+          'note keys, then pass a key of itemType "note".',
+      );
+    }
+
+    const html = data.note ?? '';
+    if (html.trim() === '') return `${noteKey} is an empty note — Zotero stores no note content for it.`;
+    if (format === 'html') return html;
+
+    const text = noteHtmlToText(html);
+    return text === ''
+      ? `${noteKey} has no plain text (it may hold only an image or an embed); request format: "html" to read the stored markup.`
+      : text;
+  },
+};
+
+/** pageIndex out of annotationPosition's JSON string, or null when absent or not that shape. */
+function annotationPageIndex(position: string | undefined): number | null {
+  if (!position) return null;
+  try {
+    const parsed = JSON.parse(position) as { pageIndex?: unknown };
+    return typeof parsed.pageIndex === 'number' && Number.isFinite(parsed.pageIndex) ? parsed.pageIndex : null;
+  } catch {
+    // A position in another shape does not fail the listing: the quote and the
+    // page label still say where the annotation is.
+    return null;
+  }
+}
+
+const getAnnotations: ToolDefinition<ReadToolAnnotations> = {
+  name: 'zotero_get_annotations',
+  title: "Read a PDF attachment's annotations",
+  annotations: { ...READ_ONLY_HINTS, title: "Read a PDF attachment's annotations" },
+  description:
+    'List the annotations on a PDF attachment: one line per annotation with type, colour, page label, pageIndex, ' +
+    'quoted text and comment. Long quotes are clipped with an explicit marker. If the key is not an attachment, or ' +
+    'the attachment carries no annotations, the answer says so in words.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      library: LIBRARY_SCHEMA,
+      attachmentKey: { type: 'string', description: 'Key of the PDF attachment item (itemType attachment).' },
+    },
+    required: ['attachmentKey'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
+    const attachmentKey = requireString(args, 'attachmentKey');
+
+    const record = await zget<ZoteroItem>(
+      env,
+      library,
+      `/items/${encodeURIComponent(attachmentKey)}`,
+      { include: 'data' },
+      signal,
+    );
+    const data: ZoteroItemData = record.data.data;
+    if (!data || typeof data.itemType !== 'string') {
+      throw new Error(
+        `${attachmentKey} did not return an item record — pass an attachment key from zotero_list_children`,
+      );
+    }
+    if (data.itemType !== 'attachment') {
+      throw new Error(
+        `${attachmentKey} is a ${data.itemType}, not an attachment — annotations belong to the PDF attachment. ` +
+          `Call zotero_list_children with ${attachmentKey} to find its attachment key, then pass that here.`,
+      );
+    }
+
+    const { data: annotations } = await zget<ZoteroAnnotationItem[]>(
+      env,
+      library,
+      `/items/${encodeURIComponent(attachmentKey)}/children`,
+      { itemType: 'annotation' },
+      signal,
+    );
+
+    const name = data.filename ?? data.title;
+    if (annotations.length === 0) {
+      return `${attachmentKey}${name ? ` (${name})` : ''} has no annotations — the PDF is held, but nothing is highlighted or commented.`;
+    }
+
+    const lines = annotations.map((annotation) => {
+      const annotationData = annotation.data;
+      const pageIndex = annotationPageIndex(annotationData.annotationPosition);
+      const quote = clip(annotationData.annotationText?.trim() ?? '', 300);
+      const comment = clip(annotationData.annotationComment?.trim() ?? '', 300);
+      return [
+        annotation.key,
+        annotationData.annotationType ?? 'annotation',
+        annotationData.annotationColor ?? 'no color',
+        annotationData.annotationPageLabel ? `p. ${annotationData.annotationPageLabel}` : '(no page label)',
+        pageIndex === null ? null : `pageIndex ${pageIndex}`,
+        quote.text === '' ? '(no quoted text)' : `"${quote.text}${quote.truncated ? '… [truncated]' : ''}"`,
+        comment.text === '' ? null : `comment: ${comment.text}${comment.truncated ? '… [truncated]' : ''}`,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+    });
+
+    const header = `${annotations.length} annotation${annotations.length === 1 ? '' : 's'} on ${attachmentKey}${name ? ` (${name})` : ''}.`;
+    return [header, '', ...lines].join('\n');
+  },
+};
+
+// ---------------------------------------------------------------------------
 // Write tools. Each one: kill switch -> validate -> (confirm) -> write through
 // the client -> read back -> report. None of them calls fetch itself.
 // ---------------------------------------------------------------------------
@@ -1186,6 +1410,9 @@ export const TOOLS: ToolDefinition[] = [
   createCollectionTool,
   updateCollectionTool,
   deleteCollectionTool,
+  listChildren,
+  getNote,
+  getAnnotations,
 ];
 
 export function findTool(name: string): ToolDefinition | undefined {

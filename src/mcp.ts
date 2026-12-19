@@ -31,8 +31,10 @@ const META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
 const INSTRUCTIONS = [
   'Read and write access to a Zotero library through the Zotero Web API.',
   '',
-  'Reading: zotero_search returns stable item keys; zotero_get_item gives a full record; zotero_citation renders a',
-  'bibliography entry; zotero_fulltext reads the indexed PDF text; zotero_collections and zotero_tags scope a search.',
+  'Reading: zotero_search returns stable item keys; zotero_get_item gives a full record; zotero_list_children lists an',
+  "item's attachments and notes; zotero_get_note reads a note's text; zotero_get_annotations reads a PDF attachment's",
+  'highlights; zotero_citation renders a bibliography entry; zotero_fulltext reads the indexed PDF text; zotero_collections',
+  'and zotero_tags scope a search.',
   'Never invent a citation: render it with zotero_citation from the record.',
   '',
   'Writing: zotero_create_item and zotero_update_item take up to 50 objects per call; zotero_trash_item is the normal',
