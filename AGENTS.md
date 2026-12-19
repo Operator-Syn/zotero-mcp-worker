@@ -2,6 +2,10 @@
 
 Remote MCP server for a Zotero library, on Cloudflare Workers.
 
+## Read first
+
+`STATE.md` records where the work stands — what is verified, what is not, and the next action. Update it when something finishes or blocks, and read it before picking up work someone else started. `docs/planning/01-milestones.md` carries the path from this single-tenant deployment to the multi-tenant service.
+
 ## Before you change anything
 
 - Workers APIs and limits move. Retrieve current docs; do not answer from memory. Start at https://developers.cloudflare.com/workers/ and https://modelcontextprotocol.io/specification/latest.
