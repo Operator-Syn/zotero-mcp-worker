@@ -15,11 +15,11 @@ A milestone is done when the evidence named under it exists and can be re-run by
 The authorization-server choice is currently justified by third-party surveys, not by measurement. This milestone replaces the surveys with a running container.
 
 - Stand up `node-oidc-provider` in a composed stack with Postgres, bound to loopback only.
-- Register the application with Zotero's OAuth service (`zotero.org/oauth/apps`) — this has an external queue, so it is raised on day one rather than when the code needs it.
+- Register the application with Zotero's OAuth service (`zotero.org/oauth/apps`) — this is self-service and hands back a client key and secret, with no approval queue behind it, so it costs minutes rather than weeks and blocks only M3.
 - Confirm from the discovery document itself: `authorization_endpoint`, `token_endpoint`, a registration mechanism (either `registration_endpoint` or `client_id_metadata_document_supported`), and PKCE in `code_challenge_methods_supported`.
 - Send a token request with a `resource` that is not this server and confirm the resulting token is refused.
 
-**Evidence:** the discovery JSON and the rejected-token response, saved under `docs/planning/evidence/m0-*.txt`.
+**Evidence:** the discovery document, the token claims, the full authorization transcript and the report that reads them, under `docs/planning/evidence/m0/`. Evidence is filed per milestone in a folder named for it, so later milestones add `m1/`, `m2/` beside it rather than scattering files through one directory.
 
 **If it fails:** the fallback is a different provider and the schedule moves by however long that takes. This is why it is week one and not week nine.
 
