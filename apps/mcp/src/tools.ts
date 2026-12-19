@@ -22,6 +22,7 @@ import {
   type ZoteroTag,
 } from './shape';
 import {
+  assertWriteAllowed,
   createCollection,
   createItems,
   destroyCollection,
@@ -300,6 +301,24 @@ function assertWritesEnabled(env: Env): void {
       'Writes are disabled on this deployment (ZOTERO_WRITE_ENABLED=false). This tool made no request; use the read tools only.',
     );
   }
+}
+
+/**
+ * A write's target library, refused unless this credential may write it. The
+ * target is resolved first (a tenant resolves it from its key's reach, never a
+ * deployment default), then the key's grant for that one library is checked,
+ * so the refusal costs no request at all: not even the version read an update
+ * needs.
+ */
+async function resolveWriteTarget(
+  env: Env,
+  credential: ZoteroAccess,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<LibraryTarget> {
+  const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
+  assertWriteAllowed(credential, library);
+  return library;
 }
 
 const isEmptyValue = (value: unknown): boolean =>
@@ -1098,6 +1117,17 @@ function objectFilename(filename: string | null | undefined, fallback: string): 
   return cleaned === '' ? `${fallback}.pdf` : cleaned;
 }
 
+/**
+ * The R2 namespace this credential's copies live in. A tenant's prefix carries
+ * its id, so two tenants that reach one shared group cannot overwrite or read
+ * each other's copies; the single-tenant deployment keeps the `pdfs/...` shape
+ * an existing caller already retrieves. The id is one path segment, even if a
+ * provisioning script ever chose id text with a separator in it.
+ */
+function objectNamespace(credential: ZoteroAccess): string {
+  return credential.mode === 'tenant' ? `tenants/${encodeURIComponent(credential.tenantId)}/pdfs` : 'pdfs';
+}
+
 const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
   name: 'zotero_download_pdf',
   title: 'Store a copy of a Zotero PDF',
@@ -1167,7 +1197,7 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
 
     const file = await zgetFile(credential, library, attachmentKey, signal);
     const filename = objectFilename(data.filename ?? data.title, attachmentKey);
-    const objectKey = `pdfs/${library.type}-${library.id}/${attachmentKey}/${filename}`;
+    const objectKey = `${objectNamespace(credential)}/${library.type}-${library.id}/${attachmentKey}/${filename}`;
 
     await env.PDF_BUCKET.put(objectKey, file.bytes, {
       httpMetadata: { contentType: file.contentType ?? 'application/pdf' },
@@ -1335,7 +1365,7 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
     const file = await zgetFile(credential, library, attachmentKey, signal);
     const rendered = await renderPdfPages(env, file.bytes, pages, dpi, signal);
 
-    const prefix = `pdfs/${library.type}-${library.id}/${attachmentKey}/pages`;
+    const prefix = `${objectNamespace(credential)}/${library.type}-${library.id}/${attachmentKey}/pages`;
     const lines: string[] = [];
     for (const page of rendered.pages) {
       const objectKey = `${prefix}/page-${page.page}.png`;
@@ -1443,7 +1473,7 @@ const createItem: ToolDefinition<WriteToolAnnotations> = {
     const credential = access ?? singleTenantAccess(env);
     assertWritesEnabled(env);
     const drafts = requireObjectArray(args, 'items', MAX_WRITE_BATCH).map(parseDraft);
-    const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
+    const library = await resolveWriteTarget(env, credential, args, signal);
 
     const outcome = await createItems(credential, library, drafts, signal);
     const failures = outcome.failed.map((f) => `items[${f.index}]: ${f.message}`);
@@ -1509,7 +1539,7 @@ const updateItem: ToolDefinition<WriteToolAnnotations> = {
     const credential = access ?? singleTenantAccess(env);
     assertWritesEnabled(env);
     const updates = parseUpdates(args);
-    const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
+    const library = await resolveWriteTarget(env, credential, args, signal);
 
     const outcome = await updateItems(credential, library, updates, signal);
     const wanted = new Map(updates.map((u) => [u.key, u.fields]));
@@ -1558,7 +1588,7 @@ function trashStateTool(
       const credential = access ?? singleTenantAccess(env);
       assertWritesEnabled(env);
       const keys = requireKeys(args, 'keys');
-      const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
+      const library = await resolveWriteTarget(env, credential, args, signal);
 
       const outcome = await call(credential, library, keys, signal);
       const verified = await verifyWrites(
@@ -1637,7 +1667,7 @@ const deleteItem: ToolDefinition<WriteToolAnnotations> = {
     assertWritesEnabled(env);
     const keys = requireKeys(args, 'keys');
     requireConfirm(args, keys.join(','), 'permanent deletion of items');
-    const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
+    const library = await resolveWriteTarget(env, credential, args, signal);
 
     const outcome = await destroyItems(credential, library, keys, signal);
     const verified = await verifyWrites(
@@ -1679,7 +1709,7 @@ const createCollectionTool: ToolDefinition<WriteToolAnnotations> = {
     assertWritesEnabled(env);
     const name = requireString(args, 'name');
     const parentCollection = optionalString(args, 'parentCollection');
-    const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
+    const library = await resolveWriteTarget(env, credential, args, signal);
 
     const { key } = await createCollection(
       credential,
@@ -1739,7 +1769,7 @@ const updateCollectionTool: ToolDefinition<WriteToolAnnotations> = {
     const fields: Record<string, unknown> = {};
     if (name !== undefined) fields.name = name;
     if (parentCollection !== undefined) fields.parentCollection = parentCollection;
-    const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
+    const library = await resolveWriteTarget(env, credential, args, signal);
 
     const current = await zget<{ version?: number; data?: { version?: number } }>(
       credential,
@@ -1794,7 +1824,7 @@ const deleteCollectionTool: ToolDefinition<WriteToolAnnotations> = {
     assertWritesEnabled(env);
     const key = requireKey(args, 'key');
     requireConfirm(args, key, 'permanent deletion of a collection');
-    const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
+    const library = await resolveWriteTarget(env, credential, args, signal);
 
     await destroyCollection(credential, library, key, signal);
     const verified = await verifyWrites(

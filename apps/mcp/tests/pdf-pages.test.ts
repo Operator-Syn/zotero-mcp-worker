@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { findTool } from '../src/tools';
-import { clearLibraryCache } from '../src/zotero';
+import { asText, findTool } from '../src/tools';
+import { clearLibraryCache, type ZoteroAccess } from '../src/zotero';
 
 /**
  * Page rendering: the record read and the file GET go to Zotero, the POST goes
@@ -89,8 +89,10 @@ async function rejection(promise: Promise<unknown>): Promise<string> {
 beforeEach(async () => {
   calls = [];
   clearLibraryCache();
-  const existing = await bucket().list({ prefix: 'pdfs/' });
-  for (const object of existing.objects) await bucket().delete(object.key);
+  for (const prefix of ['pdfs/', 'tenants/']) {
+    const existing = await bucket().list({ prefix });
+    for (const object of existing.objects) await bucket().delete(object.key);
+  }
 });
 
 afterEach(() => {
@@ -281,5 +283,51 @@ describe('zotero_pdf_pages', () => {
 
     expect(text).toContain('page 1 →');
     expect(renderCalls()).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The rendered-page namespace follows the download's: a tenant sees only its
+// own prefix, so two tenants sharing an attachment cannot read or replace each
+// other's pages.
+// ---------------------------------------------------------------------------
+
+describe('tenant page keys', () => {
+  const SHARED_GROUP = '222';
+  const TENANT_PREFIX = `tenants/tenant-a/pdfs/group-${SHARED_GROUP}/${ATTACHMENT}/pages`;
+
+  function tenantAccess(): ZoteroAccess {
+    return {
+      mode: 'tenant',
+      apiKey: 'tenant-a-key',
+      tenantId: 'tenant-a',
+      keyVersion: 1,
+      reach: {
+        userID: '111',
+        access: {
+          user: { library: true, write: true },
+          groups: { [SHARED_GROUP]: { library: true, write: true } },
+        },
+        groups: [{ id: SHARED_GROUP, name: 'Shared Lab' }],
+      },
+    };
+  }
+
+  it("stores pages under the calling tenant's prefix", async () => {
+    stubUpstreams(() => renderedResponse([1]));
+
+    const text = asText(
+      await tool('zotero_pdf_pages').run(
+        env as unknown as Env,
+        { attachmentKey: ATTACHMENT, pages: '1', library: SHARED_GROUP },
+        undefined,
+        tenantAccess(),
+      ),
+    );
+
+    expect(text).toContain(`page 1 → ${TENANT_PREFIX}/page-1.png`);
+    // The single-tenant namespace must not be reachable from a tenant request.
+    expect(text).not.toContain(`→ pdfs/group-${SHARED_GROUP}/`);
+    expect(await bucket().head(`${TENANT_PREFIX}/page-1.png`)).not.toBeNull();
   });
 });

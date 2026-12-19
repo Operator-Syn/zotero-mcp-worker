@@ -72,6 +72,15 @@ export interface ZoteroAccess {
    */
   writeConcurrency?: number;
   /**
+   * Tenant mode only: whether the tenant opted in to writes. The gate refuses
+   * an unopted tenant before dispatch and therefore does not need to set this;
+   * when it is set to `false` the write client refuses as well, so a caller
+   * that bypasses the gate cannot write by omission. `undefined` is not a
+   * second policy decision: it means the gate owns the check (or single-tenant
+   * mode, where ZOTERO_WRITE_ENABLED is the switch).
+   */
+  writesOptIn?: boolean;
+  /**
    * Tenant mode only: what this key can actually reach, as `/keys/current` and
    * `/users/<id>/groups` reported it. Library resolution uses this and nothing
    * else.
@@ -717,6 +726,38 @@ export class UncertainOutcome extends Error {
   }
 }
 
+const WRITE_OPT_IN_REFUSAL = 'Write refused: writes are not enabled for this account.';
+
+/**
+ * The key's write grant on one target library, read from the reachable set the
+ * gate already cached. `undefined` in single-tenant mode, where write authority
+ * is the deployment key plus ZOTERO_WRITE_ENABLED and there is no per-library
+ * grant to consult. A tenant access with no reachable set grants nothing.
+ */
+export function libraryWriteGrant(access: ZoteroAccess, library: LibraryTarget): boolean | undefined {
+  if (access.mode !== 'tenant') return undefined;
+  const reach = access.reach;
+  if (reach === undefined) return false;
+  const permissions =
+    library.type === 'user' ? reach.access.user : (reach.access.groups?.[library.id] ?? reach.access.groups?.all);
+  return permissions?.write === true;
+}
+
+/**
+ * Refuse before any write leaves: a tenant whose access says it has not opted
+ * in, and a key whose grant does not cover this library. The grant is per
+ * target, because a key can write its own library and not a group it only
+ * reads. Single-tenant mode is untouched (ZOTERO_WRITE_ENABLED is its switch),
+ * and no message names the key.
+ */
+export function assertWriteAllowed(access: ZoteroAccess, library: LibraryTarget): void {
+  if (access.mode !== 'tenant') return;
+  if (access.writesOptIn === false) throw new Error(WRITE_OPT_IN_REFUSAL);
+  if (libraryWriteGrant(access, library) === true) return;
+  const target = library.type === 'user' ? 'your own library' : `group ${library.id}`;
+  throw new Error(`Write refused: this Zotero key has no write access to ${target}. Reads still work.`);
+}
+
 /**
  * One authenticated write. `path` is relative to the library prefix. Retries
  * (3 attempts total): 429/503 honour Retry-After (capped at 10s). A 412 is
@@ -736,6 +777,9 @@ export async function zsend(
   options?: { authoritativeVersion?: boolean },
 ): Promise<WriteResponse> {
   const access = accessFrom(credential);
+  // The single choke point every mutation passes, so a caller that reached the
+  // client without a tool cannot write a library its key does not grant.
+  assertWriteAllowed(access, library);
   const apiKey = requireApiKey(access);
 
   const url = API_ORIGIN + libraryPrefix(library) + path;

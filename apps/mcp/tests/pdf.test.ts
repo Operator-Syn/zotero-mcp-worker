@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { findTool } from '../src/tools';
-import { clearLibraryCache, MAX_FILE_BYTES } from '../src/zotero';
+import { asText, findTool } from '../src/tools';
+import { clearLibraryCache, MAX_FILE_BYTES, type ZoteroAccess } from '../src/zotero';
 
 /**
  * PDF storage: the record read, the file GET and the R2 object. Zotero is
@@ -80,8 +80,10 @@ beforeEach(async () => {
   calls = [];
   clearLibraryCache();
   // Objects persist for the life of the test runtime, so each test starts empty.
-  const existing = await bucket().list({ prefix: 'pdfs/' });
-  for (const object of existing.objects) await bucket().delete(object.key);
+  for (const prefix of ['pdfs/', 'tenants/']) {
+    const existing = await bucket().list({ prefix });
+    for (const object of existing.objects) await bucket().delete(object.key);
+  }
 });
 
 afterEach(() => {
@@ -216,5 +218,63 @@ describe('zotero_download_pdf', () => {
     expect(message).toContain('not an attachment');
     expect(message).toContain('zotero_list_children');
     expect(calls).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Case 22: two tenants that both reach one shared group download the same
+// attachment. A shared `pdfs/<type>-<id>/...` key would let either overwrite
+// the other's copy, and the key returned to one caller would name a path the
+// other can guess. Tenant copies are namespaced; single-tenant keys above
+// deliberately keep their old shape, because that is what existing callers
+// retrieve.
+// ---------------------------------------------------------------------------
+
+describe('tenant object keys', () => {
+  const SHARED_GROUP = '222';
+
+  function tenantAccess(tenantId: string): ZoteroAccess {
+    return {
+      mode: 'tenant',
+      apiKey: `${tenantId}-key`,
+      tenantId,
+      keyVersion: 1,
+      reach: {
+        userID: '111',
+        access: {
+          user: { library: true, write: true },
+          groups: { [SHARED_GROUP]: { library: true, write: true } },
+        },
+        groups: [{ id: SHARED_GROUP, name: 'Shared Lab' }],
+      },
+    };
+  }
+
+  const downloadAs = async (tenantId: string) =>
+    asText(
+      await tool('zotero_download_pdf').run(
+        env as unknown as Env,
+        { attachmentKey: ATTACHMENT, library: SHARED_GROUP },
+        undefined,
+        tenantAccess(tenantId),
+      ),
+    );
+
+  it('stores two tenants’ copies of one attachment under different tenant prefixes', async () => {
+    stubAttachment(pdfResponse);
+
+    const first = await downloadAs('tenant-a');
+    const second = await downloadAs('tenant-b');
+
+    const keyA = `tenants/tenant-a/pdfs/group-${SHARED_GROUP}/${ATTACHMENT}/rodio-2023.pdf`;
+    const keyB = `tenants/tenant-b/pdfs/group-${SHARED_GROUP}/${ATTACHMENT}/rodio-2023.pdf`;
+
+    expect(first).toContain(`Object key: ${keyA}`);
+    expect(first).not.toContain('tenant-b');
+    expect(second).toContain(`Object key: ${keyB}`);
+    expect(second).not.toContain('tenant-a');
+
+    expect(await bucket().head(keyA)).not.toBeNull();
+    expect(await bucket().head(keyB)).not.toBeNull();
   });
 });

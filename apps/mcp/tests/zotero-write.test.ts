@@ -14,6 +14,7 @@ import {
   trashItems,
   updateCollection,
   updateItems,
+  type ZoteroAccess,
   zsend,
 } from '../src/zotero';
 
@@ -465,5 +466,58 @@ describe('library targeting', () => {
     stubFetch(() => noContent());
     await zsend(env, me, 'PATCH', '/items/AAAA', {}, 1);
     expect(calls[0]?.url.pathname).toBe('/users/111/items/AAAA');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The write client is the choke point for every mutation, so a tenant access
+// whose key does not grant write on the target library is refused here even
+// when a caller reaches `zsend` without going through a tool.
+// ---------------------------------------------------------------------------
+
+const tenantUser: LibraryTarget = { type: 'user', id: '111' };
+const tenantGroup: LibraryTarget = { type: 'group', id: '222' };
+
+function tenantAccess(userWrite: boolean, groupWrite: boolean): ZoteroAccess {
+  return {
+    mode: 'tenant',
+    apiKey: 'tenant-a-key',
+    tenantId: 'tenant-a',
+    keyVersion: 1,
+    reach: {
+      userID: '111',
+      access: {
+        user: { library: true, write: userWrite },
+        groups: { '222': { library: true, write: groupWrite } },
+      },
+      groups: [{ id: '222', name: 'Shared Lab' }],
+    },
+  };
+}
+
+describe('the write client enforces the tenant key grant', () => {
+  it('refuses a PATCH with no write grant on the target and sends nothing', async () => {
+    stubFetch(() => {
+      throw new Error('a refused write must not reach Zotero');
+    });
+
+    await expect(
+      zsend(tenantAccess(false, true), tenantUser, 'PATCH', '/items/AAAA', { title: 'x' }, 7),
+    ).rejects.toThrow(/no write access/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a group DELETE while the same key writes its own library', async () => {
+    stubFetch(() => noContent());
+
+    await expect(zsend(tenantAccess(true, false), tenantGroup, 'DELETE', '/items/AAAA', undefined, 7)).rejects.toThrow(
+      /no write access/,
+    );
+    expect(calls).toHaveLength(0);
+
+    await zsend(tenantAccess(true, false), tenantUser, 'PATCH', '/items/AAAA', { title: 'x' }, 7);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url.pathname).toBe('/users/111/items/AAAA');
+    expect(calls[0]?.headers.get('Zotero-API-Key')).toBe('tenant-a-key');
   });
 });

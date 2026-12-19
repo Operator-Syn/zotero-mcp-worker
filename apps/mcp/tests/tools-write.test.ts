@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asText, findTool, TOOLS } from '../src/tools';
-import { clearLibraryCache } from '../src/zotero';
+import { clearLibraryCache, type ZoteroAccess } from '../src/zotero';
 
 interface Call {
   method: string;
@@ -650,5 +650,176 @@ describe('zotero_libraries', () => {
     ]);
     expect(text.split('\n')[0]).toBe('3 libraries.');
     expect(calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tenant write grants. A tenant credential carries what `/keys/current`
+// reported; there is no deployment default behind it and no gate between the
+// tool and the key, so the tool path itself decides whether this key may write
+// this library. Every refusal below must happen before a non-GET leaves.
+// ---------------------------------------------------------------------------
+
+const TENANT_OWN = '111';
+const TENANT_GROUP = '222';
+const TENANT_KEY = 'tenant-a-key';
+
+/** A tenant key reaching its own library and group 222, with the grants a case needs. */
+function tenantAccess(
+  options: { userWrite?: boolean; groupWrite?: boolean; writesOptIn?: boolean } = {},
+): ZoteroAccess {
+  const { userWrite = true, groupWrite = true, writesOptIn } = options;
+  const access: ZoteroAccess = {
+    mode: 'tenant',
+    apiKey: TENANT_KEY,
+    tenantId: 'tenant-a',
+    keyVersion: 1,
+    writeConcurrency: 2,
+    reach: {
+      userID: TENANT_OWN,
+      access: {
+        user: { library: true, write: userWrite },
+        groups: { [TENANT_GROUP]: { library: true, write: groupWrite } },
+      },
+      groups: [{ id: TENANT_GROUP, name: 'Shared Lab' }],
+    },
+  };
+  if (writesOptIn !== undefined) access.writesOptIn = writesOptIn;
+  return access;
+}
+
+const runAs = async (name: string, args: Record<string, unknown>, access: ZoteroAccess) =>
+  asText(await tool(name).run(env as unknown as Env, args, undefined, access));
+
+const writeCalls = () => calls.filter((c) => c.method === 'POST' || c.method === 'PATCH' || c.method === 'DELETE');
+
+/** Version read, PATCH and a read-back that agrees the item is trashed. */
+function stubWriteFlow(prefix: string): void {
+  stubFetch((call) => {
+    if (call.method === 'PATCH') return noContent();
+    if (isReadBack(call)) return list(item('AAAA1111', { deleted: 1 }));
+    if (call.url.pathname === `${prefix}/items/AAAA1111`) return Response.json({ key: 'AAAA1111', version: 4 });
+    throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+  });
+}
+
+describe('a read-only key refuses every write tool', () => {
+  for (const name of WRITE_TOOLS) {
+    it(`${name} refuses, names the key's missing grant, and sends nothing`, async () => {
+      stubFetch(() => {
+        throw new Error(`a refused write must not reach Zotero (${name})`);
+      });
+
+      const message = await rejection(runAs(name, VALID_ARGS[name] ?? {}, tenantAccess({ userWrite: false })));
+
+      expect(message).toContain('no write access');
+      // The refusal is about the key's grant, not the key itself.
+      expect(message).not.toContain(TENANT_KEY);
+      expect(writeCalls()).toHaveLength(0);
+      expect(calls).toHaveLength(0);
+    });
+  }
+});
+
+describe('the write grant is per target library', () => {
+  it('refuses a write to a group the key cannot write, naming neither the key nor another library', async () => {
+    stubFetch(() => {
+      throw new Error('a refused write must not reach Zotero');
+    });
+
+    const message = await rejection(
+      runAs('zotero_trash_item', { keys: ['AAAA1111'], library: TENANT_GROUP }, tenantAccess({ groupWrite: false })),
+    );
+
+    expect(message).toContain('no write access');
+    expect(message).toContain(`group ${TENANT_GROUP}`);
+    expect(message).not.toContain(TENANT_KEY);
+    expect(writeCalls()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("still writes the caller's own library while the group is refused", async () => {
+    stubWriteFlow(`/users/${TENANT_OWN}`);
+
+    const text = await runAs(
+      'zotero_trash_item',
+      { keys: ['AAAA1111'], library: 'me' },
+      tenantAccess({ groupWrite: false }),
+    );
+
+    expect(text).toContain('trashed AAAA1111');
+    expect(calls.some((c) => c.method === 'PATCH' && c.url.pathname === `/users/${TENANT_OWN}/items/AAAA1111`)).toBe(
+      true,
+    );
+    // A single global "user.write" check would have refused this write too.
+    for (const call of calls)
+      expect(call.url.pathname.startsWith(`/users/${TENANT_OWN}/`), call.url.pathname).toBe(true);
+  });
+
+  it('checks the target grant, not one global flag: a group write succeeds when only the group grants write', async () => {
+    stubWriteFlow(`/groups/${TENANT_GROUP}`);
+
+    const text = await runAs(
+      'zotero_trash_item',
+      { keys: ['AAAA1111'], library: TENANT_GROUP },
+      tenantAccess({ userWrite: false }),
+    );
+
+    expect(text).toContain('trashed AAAA1111');
+    expect(calls.some((c) => c.method === 'PATCH' && c.url.pathname === `/groups/${TENANT_GROUP}/items/AAAA1111`)).toBe(
+      true,
+    );
+  });
+});
+
+describe('the tenant write opt-in is pinned at the tool layer', () => {
+  for (const name of WRITE_TOOLS) {
+    it(`${name} refuses when the access says the tenant did not opt in`, async () => {
+      stubFetch(() => {
+        throw new Error(`a refused write must not reach Zotero (${name})`);
+      });
+
+      const message = await rejection(runAs(name, VALID_ARGS[name] ?? {}, tenantAccess({ writesOptIn: false })));
+
+      expect(message).toContain('not enabled for this account');
+      expect(calls).toHaveLength(0);
+    });
+  }
+
+  it('allows the write when the access carries the opt-in, so the pin does not refuse every tenant', async () => {
+    stubWriteFlow(`/users/${TENANT_OWN}`);
+    const text = await runAs('zotero_trash_item', { keys: ['AAAA1111'] }, tenantAccess({ writesOptIn: true }));
+    expect(text).toContain('trashed AAAA1111');
+  });
+});
+
+describe('permanent delete keeps its exact confirm in tenant mode', () => {
+  it('refuses a wrong item confirm with zero DELETE and zero requests', async () => {
+    stubFetch(() => {
+      throw new Error('a refused delete must not reach Zotero');
+    });
+
+    const message = await rejection(
+      runAs('zotero_delete_item', { keys: ['AAAA1111', 'BBBB2222'], confirm: 'AAAA1111' }, tenantAccess()),
+    );
+
+    expect(message).toContain('Refused');
+    expect(message).toContain('"AAAA1111,BBBB2222"');
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a wrong collection confirm with zero DELETE and zero requests', async () => {
+    stubFetch(() => {
+      throw new Error('a refused delete must not reach Zotero');
+    });
+
+    const message = await rejection(
+      runAs('zotero_delete_collection', { key: 'COLL1111', confirm: 'coll1111' }, tenantAccess()),
+    );
+
+    expect(message).toContain('Refused');
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 });
