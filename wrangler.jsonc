@@ -32,6 +32,17 @@
   // Objects are keyed per library, per attachment and per filename, so the same
   // attachment always lands on the same key and a re-download overwrites it.
   "r2_buckets": [{ "binding": "PDF_BUCKET", "bucket_name": "zotero-mcp-pdfs" }],
+  // Tenants, encrypted Zotero credentials and daily usage counters. Local dev
+  // and tests create the database from `migrations/`; production must run
+  // `wrangler d1 migrations apply` before the tenant path is switched on.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "zotero-mcp-tenants",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
   "vars": {
     // The default library a tool call targets when its `library` argument is
     // omitted. Every tool can be pointed at another library per call; these two
