@@ -27,4 +27,4 @@ One authored moment: the hero's marks draw in and notes resolve. Everything else
 
 ## Open
 
-The real endpoint (the product name, Eisora, is settled), the terms and privacy pages, and the interest-list backend. The first three are in `PRODUCT.md`. The last is `INTEREST_LIST_ACTION` in `src/lib/interest.ts`.
+The real endpoint (the product name, Eisora, is settled), the terms and privacy pages, and the interest-list backend. The first three are in `PRODUCT.md`. The last is `INTEREST_LIST_ACTION` in `src/content/site.ts`.

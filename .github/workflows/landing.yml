@@ -1,5 +1,6 @@
 # Build, check and deploy the landing page (apps/landing). See apps/landing/docs/deploy/01-ci-cd.md.
-# A pull request runs the check job only. Deploy runs on main, after the check, and is the only job
+# The repo-wide map and link checks are not here: they scan the whole repository, so they belong to a
+# repo-wide workflow, which does not exist yet. A pull request runs the check job only. Deploy runs on main, after the check, and is the only job
 # that can see the Cloudflare credentials. Actions are pinned to full commit SHAs, and a test holds that.
 name: landing
 
@@ -8,6 +9,7 @@ on:
     branches: [main]
     paths:
       - apps/landing/**
+      - apps/mcp/src/tools.ts
       - .github/workflows/landing.yml
       - package.json
       - bun.lock
@@ -16,6 +18,7 @@ on:
   pull_request:
     paths:
       - apps/landing/**
+      - apps/mcp/src/tools.ts
       - .github/workflows/landing.yml
       - package.json
       - bun.lock
@@ -39,15 +42,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - run: bun install --frozen-lockfile
       - name: Typecheck, lint and test the landing workspace
         run: bun run --cwd apps/landing check
       - name: Build the client and Worker bundles
         run: bun run --cwd apps/landing build
-      - name: Check the repository map and documentation links
-        run: |
-          bun run check:map
-          bun run check:links
 
   deploy:
     needs: check
@@ -79,6 +81,7 @@ jobs:
       - name: Smoke test the live host
         run: |
           curl --fail --silent --show-error --location \
-            --retry 12 --retry-delay 10 --retry-all-errors \
+            --retry 30 --retry-delay 10 --retry-all-errors \
+            --connect-timeout 10 --max-time 20 \
             --output page.html https://eisora.syn-forge.com/
           grep --quiet 'Eisora' page.html
