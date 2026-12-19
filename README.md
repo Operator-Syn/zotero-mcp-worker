@@ -119,7 +119,7 @@ bun run check         # typecheck + lint + tests
 It refuses to run unless you pass **both** `--allow-write` and the library to write to, and it prints the library it resolved before the first write:
 
 ```bash
-node scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
+bun scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
 ```
 
 A personal library is the only target it reaches without being asked twice. A group has to be named explicitly — `--library Thesis_BJY` or `--library 6767052` — and additionally needs `--allow-group-write`, and it must resolve through `zotero_libraries`; a target that cannot be resolved is refused rather than guessed at. Every tool call the run makes names its library explicitly, so the deployment default never decides where a write lands.
@@ -140,7 +140,7 @@ Kept deliberately small:
 
 Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~250 lines with every rule visible, verified against the spec, and dual-era support in the SDK would need auditing first), `zod` (hand-written argument checks return better messages to the model for nineteen tools), and `hono` (two routes). None of them solved a problem this server has.
 
-`scripts/verify.mjs` asserts behaviour, not just status codes: it checks that auth is enforced, the handshake negotiates, the read tools are listed, `zotero_libraries` reports the account library and a permissions block, every tool accepts `library`, a search returns real item keys, a record round-trips, a citation renders, indexed full text comes back, and that unknown tools, unknown methods, a bad protocol version and `GET /mcp` fail the way the spec says they should. Point it at a deployment by passing the URL: `node scripts/verify.mjs https://zotero-mcp.<subdomain>.workers.dev/mcp`.
+`scripts/verify.mjs` asserts behaviour, not just status codes: it checks that auth is enforced, the handshake negotiates, the read tools are listed, `zotero_libraries` reports the account library and a permissions block, every tool accepts `library`, a search returns real item keys, a record round-trips, a citation renders, indexed full text comes back, and that unknown tools, unknown methods, a bad protocol version and `GET /mcp` fail the way the spec says they should. Point it at a deployment by passing the URL: `bun scripts/verify.mjs https://zotero-mcp.syn-forge.com/mcp`.
 
 ## Deploy
 
