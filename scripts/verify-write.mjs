@@ -1,10 +1,10 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * End-to-end verification of the write surface over real HTTP.
  *
- *   node scripts/verify-write.mjs --allow-write --library user
- *   node scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
- *   node scripts/verify-write.mjs --allow-write --allow-group-write --library Thesis_BJY
+ *   bun scripts/verify-write.mjs --allow-write --library user
+ *   bun scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
+ *   bun scripts/verify-write.mjs --allow-write --allow-group-write --library Thesis_BJY
  *
  * This script MUTATES a real Zotero library. It therefore refuses to start
  * unless it is explicitly told to write (`--allow-write`) and which library to
@@ -49,7 +49,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // invocation must not reach a live library.
 // ---------------------------------------------------------------------------
 
-const USAGE = `Usage: node scripts/verify-write.mjs [url] --allow-write --library <user|id|name> [--allow-group-write] [--purge]
+const USAGE = `Usage: bun scripts/verify-write.mjs [url] --allow-write --library <user|id|name> [--allow-group-write] [--purge]
 
   url                  endpoint or /mcp URL (default http://127.0.0.1:8787)
   --allow-write        required; acknowledges that this script writes to a library

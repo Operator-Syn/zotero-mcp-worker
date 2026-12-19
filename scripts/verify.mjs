@@ -1,9 +1,9 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * End-to-end verification of the MCP endpoint over real HTTP.
  *
- *   node scripts/verify.mjs                       # against http://127.0.0.1:8787
- *   node scripts/verify.mjs https://host/mcp      # against a deployment
+ *   bun scripts/verify.mjs                       # against http://127.0.0.1:8787
+ *   bun scripts/verify.mjs https://host/mcp      # against a deployment
  *
  * Token resolution: $MCP_AUTH_TOKEN, else the MCP_AUTH_TOKEN line of .dev.vars.
  * Every step asserts real library data, not just a 200.
