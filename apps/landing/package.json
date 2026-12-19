@@ -1,0 +1,6 @@
+{
+  "name": "@zmcp/landing",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scaffold only. The public landing page arrives with its first real code."
+}

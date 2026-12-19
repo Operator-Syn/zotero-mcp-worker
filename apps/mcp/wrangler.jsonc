@@ -7,7 +7,7 @@
  *   wrangler secret put MCP_AUTH_TOKEN    (openssl rand -hex 32)
  */
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
+  "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "zotero-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-19",
@@ -33,14 +33,14 @@
   // attachment always lands on the same key and a re-download overwrites it.
   "r2_buckets": [{ "binding": "PDF_BUCKET", "bucket_name": "zotero-mcp-pdfs" }],
   // Tenants, encrypted Zotero credentials and daily usage counters. Local dev
-  // and tests create the database from `migrations/`; production must run
-  // `wrangler d1 migrations apply` before the tenant path is switched on.
+  // and tests create the database from `packages/core/migrations/`; production
+  // must run `wrangler d1 migrations apply` before the tenant path is switched on.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "zotero-mcp-tenants",
       "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "migrations"
+      "migrations_dir": "../../packages/core/migrations"
     }
   ],
   "vars": {

@@ -1,4 +1,4 @@
-# Copy to .dev.vars for `wrangler dev`. Never commit the real file.
+# Copy to apps/mcp/.dev.vars for `wrangler dev`. Never commit the real file.
 #
 # Zotero Web API key for the target library:
 #   https://www.zotero.org/settings/keys

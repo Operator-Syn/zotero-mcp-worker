@@ -1,0 +1,10 @@
+{
+  "name": "@zmcp/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Logic both Zotero MCP Workers need at request time: credential crypto, tenancy, reach resolution.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

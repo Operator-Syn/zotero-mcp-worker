@@ -1,15 +1,15 @@
 # The write end-to-end check
 
-`scripts/verify-write.mjs` is the only check in this repository that changes real records. It creates an item and a collection, reads them back, moves them through every state the write tools offer, and cleans up after itself — but only after being told, twice, that it is allowed to.
+`apps/mcp/scripts/verify-write.mjs` is the only check in this repository that changes real records. It creates an item and a collection, reads them back, moves them through every state the write tools offer, and cleans up after itself — but only after being told, twice, that it is allowed to.
 
 Treat it as a rehearsal against live data, not as a unit test.
 
 ## Running it
 
 ```bash
-bun scripts/verify-write.mjs --allow-write --library user
-bun scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
-bun scripts/verify-write.mjs --allow-write --allow-group-write --library Thesis_BJY
+bun apps/mcp/scripts/verify-write.mjs --allow-write --library user
+bun apps/mcp/scripts/verify-write.mjs http://127.0.0.1:8787 --allow-write --library user
+bun apps/mcp/scripts/verify-write.mjs --allow-write --allow-group-write --library Thesis_BJY
 ```
 
 | Flag                         | What it does                                                                                                          |
@@ -20,7 +20,7 @@ bun scripts/verify-write.mjs --allow-write --allow-group-write --library Thesis_
 | `--purge`                    | Permanently delete this run's leftovers during cleanup instead of trashing them.                                      |
 | `--help`                     | Print usage and exit `0`.                                                                                             |
 
-The bearer token comes from `$MCP_AUTH_TOKEN`, then from the `MCP_AUTH_TOKEN` line of `.dev.vars`. It refuses to run if it cannot reach the health route, because writing blind against an endpoint whose state is unknown is exactly the mistake the flag exists to prevent.
+The bearer token comes from `$MCP_AUTH_TOKEN`, then from the `MCP_AUTH_TOKEN` line of `apps/mcp/.dev.vars`. It refuses to run if it cannot reach the health route, because writing blind against an endpoint whose state is unknown is exactly the mistake the flag exists to prevent.
 
 ## The refusals
 

@@ -1,8 +1,15 @@
 import { env } from 'cloudflare:test';
+import {
+  DECRYPT_FAILURE,
+  decryptKey,
+  encryptKey,
+  type MasterKeyring,
+  SQL,
+  TenantsRepository,
+  usageDay,
+} from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
-import migrationSql from '../migrations/0001_tenants.sql?raw';
-import { DECRYPT_FAILURE, decryptKey, encryptKey, type MasterKeyring } from '../src/crypto';
-import { SQL, TenantsRepository, usageDay } from '../src/tenants';
+import migrationSql from '../../../packages/core/migrations/0001_tenants.sql?raw';
 
 /**
  * Slice m1-schema: the D1 migration plus the repository for accounts, tenants,

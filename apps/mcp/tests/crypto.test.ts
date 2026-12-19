@@ -1,4 +1,3 @@
-import { describe, expect, it, vi } from 'vitest';
 import {
   DECRYPT_FAILURE,
   type DecryptKeyInput,
@@ -6,7 +5,8 @@ import {
   decryptKey,
   encryptKey,
   type MasterKeyring,
-} from '../src/crypto';
+} from '@zmcp/core';
+import { describe, expect, it, vi } from 'vitest';
 
 /**
  * Isolation case 18 (ciphertext moved between tenants) and attacks 5 and 6 of

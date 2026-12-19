@@ -8,7 +8,7 @@
  * Docs: https://www.zotero.org/support/dev/web_api/v3/basics
  */
 
-import { type ReachAccess, type ReachGroup, resolveReach } from './reach';
+import { type ReachAccess, type ReachGroup, resolveReach } from '@zmcp/core';
 
 const API_ORIGIN = 'https://api.zotero.org';
 const API_VERSION = '3';
