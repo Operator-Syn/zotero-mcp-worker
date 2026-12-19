@@ -1,0 +1,177 @@
+{
+  "measured_at": "2026-12-19T12:45:21.360Z",
+  "provider_package": {
+    "name": "oidc-provider",
+    "version": "9.16.2"
+  },
+  "issuer": "http://127.0.0.1:10211",
+  "discovery": {
+    "file": "docs/planning/evidence/m0-discovery.json",
+    "present": {
+      "registration_endpoint": "http://127.0.0.1:10211/reg",
+      "client_id_metadata_document_supported": true,
+      "code_challenge_methods_supported": [
+        "S256"
+      ],
+      "authorization_endpoint": "http://127.0.0.1:10211/auth",
+      "token_endpoint": "http://127.0.0.1:10211/token",
+      "jwks_uri": "http://127.0.0.1:10211/jwks"
+    }
+  },
+  "registration": {
+    "status": 201,
+    "mechanism": "dynamic client registration (RFC 7591) at registration_endpoint",
+    "auth_method": "none",
+    "client_id": "PJ4FGDpF8-O3WCVdgCpnIzmx2PPDPAp1xTbaMhzVEuU",
+    "grant_types": [
+      "authorization_code"
+    ],
+    "response_types": [
+      "code"
+    ]
+  },
+  "tokens": {
+    "https://zotero-mcp.syn-forge.com/mcp": {
+      "request": {
+        "authorization": {
+          "scope": "zotero.read",
+          "resource": "https://zotero-mcp.syn-forge.com/mcp"
+        },
+        "token": {
+          "resource": "https://zotero-mcp.syn-forge.com/mcp"
+        }
+      },
+      "response": {
+        "token_type": "Bearer",
+        "expires_in": 300,
+        "scope": "zotero.read"
+      },
+      "header": {
+        "alg": "RS256",
+        "typ": "at+jwt",
+        "kid": "keystore-CHANGE-ME"
+      },
+      "claims": {
+        "jti": "ScSotkI-RAS0h4KkYdXcdws9681QnmDr5cxnZg0tmRh",
+        "sub": "user-canonical",
+        "iat": 1797684321,
+        "exp": 1797684621,
+        "scope": "zotero.read",
+        "client_id": "PJ4FGDpF8-O3WCVdgCpnIzmx2PPDPAp1xTbaMhzVEuU",
+        "iss": "http://127.0.0.1:10211",
+        "aud": "https://zotero-mcp.syn-forge.com/mcp"
+      }
+    },
+    "https://example.invalid/mcp": {
+      "request": {
+        "authorization": {
+          "scope": "zotero.read",
+          "resource": "https://example.invalid/mcp"
+        },
+        "token": {
+          "resource": "https://example.invalid/mcp"
+        }
+      },
+      "response": {
+        "token_type": "Bearer",
+        "expires_in": 300,
+        "scope": "zotero.read"
+      },
+      "header": {
+        "alg": "RS256",
+        "typ": "at+jwt",
+        "kid": "keystore-CHANGE-ME"
+      },
+      "claims": {
+        "jti": "7oNatqrYd63KG9y8vvR0JXEmADA3CTpSm6ekMFvd0tc",
+        "sub": "user-other",
+        "iat": 1797684321,
+        "exp": 1797684621,
+        "scope": "zotero.read",
+        "client_id": "PJ4FGDpF8-O3WCVdgCpnIzmx2PPDPAp1xTbaMhzVEuU",
+        "iss": "http://127.0.0.1:10211",
+        "aud": "https://example.invalid/mcp"
+      }
+    }
+  },
+  "jwks": {
+    "keys": [
+      {
+        "kty": "RSA",
+        "kid": "keystore-CHANGE-ME",
+        "alg": "RS256",
+        "use": "sig"
+      }
+    ]
+  },
+  "resource_is_not_cosmetic": {
+    "cross_resource_redeem": {
+      "granted_at_authorization": "https://zotero-mcp.syn-forge.com/mcp",
+      "requested_at_token": "https://example.invalid/mcp",
+      "status": 400,
+      "error": "invalid_target",
+      "error_description": "resource indicator is missing, or unknown",
+      "access_token_issued": false
+    },
+    "no_resource_parameter": {
+      "status": 500,
+      "error": "server_error",
+      "error_description": "oops! something went wrong"
+    }
+  },
+  "audience_binding": {
+    "canonical_aud": "https://zotero-mcp.syn-forge.com/mcp",
+    "other_aud": "https://example.invalid/mcp",
+    "distinct": true
+  },
+  "resource_server_checks": [
+    {
+      "label": "canonical token presented to canonical resource",
+      "expected_audience": "https://zotero-mcp.syn-forge.com/mcp",
+      "token_aud": "https://zotero-mcp.syn-forge.com/mcp",
+      "signature_valid": true,
+      "iss_matches": true,
+      "aud_matches": true,
+      "exp_in_future": true,
+      "verdict": "ACCEPT",
+      "http_status": 200,
+      "www_authenticate": null
+    },
+    {
+      "label": "other-resource token presented to canonical resource",
+      "expected_audience": "https://zotero-mcp.syn-forge.com/mcp",
+      "token_aud": "https://example.invalid/mcp",
+      "signature_valid": true,
+      "iss_matches": true,
+      "aud_matches": false,
+      "exp_in_future": true,
+      "verdict": "REJECT",
+      "http_status": 401,
+      "www_authenticate": "Bearer error=\"invalid_token\", error_description=\"audience mismatch\""
+    },
+    {
+      "label": "canonical token presented to other resource",
+      "expected_audience": "https://example.invalid/mcp",
+      "token_aud": "https://zotero-mcp.syn-forge.com/mcp",
+      "signature_valid": true,
+      "iss_matches": true,
+      "aud_matches": false,
+      "exp_in_future": true,
+      "verdict": "REJECT",
+      "http_status": 401,
+      "www_authenticate": "Bearer error=\"invalid_token\", error_description=\"audience mismatch\""
+    },
+    {
+      "label": "other-resource token presented to other resource",
+      "expected_audience": "https://example.invalid/mcp",
+      "token_aud": "https://example.invalid/mcp",
+      "signature_valid": true,
+      "iss_matches": true,
+      "aud_matches": true,
+      "exp_in_future": true,
+      "verdict": "ACCEPT",
+      "http_status": 200,
+      "www_authenticate": null
+    }
+  ]
+}
