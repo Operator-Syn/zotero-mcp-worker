@@ -12,6 +12,7 @@
     "lint": "biome check .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "provision": "bun scripts/provision-tenant.mjs",
     "verify": "bun scripts/verify.mjs",
     "verify:write": "bun scripts/verify-write.mjs",
     "check": "bun run typecheck && bun run lint && bun run test"

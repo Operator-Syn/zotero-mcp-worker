@@ -1,0 +1,55 @@
+# Operator scripts
+
+Scripts in this folder talk to a live endpoint or emit production rows. They are
+run by a human at a terminal, they are not part of the Worker, and the checks
+that exercise their behaviour live in `../tests/`.
+
+| Script                 | What it does                                                                              | Mutates                  |
+| ---------------------- | ----------------------------------------------------------------------------------------- | ------------------------ |
+| `verify.mjs`           | End-to-end read checks against a running MCP endpoint                                     | nothing                  |
+| `verify-write.mjs`     | Create/update/trash/restore/delete round trip against a live library                      | real Zotero data, opt-in |
+| `provision-tenant.mjs` | Validates one customer Zotero key and prints the rows for a hand-provisioned pilot tenant | nothing; it prints SQL   |
+
+## `provision-tenant.mjs`
+
+Once per pilot customer. The script validates the customer's own Zotero Web API
+key with `GET https://api.zotero.org/keys/current`, encrypts it under
+`ZOTERO_KEYRING` with the tenant id bound as AES-GCM additional authenticated
+data, and prints four `INSERT` statements: `accounts`, `tenants`,
+`zotero_credentials` and `tenant_tokens`.
+
+```sh
+export ZOTERO_KEYRING='{"1":"<base64 32-byte secret>"}'
+
+# The customer's key and the tenant's bearer token, kept out of argv and shell
+# history by living in files.
+openssl rand -hex 32 > tenant-a.token
+chmod 600 tenant-a.token
+
+bun apps/mcp/scripts/provision-tenant.mjs \
+  --tenant-id tenant-a \
+  --key-file /path/to/customer.key \
+  --token-file tenant-a.token \
+  > tenant-a.sql
+
+bunx wrangler d1 execute zotero-mcp-tenants --remote --file tenant-a.sql
+```
+
+Then hand the plaintext token to the customer through the channel the token
+file came from. The script does not print it, and the SQL contains only its
+SHA-256. Generating the token inside the script was rejected: a printed secret
+lands in terminal scrollback, shell history and any transcript of the session,
+while an operator-provided file already exists in a place the operator controls.
+
+`--dry-run` validates the key, the keyring and the tenant id and prints a
+summary without minting rows. `--keys-current-json <path>` replaces the network
+call with a fixture, so the whole path runs offline; the fixture is either the
+success body or `{"status": <n>, "body": <ignored>}` for a refusal.
+`--help` works with no environment at all.
+
+Nothing the script prints — stdout, stderr, any exit path — contains the Zotero
+key, the keyring, the master secret or the bearer token. A rejected key is
+reported as its HTTP status; the response body is never read or forwarded,
+because it can confirm an account and name a library id.
+
+Exit codes: `0` success or `--help`, `2` refused, `1` unexpected failure.
