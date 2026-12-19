@@ -1,0 +1,364 @@
+[
+  {
+    "step": "discovery",
+    "status": 200,
+    "issuer": "http://127.0.0.1:10211"
+  },
+  {
+    "step": "discovery-oauth-authorization-server",
+    "status": 200,
+    "body": "{\"authorization_endpoint\":\"http://127.0.0.1:10211/auth\",\"claims_parameter_supported\":false,\"claims_supported\":[\"sub\",\"sid\",\"auth_time\",\"iss\"],\"code_challenge_methods_supported\":[\"S256\"],\"end_session_e"
+  },
+  {
+    "step": "register",
+    "status": 201,
+    "request": {
+      "redirect_uris": [
+        "https://client.example.invalid/cb"
+      ],
+      "token_endpoint_auth_method": "none",
+      "grant_types": [
+        "authorization_code"
+      ],
+      "response_types": [
+        "code"
+      ],
+      "client_name": "m0-identity-spike",
+      "scope": "zotero.read"
+    },
+    "response_keys": [
+      "application_type",
+      "grant_types",
+      "id_token_signed_response_alg",
+      "require_auth_time",
+      "response_types",
+      "subject_type",
+      "token_endpoint_auth_method",
+      "post_logout_redirect_uris",
+      "require_pushed_authorization_requests",
+      "dpop_bound_access_tokens",
+      "client_id_issued_at",
+      "client_id",
+      "client_name",
+      "redirect_uris",
+      "scope",
+      "registration_client_uri",
+      "registration_access_token"
+    ],
+    "client_id": "PJ4FGDpF8-O3WCVdgCpnIzmx2PPDPAp1xTbaMhzVEuU",
+    "registration_client_uri": "http://127.0.0.1:10211/reg/PJ4FGDpF8-O3WCVdgCpnIzmx2PPDPAp1xTbaMhzVEuU",
+    "token_endpoint_auth_method": "none"
+  },
+  {
+    "step": "authorize",
+    "resource": "https://zotero-mcp.syn-forge.com/mcp",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/interaction/TWRlyIAs7cUE862Gtd1MLkCWa6xXiTFJnCzz3bN-Cy4"
+  },
+  {
+    "step": "interaction-page",
+    "round": 0,
+    "status": 200,
+    "prompted": "login"
+  },
+  {
+    "step": "submit-login",
+    "account": "user-canonical",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/auth/TWRlyIAs7cUE862Gtd1MLkCWa6xXiTFJnCzz3bN-Cy4"
+  },
+  {
+    "step": "resume",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/interaction/aDHTpWqodYsJ5v21TMEf0vJ18ir2oejOd-eXiQDaCUT"
+  },
+  {
+    "step": "resume",
+    "status": 200,
+    "location": null
+  },
+  {
+    "step": "interaction-page",
+    "round": 1,
+    "status": 200,
+    "prompted": "consent"
+  },
+  {
+    "step": "submit-consent",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/auth/aDHTpWqodYsJ5v21TMEf0vJ18ir2oejOd-eXiQDaCUT"
+  },
+  {
+    "step": "resume",
+    "status": 303,
+    "location": "https://client.example.invalid/cb?code=AlNHiz8XQ8F-2-LkAZsLTK1sO501T_y7XoH-cQJOGtr&state=MKIXi8AgvQY&iss=http%3A%2F%2F127.0.0.1%3A10211"
+  },
+  {
+    "step": "token",
+    "resource": "https://zotero-mcp.syn-forge.com/mcp",
+    "status": 200,
+    "body_keys": [
+      "access_token",
+      "expires_in",
+      "scope",
+      "token_type"
+    ],
+    "token_type": "Bearer",
+    "expires_in": 300,
+    "scope": "zotero.read"
+  },
+  {
+    "step": "authorize",
+    "resource": "https://example.invalid/mcp",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/interaction/xSvAnQVHALkfxEBNWtHEsPXGPEYyHbu8hsGzu8Aeb58"
+  },
+  {
+    "step": "interaction-page",
+    "round": 0,
+    "status": 200,
+    "prompted": "login"
+  },
+  {
+    "step": "submit-login",
+    "account": "user-other",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/auth/xSvAnQVHALkfxEBNWtHEsPXGPEYyHbu8hsGzu8Aeb58"
+  },
+  {
+    "step": "resume",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/interaction/lUsYqSnyrWGhFEWAiO5ko7lFqlqL-pOM0WaxEHJp7Nn"
+  },
+  {
+    "step": "resume",
+    "status": 200,
+    "location": null
+  },
+  {
+    "step": "interaction-page",
+    "round": 1,
+    "status": 200,
+    "prompted": "consent"
+  },
+  {
+    "step": "submit-consent",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/auth/lUsYqSnyrWGhFEWAiO5ko7lFqlqL-pOM0WaxEHJp7Nn"
+  },
+  {
+    "step": "resume",
+    "status": 303,
+    "location": "https://client.example.invalid/cb?code=rKXlgrHLzotfX-oboHyFHuAHLFYQlxndEGdjNsU_FRr&state=yQIu-0DbrS0&iss=http%3A%2F%2F127.0.0.1%3A10211"
+  },
+  {
+    "step": "token",
+    "resource": "https://example.invalid/mcp",
+    "status": 200,
+    "body_keys": [
+      "access_token",
+      "expires_in",
+      "scope",
+      "token_type"
+    ],
+    "token_type": "Bearer",
+    "expires_in": 300,
+    "scope": "zotero.read"
+  },
+  {
+    "step": "authorize",
+    "resource": "https://zotero-mcp.syn-forge.com/mcp",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/interaction/bDZsP4Z6zTXF3i7CFn6FThHdX9IWzG_xdvx8nYxwC4p"
+  },
+  {
+    "step": "interaction-page",
+    "round": 0,
+    "status": 200,
+    "prompted": "login"
+  },
+  {
+    "step": "submit-login",
+    "account": "user-cross",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/auth/bDZsP4Z6zTXF3i7CFn6FThHdX9IWzG_xdvx8nYxwC4p"
+  },
+  {
+    "step": "resume",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/interaction/h4ADNDN3s3elVJnmKOVcPI-Q4YHhiS1VPcWXCHGA_Eg"
+  },
+  {
+    "step": "resume",
+    "status": 200,
+    "location": null
+  },
+  {
+    "step": "interaction-page",
+    "round": 1,
+    "status": 200,
+    "prompted": "consent"
+  },
+  {
+    "step": "submit-consent",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/auth/h4ADNDN3s3elVJnmKOVcPI-Q4YHhiS1VPcWXCHGA_Eg"
+  },
+  {
+    "step": "resume",
+    "status": 303,
+    "location": "https://client.example.invalid/cb?code=K9cVkoRM8dshwATLdMOqt-VsRIoN1w2FDsTxHOAfh8k&state=k31loxGX4gU&iss=http%3A%2F%2F127.0.0.1%3A10211"
+  },
+  {
+    "step": "cross-resource-redeem",
+    "requested_at_authorization": "https://zotero-mcp.syn-forge.com/mcp",
+    "requested_at_token": "https://example.invalid/mcp",
+    "status": 400,
+    "error": "invalid_target",
+    "error_description": "resource indicator is missing, or unknown",
+    "got_access_token": false
+  },
+  {
+    "step": "authorize",
+    "resource": null,
+    "status": 303,
+    "location": "http://127.0.0.1:10211/interaction/0fq4PtGj_q0kFer3xlz90ZvclNDNsD3vxDmZx-ukbE5"
+  },
+  {
+    "step": "interaction-page",
+    "round": 0,
+    "status": 200,
+    "prompted": "login"
+  },
+  {
+    "step": "submit-login",
+    "account": "user-no-resource",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/auth/0fq4PtGj_q0kFer3xlz90ZvclNDNsD3vxDmZx-ukbE5"
+  },
+  {
+    "step": "resume",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/interaction/UBkmxXMv-I7DRE55dyM9J4uHJtkNxW2QKDHe091kk49"
+  },
+  {
+    "step": "resume",
+    "status": 200,
+    "location": null
+  },
+  {
+    "step": "interaction-page",
+    "round": 1,
+    "status": 200,
+    "prompted": "consent"
+  },
+  {
+    "step": "submit-consent",
+    "status": 303,
+    "location": "http://127.0.0.1:10211/auth/UBkmxXMv-I7DRE55dyM9J4uHJtkNxW2QKDHe091kk49"
+  },
+  {
+    "step": "resume",
+    "status": 303,
+    "location": "https://client.example.invalid/cb?code=lYswW3amTBJvXFXpm4rKYo9B4KZTdN68Z89cfuuh5AH&state=6MtJd4HAhVI&iss=http%3A%2F%2F127.0.0.1%3A10211"
+  },
+  {
+    "step": "no-resource-token",
+    "status": 500,
+    "error": "server_error",
+    "error_description": "oops! something went wrong",
+    "body_keys": [
+      "error",
+      "error_description"
+    ]
+  },
+  {
+    "step": "decode",
+    "canonical": {
+      "header": {
+        "alg": "RS256",
+        "typ": "at+jwt",
+        "kid": "keystore-CHANGE-ME"
+      },
+      "payload": {
+        "jti": "ScSotkI-RAS0h4KkYdXcdws9681QnmDr5cxnZg0tmRh",
+        "sub": "user-canonical",
+        "iat": 1797684321,
+        "exp": 1797684621,
+        "scope": "zotero.read",
+        "client_id": "PJ4FGDpF8-O3WCVdgCpnIzmx2PPDPAp1xTbaMhzVEuU",
+        "iss": "http://127.0.0.1:10211",
+        "aud": "https://zotero-mcp.syn-forge.com/mcp"
+      }
+    },
+    "other": {
+      "header": {
+        "alg": "RS256",
+        "typ": "at+jwt",
+        "kid": "keystore-CHANGE-ME"
+      },
+      "payload": {
+        "jti": "7oNatqrYd63KG9y8vvR0JXEmADA3CTpSm6ekMFvd0tc",
+        "sub": "user-other",
+        "iat": 1797684321,
+        "exp": 1797684621,
+        "scope": "zotero.read",
+        "client_id": "PJ4FGDpF8-O3WCVdgCpnIzmx2PPDPAp1xTbaMhzVEuU",
+        "iss": "http://127.0.0.1:10211",
+        "aud": "https://example.invalid/mcp"
+      }
+    }
+  },
+  {
+    "step": "resource-server-check",
+    "label": "canonical token presented to canonical resource",
+    "expected_audience": "https://zotero-mcp.syn-forge.com/mcp",
+    "token_aud": "https://zotero-mcp.syn-forge.com/mcp",
+    "signature_valid": true,
+    "iss_matches": true,
+    "aud_matches": true,
+    "exp_in_future": true,
+    "verdict": "ACCEPT",
+    "http_status": 200,
+    "www_authenticate": null
+  },
+  {
+    "step": "resource-server-check",
+    "label": "other-resource token presented to canonical resource",
+    "expected_audience": "https://zotero-mcp.syn-forge.com/mcp",
+    "token_aud": "https://example.invalid/mcp",
+    "signature_valid": true,
+    "iss_matches": true,
+    "aud_matches": false,
+    "exp_in_future": true,
+    "verdict": "REJECT",
+    "http_status": 401,
+    "www_authenticate": "Bearer error=\"invalid_token\", error_description=\"audience mismatch\""
+  },
+  {
+    "step": "resource-server-check",
+    "label": "canonical token presented to other resource",
+    "expected_audience": "https://example.invalid/mcp",
+    "token_aud": "https://zotero-mcp.syn-forge.com/mcp",
+    "signature_valid": true,
+    "iss_matches": true,
+    "aud_matches": false,
+    "exp_in_future": true,
+    "verdict": "REJECT",
+    "http_status": 401,
+    "www_authenticate": "Bearer error=\"invalid_token\", error_description=\"audience mismatch\""
+  },
+  {
+    "step": "resource-server-check",
+    "label": "other-resource token presented to other resource",
+    "expected_audience": "https://example.invalid/mcp",
+    "token_aud": "https://example.invalid/mcp",
+    "signature_valid": true,
+    "iss_matches": true,
+    "aud_matches": true,
+    "exp_in_future": true,
+    "verdict": "ACCEPT",
+    "http_status": 200,
+    "www_authenticate": null
+  }
+]
