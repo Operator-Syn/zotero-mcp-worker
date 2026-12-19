@@ -231,4 +231,44 @@ describe('zotero_pdf_pages', () => {
     expect(calls).toHaveLength(1);
     expect(renderCalls()).toHaveLength(0);
   });
+
+  it('hands the page image to the model when inline is asked for, and still stores it', async () => {
+    stubUpstreams(() => renderedResponse([8]));
+
+    const blocks = (await run({ attachmentKey: ATTACHMENT, pages: '8', inline: true })) as unknown as Array<{
+      type: string;
+      text?: string;
+      data?: string;
+      mimeType?: string;
+    }>;
+
+    expect(Array.isArray(blocks)).toBe(true);
+    expect(blocks[0]?.type).toBe('text');
+    expect(blocks[0]?.text).toContain('attached as an image');
+    const image = blocks.find((block) => block.type === 'image');
+    expect(image?.mimeType).toBe('image/png');
+    expect(image?.data).toBe(PNG_BASE64);
+    // The R2 copy stays: inline is an addition, not a replacement.
+    expect(await bucket().head(`${OBJECT_PREFIX}/page-8.png`)).not.toBeNull();
+  });
+
+  it('refuses inline for more than one page before anything is fetched', async () => {
+    stubUpstreams(() => renderedResponse([1, 3]));
+
+    const message = await rejection(run({ attachmentKey: ATTACHMENT, pages: '1,3', inline: true }));
+
+    expect(message).toContain('exactly one page');
+    expect(calls).toHaveLength(0);
+    expect(renderCalls()).toHaveLength(0);
+  });
+
+  it('treats the default page (first) as the single page inline allows', async () => {
+    stubUpstreams(() => renderedResponse([1]));
+
+    const blocks = (await run({ attachmentKey: ATTACHMENT, inline: true })) as unknown as Array<{
+      type: string;
+    }>;
+
+    expect(blocks.some((block) => block.type === 'image')).toBe(true);
+  });
 });

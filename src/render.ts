@@ -56,6 +56,19 @@ function decodeBase64(value: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * Base64 for an image content block. Chunked, because spreading a 450 KB page
+ * into `String.fromCharCode` at once overflows the argument limit.
+ */
+export function encodeBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
+  }
+  return btoa(binary);
+}
+
 /** The renderer's own explanation, whether it answers as JSON `{error}` or as plain text. */
 async function detailOf(response: Response): Promise<string> {
   const text = (await response.text()).slice(0, 300);

@@ -35,8 +35,9 @@ const INSTRUCTIONS = [
   "item's attachments and notes; zotero_get_note reads a note's text; zotero_get_annotations reads a PDF attachment's",
   "highlights; zotero_download_pdf stores a copy of a PDF attachment in the server's own storage and returns its object key;",
   'zotero_pdf_pages renders up to 5 pages of a PDF attachment to PNGs in that same storage and returns their keys, sizes and',
-  'pixel dimensions; zotero_citation renders a bibliography entry; zotero_fulltext reads the indexed PDF text; zotero_collections',
-  'and zotero_tags scope a search.',
+  'pixel dimensions, or with inline:true returns one page as an image so figures and tables can be read;',
+  'zotero_citation renders a bibliography entry; zotero_fulltext reads the indexed PDF text in windows, and a truncated answer',
+  'states the offset that continues it; zotero_collections and zotero_tags scope a search.',
   'Never invent a citation: render it with zotero_citation from the record.',
   '',
   'Writing: zotero_create_item and zotero_update_item take up to 50 objects per call; zotero_trash_item is the normal',
@@ -178,8 +179,11 @@ async function dispatch(message: JsonRpcRequest, env: Env, signal: AbortSignal, 
       }
 
       try {
-        const text = await tool.run(env, args, signal);
-        return result(id, withResultType(textResult(text), modern));
+        const outcome = await tool.run(env, args, signal);
+        // A tool answers with text, or with content blocks when it has to show
+        // the model an image it cannot read as characters.
+        const payload = typeof outcome === 'string' ? textResult(outcome) : { content: outcome, isError: false };
+        return result(id, withResultType(payload, modern));
       } catch (failure) {
         const messageText = failure instanceof Error ? failure.message : String(failure);
         // A tool-level failure is a result the model reads, not a transport fault.

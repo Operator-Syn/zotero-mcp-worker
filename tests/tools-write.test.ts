@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { findTool, TOOLS } from '../src/tools';
+import { asText, findTool, TOOLS } from '../src/tools';
 import { clearLibraryCache } from '../src/zotero';
 
 interface Call {
@@ -59,7 +59,7 @@ function tool(name: string) {
   return found;
 }
 
-const run = (name: string, args: Record<string, unknown>, e: Env = env) => tool(name).run(e, args);
+const run = async (name: string, args: Record<string, unknown>, e: Env = env) => asText(await tool(name).run(e, args));
 
 /** Asserts rejection and returns the message. */
 async function rejection(promise: Promise<unknown>): Promise<string> {

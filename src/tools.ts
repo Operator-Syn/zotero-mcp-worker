@@ -7,7 +7,7 @@
  * (the optional `library` argument) and passes it explicitly to each client call.
  */
 
-import { DEFAULT_RENDER_DPI, MAX_RENDER_DPI, MAX_RENDER_PAGES, renderPdfPages } from './render';
+import { DEFAULT_RENDER_DPI, encodeBase64, MAX_RENDER_DPI, MAX_RENDER_PAGES, renderPdfPages } from './render';
 import {
   authorYear,
   clip,
@@ -41,13 +41,32 @@ import {
   zgetFile,
 } from './zotero';
 
+/** One block of a tool's content: text the model reads, or an image it sees. */
+export type ToolContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+
+/**
+ * A tool answers with text by default. A tool that shows the model something it
+ * cannot read as text (a rendered page) returns content blocks instead, so the
+ * choice stays explicit at each call site.
+ */
+export type ToolResult = string | ToolContentBlock[];
+
+/** The prose of a tool answer, for callers that only want the text. */
+export function asText(result: ToolResult): string {
+  if (typeof result === 'string') return result;
+  return result
+    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n');
+}
+
 export interface ToolDefinition<A extends ToolAnnotations = ToolAnnotations> {
   name: string;
   title: string;
   description: string;
   annotations: A;
   inputSchema: Record<string, unknown>;
-  run(env: Env, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+  run(env: Env, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult>;
 }
 
 /**
@@ -594,7 +613,13 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
         type: 'integer',
         minimum: 500,
         maximum: 40000,
-        description: 'Characters to return. Default 12000.',
+        description: 'Characters to return from `offset`. Default 12000, 40000 at most.',
+      },
+      offset: {
+        type: 'integer',
+        minimum: 0,
+        description:
+          'Character to start at. Default 0. A truncated answer states the offset that continues it, so an indexed paper can be read in chunks.',
       },
     },
     required: ['itemKey'],
@@ -652,14 +677,30 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
       throw new Error(`Zotero has no indexed text for ${attachmentKey}. The file may be a scan or not yet indexed.`);
     }
 
-    const cut = clip(content, maxChars);
+    const offset = optionalInt(args, 'offset', 0, 0, Number.MAX_SAFE_INTEGER);
+    if (offset >= content.length) {
+      throw new Error(
+        `"offset" ${offset} is past the end: ${attachmentKey} holds ${content.length} indexed characters. ` +
+          'Omit offset to start at the beginning.',
+      );
+    }
+
+    const cut = clip(content.slice(offset), maxChars);
+    const next = offset + cut.text.length;
     const header = [
       `Text: ${attachmentKey}${title ? ` (${title})` : ''}`,
       full.data.totalPages ? `Pages indexed: ${full.data.indexedPages ?? '?'}/${full.data.totalPages}` : null,
-      `Characters available: ${content.length}${cut.truncated ? `, returning the first ${maxChars}` : ''}`,
+      `Characters available: ${content.length}`,
+      offset > 0 ? `Reading from character ${offset}` : null,
+      cut.truncated ? `Returning ${cut.text.length} characters` : null,
     ].filter(Boolean);
 
-    return [...header, '', cut.text, cut.truncated ? '\n[...truncated — raise maxChars to read further]' : '']
+    return [
+      ...header,
+      '',
+      cut.text,
+      cut.truncated ? `\n[...truncated at character ${next} — call again with offset: ${next}]` : '',
+    ]
       .join('\n')
       .trim();
   },
@@ -1164,6 +1205,11 @@ const pdfPages: ToolDefinition<ReadToolAnnotations> = {
         minimum: 1,
         maximum: MAX_RENDER_DPI,
       },
+      inline: {
+        type: 'boolean',
+        description:
+          'Return the page as an image the model can see, instead of only its object key. Takes exactly one page. Default false.',
+      },
     },
     required: ['attachmentKey'],
     additionalProperties: false,
@@ -1173,6 +1219,19 @@ const pdfPages: ToolDefinition<ReadToolAnnotations> = {
     const attachmentKey = requireString(args, 'attachmentKey');
     const pages = parsePagesArg(args);
     const dpi = parseDpiArg(args);
+    // Inline answers carry the image in the result, so they take one page only.
+    // Refuse before anything is fetched, rendered or stored.
+    const inline = args.inline === true;
+    if (inline) {
+      const spec = typeof args.pages === 'string' ? args.pages.trim().toLowerCase() : '';
+      const requested = spec.split(',').filter((part) => part.trim() !== '');
+      if (requested.length > 1) {
+        throw new Error(
+          `"inline" returns the page image itself, so it takes exactly one page; ${requested.length} were asked for. ` +
+            'Call once per page, or drop "inline" to store several pages and get their keys.',
+        );
+      }
+    }
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
     // The record decides whether a render is worth attempting: a bad key, a
@@ -1234,11 +1293,28 @@ const pdfPages: ToolDefinition<ReadToolAnnotations> = {
 
     const total = rendered.pageCount === 1 ? '1 page' : `${rendered.pageCount} pages`;
     const count = rendered.pages.length === 1 ? '1 page' : `${rendered.pages.length} pages`;
-    return [
+    const summary = [
       `Rendered ${count} of ${label} at ${dpi} dpi (the PDF has ${total}).`,
       ...lines,
       "These PNGs are copies in the server's R2 bucket, retrievable by those keys; nothing in Zotero changed.",
     ].join('\n');
+
+    if (!inline) return summary;
+
+    // One requested page in, one page out; anything else is refused above.
+    if (rendered.pages.length !== 1) {
+      throw new Error(
+        `"inline" asked for a single page but the renderer returned ${rendered.pages.length}. Nothing to show.`,
+      );
+    }
+    const only = rendered.pages[0] as (typeof rendered.pages)[number];
+    return [
+      {
+        type: 'text',
+        text: `${summary}\n\nPage ${only.page} is attached as an image (${only.width}x${only.height}) so its figures and tables can be read.`,
+      },
+      { type: 'image', data: encodeBase64(only.png), mimeType: 'image/png' },
+    ];
   },
 };
 
