@@ -234,8 +234,11 @@ describe('modern era', () => {
       expect(tool.inputSchema.type, tool.name).toBe('object');
     }
     for (const tool of readTools) {
+      // The two that copy a file into the server's own bucket are honest about
+      // writing to this Worker's storage, so they are not marked read-only.
+      const copy = tool.name === 'zotero_download_pdf' || tool.name === 'zotero_pdf_pages';
       expect(tool.annotations, tool.name).toMatchObject({
-        readOnlyHint: true,
+        readOnlyHint: !copy,
         destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false,

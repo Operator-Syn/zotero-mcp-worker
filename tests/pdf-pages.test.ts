@@ -271,4 +271,15 @@ describe('zotero_pdf_pages', () => {
 
     expect(blocks.some((block) => block.type === 'image')).toBe(true);
   });
+
+  it('accepts a key under a synonym, so a caller that just used another tool still works', async () => {
+    stubUpstreams(() => renderedResponse([1]));
+
+    // The schema says attachmentKey; a model that has just used zotero_fulltext
+    // will reach for itemKey, and that must not cost a round trip.
+    const text = (await run({ itemKey: ATTACHMENT, pages: '1' })) as unknown as string;
+
+    expect(text).toContain('page 1 →');
+    expect(renderCalls()).toHaveLength(1);
+  });
 });

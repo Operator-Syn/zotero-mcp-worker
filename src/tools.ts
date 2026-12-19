@@ -83,6 +83,22 @@ export const READ_ONLY_HINTS = {
 
 export type ReadToolAnnotations = Readonly<typeof READ_ONLY_HINTS> & { title: string };
 
+/**
+ * The two tools that copy a Zotero file into this Worker's own R2 bucket. They
+ * change nothing in Zotero, but they do write to the server's storage, so the
+ * honest hint is `readOnlyHint: false`: a host that reads "read-only" as "no
+ * confirmation needed" must not be told that a write is a read. Nothing is
+ * destroyed and the same request lands on the same object, hence the rest.
+ */
+export const COPY_HINTS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+export type CopyToolAnnotations = Readonly<typeof COPY_HINTS> & { title: string };
+
 /** Write tools state their own hints; `readOnlyHint` is pinned to false so a write cannot pass as a read. */
 export interface WriteToolAnnotations {
   readonly title: string;
@@ -118,6 +134,27 @@ const MAX_LIMIT = 50;
 // Argument helpers — a bad argument must fail with a message the model can act
 // on, not with a 500.
 // ---------------------------------------------------------------------------
+
+/** A Zotero key by any of the names a model might reach for: the key matters, not its label. */
+const KEY_SYNONYMS = ['key', 'itemKey', 'attachmentKey', 'noteKey'] as const;
+
+/**
+ * Read a key argument under its own name or any synonym. Every tool here takes
+ * exactly one Zotero key, but the schemas name it after what it addresses
+ * (`itemKey`, `attachmentKey`, `noteKey`), and a caller that has just used one
+ * tool reaches for that name in the next — which cost a round trip per mistake
+ * in live testing. Accepting the synonyms removes the trap without changing
+ * what each schema advertises.
+ */
+function requireKey(args: Record<string, unknown>, preferred: string): string {
+  for (const name of [preferred, ...KEY_SYNONYMS]) {
+    const value = args[name];
+    if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  }
+  throw new Error(
+    `"${preferred}" is required and must be a non-empty string (${KEY_SYNONYMS.join(', ')} are accepted as synonyms)`,
+  );
+}
 
 function requireString(args: Record<string, unknown>, name: string): string {
   const value = args[name];
@@ -469,7 +506,7 @@ const getItem: ToolDefinition<ReadToolAnnotations> = {
   },
   async run(env, args, signal) {
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
-    const key = requireString(args, 'key');
+    const key = requireKey(args, 'key');
     const style = styleArg(args, env);
 
     const response = await zget<ZoteroItem & { citation?: string }>(
@@ -627,7 +664,7 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
   },
   async run(env, args, signal) {
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
-    const itemKey = requireString(args, 'itemKey');
+    const itemKey = requireKey(args, 'itemKey');
     const maxChars = optionalInt(args, 'maxChars', 12000, 500, 40000);
 
     let attachmentKey = itemKey;
@@ -820,7 +857,7 @@ const listChildren: ToolDefinition<ReadToolAnnotations> = {
   },
   async run(env, args, signal) {
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
-    const itemKey = requireString(args, 'itemKey');
+    const itemKey = requireKey(args, 'itemKey');
 
     const { data } = await zget<ZoteroItem[]>(
       env,
@@ -895,7 +932,7 @@ const getNote: ToolDefinition<ReadToolAnnotations> = {
   },
   async run(env, args, signal) {
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
-    const noteKey = requireString(args, 'noteKey');
+    const noteKey = requireKey(args, 'noteKey');
     const format = optionalEnum(args, 'format', ['text', 'html'] as const) ?? 'text';
 
     const record = await zget<ZoteroItem>(
@@ -959,7 +996,7 @@ const getAnnotations: ToolDefinition<ReadToolAnnotations> = {
   },
   async run(env, args, signal) {
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
-    const attachmentKey = requireString(args, 'attachmentKey');
+    const attachmentKey = requireKey(args, 'attachmentKey');
 
     const record = await zget<ZoteroItem>(
       env,
@@ -1033,10 +1070,10 @@ function objectFilename(filename: string | null | undefined, fallback: string): 
   return cleaned === '' ? `${fallback}.pdf` : cleaned;
 }
 
-const downloadPdf: ToolDefinition<ReadToolAnnotations> = {
+const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
   name: 'zotero_download_pdf',
   title: 'Store a copy of a Zotero PDF',
-  annotations: { ...READ_ONLY_HINTS, title: 'Store a copy of a Zotero PDF' },
+  annotations: { ...COPY_HINTS, title: 'Store a copy of a Zotero PDF' },
   description:
     "Download a PDF attachment's bytes and store them in the server's own object storage (an R2 bucket), returning the object " +
     'key and byte size instead of the file itself. This changes nothing in Zotero: the library record is untouched and the copy ' +
@@ -1057,7 +1094,7 @@ const downloadPdf: ToolDefinition<ReadToolAnnotations> = {
   },
   async run(env, args, signal) {
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
-    const attachmentKey = requireString(args, 'attachmentKey');
+    const attachmentKey = requireKey(args, 'attachmentKey');
 
     // The record decides whether a download is worth attempting at all: a bad
     // key, a non-attachment, a non-PDF type and a link rather than a stored file
@@ -1175,10 +1212,10 @@ function parseDpiArg(args: Record<string, unknown>): number {
   return parsed;
 }
 
-const pdfPages: ToolDefinition<ReadToolAnnotations> = {
+const pdfPages: ToolDefinition<CopyToolAnnotations> = {
   name: 'zotero_pdf_pages',
   title: 'Render pages of a Zotero PDF as PNGs',
-  annotations: { ...READ_ONLY_HINTS, title: 'Render pages of a Zotero PDF as PNGs' },
+  annotations: { ...COPY_HINTS, title: 'Render pages of a Zotero PDF as PNGs' },
   description:
     "Render selected pages of a PDF attachment as PNG images and store them in the server's own object storage (an R2 bucket), " +
     'returning one line per page with the object key, stored byte size and pixel dimensions — never the image bytes themselves. ' +
@@ -1216,7 +1253,7 @@ const pdfPages: ToolDefinition<ReadToolAnnotations> = {
   },
   async run(env, args, signal) {
     // Arguments first: a bad page list or dpi must cost no request at all.
-    const attachmentKey = requireString(args, 'attachmentKey');
+    const attachmentKey = requireKey(args, 'attachmentKey');
     const pages = parsePagesArg(args);
     const dpi = parseDpiArg(args);
     // Inline answers carry the image in the result, so they take one page only.
@@ -1657,7 +1694,7 @@ const updateCollectionTool: ToolDefinition<WriteToolAnnotations> = {
   },
   async run(env, args, signal) {
     assertWritesEnabled(env);
-    const key = requireString(args, 'key');
+    const key = requireKey(args, 'key');
     const name = optionalString(args, 'name');
     const parentCollection = optionalString(args, 'parentCollection');
     if (name === undefined && parentCollection === undefined) {
@@ -1718,7 +1755,7 @@ const deleteCollectionTool: ToolDefinition<WriteToolAnnotations> = {
   },
   async run(env, args, signal) {
     assertWritesEnabled(env);
-    const key = requireString(args, 'key');
+    const key = requireKey(args, 'key');
     requireConfirm(args, key, 'permanent deletion of a collection');
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
 
