@@ -17,6 +17,7 @@
  */
 
 import { findTool, toolCatalog } from './tools';
+import { singleTenantAccess, type ZoteroAccess } from './zotero';
 
 export const SERVER_INFO = { name: 'zotero-mcp', version: '0.1.0' } as const;
 
@@ -135,7 +136,13 @@ function discover(modern: boolean, id: JsonRpcId): Outcome {
   );
 }
 
-async function dispatch(message: JsonRpcRequest, env: Env, signal: AbortSignal, modern: boolean): Promise<Outcome> {
+async function dispatch(
+  message: JsonRpcRequest,
+  env: Env,
+  signal: AbortSignal,
+  modern: boolean,
+  access?: ZoteroAccess,
+): Promise<Outcome> {
   const isNotification = !('id' in message);
   const id = (message.id ?? null) as JsonRpcId;
   const params = message.params ?? {};
@@ -179,7 +186,9 @@ async function dispatch(message: JsonRpcRequest, env: Env, signal: AbortSignal, 
       }
 
       try {
-        const outcome = await tool.run(env, args, signal);
+        // The deployment path supplies no access and gets the single-tenant
+        // adapter. A tenant deployment passes its own per-request credential in.
+        const outcome = await tool.run(env, args, signal, access ?? singleTenantAccess(env));
         // A tool answers with text, or with content blocks when it has to show
         // the model an image it cannot read as characters.
         const payload = typeof outcome === 'string' ? textResult(outcome) : { content: outcome, isError: false };
@@ -283,7 +292,7 @@ function validateModernHeaders(request: Request, message: JsonRpcRequest): Outco
 }
 
 /** POST /mcp */
-export async function handleMcpPost(request: Request, env: Env): Promise<Response> {
+export async function handleMcpPost(request: Request, env: Env, access?: ZoteroAccess): Promise<Response> {
   let body: unknown;
   try {
     body = await request.json();
@@ -349,7 +358,7 @@ export async function handleMcpPost(request: Request, env: Env): Promise<Respons
 
   const outcomes: Outcome[] = [];
   for (const message of messages) {
-    outcomes.push(await dispatch(message, env, request.signal, modern));
+    outcomes.push(await dispatch(message, env, request.signal, modern, access));
   }
 
   const answers = outcomes.filter((outcome) => outcome.payload !== null);
