@@ -28,6 +28,9 @@
     "vitest": "^4.1.12",
     "wrangler": "^4.100.0"
   },
+  "trustedDependencies": [
+    "bun"
+  ],
   "allowScripts": {
     "esbuild@0.28.2": true,
     "workerd@1.20261216.1": true,
