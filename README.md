@@ -25,7 +25,7 @@ Twenty tools: twelve read, eight write.
 | `zotero_download_pdf`    | Store a copy of a PDF attachment in the server's own R2 bucket; returns the object key and size, never the bytes            |
 | `zotero_pdf_pages`       | Render up to 5 pages of a PDF attachment to PNGs in the server's R2 bucket; `inline` returns one page as an image           |
 | `zotero_citation`        | Render bibliography entries + in-text citations in any CSL style, from the records                                          |
-| `zotero_fulltext`        | Read Zotero's indexed PDF text in windows: `offset` walks a whole paper, truncated answers state the next offset            |
+| `zotero_fulltext`        | Read Zotero's indexed PDF text: the whole text by default, or a window via `maxChars`/`offset`                              |
 | `zotero_collections`     | List collections with keys and item counts                                                                                  |
 | `zotero_tags`            | List tags with item counts, most used first                                                                                 |
 
@@ -35,7 +35,7 @@ Reads issue `GET` only. Ten of the twelve read tools are annotated `readOnlyHint
 
 `zotero_pdf_pages` posts that same PDF to a separate renderer service and stores each rendered page under `pdfs/<library type>-<library id>/<attachmentKey>/pages/page-<n>.png`, reporting one line per page with the object key, the stored byte size and the pixel dimensions. It renders at most 5 pages per call (`pages` is `first` by default, or a comma-separated 1-based list such as `1,3,5`) at 120 dpi by default and 150 at most; it refuses a longer list, a higher dpi and a non-PDF attachment before the renderer is contacted, and distinguishes a renderer that is down (rendering unavailable, `zotero_download_pdf` still works), a token the renderer rejects (a deployment problem) and the renderer's own refusal of the request. Pass `inline: true` for **one** page to receive the PNG as an image content block the model can actually look at — the R2 copy is still written, so the key stays usable, and a multi-page request with `inline` is refused before anything is fetched.
 
-`zotero_fulltext` reads Zotero's stored index rather than re-parsing the PDF, and a paper is often far longer than one answer: the header reports the total characters available, and a truncated window ends with the exact `offset` that continues it. Read a whole paper by calling again with that offset; an offset past the end is refused rather than answered with an empty success.
+`zotero_fulltext` reads Zotero's stored index rather than re-parsing the PDF, and returns the **whole** text by default — a caller asking for a paper gets a paper, not a slice. `maxChars` takes a shorter window and `offset` chooses where it starts; only a document past 200,000 characters is cut, and that cut states the exact offset that continues it. An offset past the end is refused rather than answered with an empty success.
 
 ### Choosing a library
 

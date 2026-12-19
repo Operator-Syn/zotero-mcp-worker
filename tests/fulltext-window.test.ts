@@ -101,4 +101,15 @@ describe('zotero_fulltext windows', () => {
     expect(text).not.toContain('Returning');
     expect(text).not.toContain('truncated');
   });
+
+  it('returns the entire document when no window is asked for', async () => {
+    const text = await read({ itemKey: ATTACHMENT });
+
+    // No maxChars means everything, not a default-sized slice: a caller asking
+    // for a paper should get a paper.
+    expect(text).toContain(MIDDLE);
+    expect(text).toContain(TAIL);
+    expect(text).not.toContain('truncated');
+    expect(text).not.toContain('Returning');
+  });
 });

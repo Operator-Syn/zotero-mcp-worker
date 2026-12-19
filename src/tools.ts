@@ -634,13 +634,18 @@ const citation: ToolDefinition<ReadToolAnnotations> = {
   },
 };
 
+/** Long enough for a whole paper in one answer; the ceiling guards only pathological documents. */
+const MAX_FULLTEXT_CHARS = 200_000;
+
 const fulltext: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_fulltext',
   title: 'Read indexed full text',
   annotations: { ...READ_ONLY_HINTS, title: 'Read indexed full text' },
   description:
     'Read the Zotero-indexed full text of an attachment (usually the PDF) for an item, or of an attachment key directly. ' +
-    'Returns stored text, not a re-parse, and truncates at maxChars with an explicit marker.',
+    'Returns stored text, not a re-parse. By default it returns the ENTIRE text; pass maxChars only to take a window, ' +
+    'and offset to choose where that window starts. A very long document (over 200,000 characters) ends with the offset ' +
+    'that continues it.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -649,8 +654,9 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
       maxChars: {
         type: 'integer',
         minimum: 500,
-        maximum: 40000,
-        description: 'Characters to return from `offset`. Default 12000, 40000 at most.',
+        maximum: 200000,
+        description:
+          'Optional. Omit it to read the whole text; set it only to take a shorter window from `offset`. 200000 at most.',
       },
       offset: {
         type: 'integer',
@@ -665,7 +671,7 @@ const fulltext: ToolDefinition<ReadToolAnnotations> = {
   async run(env, args, signal) {
     const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
     const itemKey = requireKey(args, 'itemKey');
-    const maxChars = optionalInt(args, 'maxChars', 12000, 500, 40000);
+    const maxChars = optionalInt(args, 'maxChars', MAX_FULLTEXT_CHARS, 500, MAX_FULLTEXT_CHARS);
 
     let attachmentKey = itemKey;
     let title: string | null = null;
