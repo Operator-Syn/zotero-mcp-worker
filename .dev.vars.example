@@ -34,3 +34,10 @@ ZOTERO_WRITE_ENABLED=true
 # ZOTERO_MAX_BATCH must never exceed 50, which is the API's per-request cap.
 ZOTERO_MAX_CONCURRENCY=6
 ZOTERO_MAX_BATCH=50
+
+# --- Page rendering ---------------------------------------------------------
+# zotero_pdf_pages posts a PDF to a separate renderer service. RENDER_URL is a
+# plain var in wrangler.jsonc (the renderer's base URL); only the shared secret
+# is a secret. Without both, page rendering refuses and every other tool works.
+# Set it for production with: npx wrangler secret put RENDER_TOKEN
+RENDER_TOKEN=replace-with-the-renderers-x-render-token

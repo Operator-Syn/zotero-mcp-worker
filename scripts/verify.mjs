@@ -45,6 +45,7 @@ const READ_TOOLS = [
   'zotero_get_note',
   'zotero_get_annotations',
   'zotero_download_pdf',
+  'zotero_pdf_pages',
 ];
 
 const WRITE_TOOLS = [
@@ -221,7 +222,7 @@ check(
 
 const unexpectedTools = toolNames.filter((name) => !EXPECTED_TOOLS.includes(name));
 check(
-  'tools/list lists exactly the nineteen documented tools',
+  'tools/list lists exactly the twenty documented tools',
   missingTools.length === 0 && unexpectedTools.length === 0 && toolNames.length === EXPECTED_TOOLS.length,
   [
     `${toolNames.length} tool(s), ${READ_TOOLS.length} read + ${WRITE_TOOLS.length} write expected`,
@@ -232,7 +233,7 @@ check(
 );
 
 // The routing argument is what makes every other check library-specific, so it
-// is asserted as a schema fact on all nineteen tools rather than on a sample.
+// is asserted as a schema fact on all twenty tools rather than on a sample.
 const ignoredLibraryArg = tools.filter((tool) => {
   // zotero_libraries is the discovery tool itself: it takes no arguments, so it
   // is the one exception rather than a tool that forgot the routing argument.

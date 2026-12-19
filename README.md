@@ -10,7 +10,7 @@ So this Worker sits in the middle: it holds a Zotero **Web API** key as a secret
 
 ## Tools
 
-Nineteen tools: eleven read, eight write.
+Twenty tools: twelve read, eight write.
 
 ### Read
 
@@ -23,16 +23,19 @@ Nineteen tools: eleven read, eight write.
 | `zotero_get_note`        | A note's full text: readable plain text by default (`format: text`), or the stored HTML untouched (`format: html`)          |
 | `zotero_get_annotations` | A PDF attachment's highlights and page notes: type, colour, page label/index, quoted text and comment                       |
 | `zotero_download_pdf`    | Store a copy of a PDF attachment in the server's own R2 bucket; returns the object key and size, never the bytes            |
+| `zotero_pdf_pages`       | Render up to 5 pages of a PDF attachment to PNGs in the server's R2 bucket; returns each object key, size and pixel size    |
 | `zotero_citation`        | Render bibliography entries + in-text citations in any CSL style, from the records                                          |
 | `zotero_fulltext`        | Read Zotero's indexed PDF text for an item or attachment, with an explicit truncation marker                                |
 | `zotero_collections`     | List collections with keys and item counts                                                                                  |
 | `zotero_tags`            | List tags with item counts, most used first                                                                                 |
 
-Reads issue `GET` only, and every read tool is annotated `readOnlyHint: true`. `zotero_download_pdf` does store a copy — but in the server's own R2 bucket, keyed `pdfs/<library type>-<library id>/<attachmentKey>/<filename>`; that object is the only thing it writes, and nothing in Zotero changes. It refuses a linked (not imported) file, a non-PDF, bytes over 50 MB, a missing file (`404`) and a key without file read access (`403`), each with its own message, and it reports the stored size rather than returning the bytes.
+Reads issue `GET` only, and every read tool is annotated `readOnlyHint: true`. Two of them also store a copy — but in the server's own R2 bucket, and nothing in Zotero changes. `zotero_download_pdf` keys the whole file `pdfs/<library type>-<library id>/<attachmentKey>/<filename>`; it refuses a linked (not imported) file, a non-PDF, bytes over 50 MB, a missing file (`404`) and a key without file read access (`403`), each with its own message, and it reports the stored size rather than returning the bytes.
+
+`zotero_pdf_pages` posts that same PDF to a separate renderer service and stores each rendered page under `pdfs/<library type>-<library id>/<attachmentKey>/pages/page-<n>.png`, reporting one line per page with the object key, the stored byte size and the pixel dimensions — never the image bytes, which is why the R2 hop exists at all. It renders at most 5 pages per call (`pages` is `first` by default, or a comma-separated 1-based list such as `1,3,5`) at 120 dpi by default and 150 at most; it refuses a longer list, a higher dpi and a non-PDF attachment before the renderer is contacted, and distinguishes a renderer that is down (rendering unavailable, `zotero_download_pdf` still works), a token the renderer rejects (a deployment problem) and the renderer's own refusal of the request.
 
 ### Choosing a library
 
-Every tool takes one optional `library` argument — all nineteen, read and write — so the library is chosen per call instead of being fixed at deploy time:
+Every tool takes one optional `library` argument — all twenty, read and write — so the library is chosen per call instead of being fixed at deploy time:
 
 | `library`                               | Target                                                                                                                |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -68,13 +71,13 @@ Every write tool also takes the shared `library` argument, so a write names its 
 
 **Every modifying request is versioned.** Updates send `If-Unmodified-Since-Version`. Omitting it would be `428` and a stale version is `412`, so a concurrent edit cannot be silently clobbered — the write client re-reads the object and retries once, bounded.
 
-**Writes can be turned off.** Set `ZOTERO_WRITE_ENABLED="false"` and the Worker is read-only again: the eleven read tools keep working and every write tool refuses. That switch is global — no `library` argument can narrow it — and it is the supported setting whenever the key reaches a library whose records you would not want changed.
+**Writes can be turned off.** Set `ZOTERO_WRITE_ENABLED="false"` and the Worker is read-only again: the twelve read tools keep working and every write tool refuses. That switch is global — no `library` argument can narrow it — and it is the supported setting whenever the key reaches a library whose records you would not want changed.
 
 **Annotations mark what is destructive.** See the table above; a permanent delete is distinguishable from a trash without reading the description.
 
 ## Setup
 
-1. **Create a Zotero Web API key** at <https://www.zotero.org/settings/keys> → _Create new private key_. Grant **write** access to every library you want the tools to be able to change: your own library, and each group. A group left at read-only is still listed by `zotero_libraries`, and its writes are then rejected by Zotero rather than by this Worker. A key without any write scope still serves the eleven read tools. Note the numeric **userID** shown on the same page; it is the fallback for `ZOTERO_USER_ID` and the id used to look up groups.
+1. **Create a Zotero Web API key** at <https://www.zotero.org/settings/keys> → _Create new private key_. Grant **write** access to every library you want the tools to be able to change: your own library, and each group. A group left at read-only is still listed by `zotero_libraries`, and its writes are then rejected by Zotero rather than by this Worker. A key without any write scope still serves the twelve read tools. Note the numeric **userID** shown on the same page; it is the fallback for `ZOTERO_USER_ID` and the id used to look up groups.
 2. **Note the ids you will address.** Your own library → your userID, or just `user`. A group → `/groups` in the API; the group `id` is the numeric one, not the name. Once the key works, `zotero_libraries` lists both, which is the simplest way to see what a key can actually reach.
 3. **Install and set secrets:**
 
@@ -84,10 +87,13 @@ cp .dev.vars.example .dev.vars     # for local dev, then edit
 npx wrangler login                 # once
 npx wrangler secret put ZOTERO_API_KEY
 npx wrangler secret put MCP_AUTH_TOKEN   # openssl rand -hex 32
+npx wrangler secret put RENDER_TOKEN     # the page renderer's X-Render-Token
 ```
 
+`RENDER_URL` (the renderer's base URL) is a plain var in `wrangler.jsonc`, not a secret. Without the URL and the secret, `zotero_pdf_pages` refuses with a message naming both and everything else keeps working.
+
 4. **Set the default library in `wrangler.jsonc`** if you want one (`ZOTERO_LIBRARY_TYPE` = `group` or `user`, `ZOTERO_LIBRARY_ID` = the numeric id); leave both unset and the default is the account's own library. `ZOTERO_USER_ID` is optional and only matters when the account id cannot be discovered from the key. Write support, write concurrency and batch size sit next to them: `ZOTERO_WRITE_ENABLED`, `ZOTERO_MAX_CONCURRENCY`, `ZOTERO_MAX_BATCH`. Then `npm run cf-typegen` if the bindings changed.
-5. **Create the PDF bucket** that `zotero_download_pdf` stores copies in: `npx wrangler r2 bucket create zotero-mcp-pdfs`. `wrangler.jsonc` binds it as `PDF_BUCKET`; the binding names a bucket that must already exist, it does not create one.
+5. **Create the PDF bucket** that `zotero_download_pdf` and `zotero_pdf_pages` store copies in: `npx wrangler r2 bucket create zotero-mcp-pdfs`. `wrangler.jsonc` binds it as `PDF_BUCKET`; the binding names a bucket that must already exist, it does not create one. Whole files land under `<attachmentKey>/<filename>` and rendered pages under `<attachmentKey>/pages/page-<n>.png`.
 
 ## Checks
 
@@ -100,9 +106,9 @@ npm run verify:write  # CRUDL round trip; mutates a real library, see below
 npm run check         # typecheck + lint + tests
 ```
 
-`npm test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/item-detail.test.ts` covers the children, note and annotation reads; `tests/pdf.test.ts` covers the PDF download and the R2 object it stores; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary.
+`npm test` runs in workerd via `@cloudflare/vitest-plugin`, so a passing suite means the Worker itself answered. `tests/shape.test.ts` covers the formatting helpers; `tests/item-detail.test.ts` covers the children, note and annotation reads; `tests/pdf.test.ts` covers the PDF download and the R2 object it stores; `tests/pdf-pages.test.ts` covers page rendering, the R2 objects it stores and every refusal, stubbing Zotero and the renderer as two different hosts so a test can prove the renderer was never contacted; `tests/mcp.test.ts` drives the real request path through `SELF.fetch` and stubs Zotero at the global `fetch` boundary.
 
-`scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration and the routing surface: the tool list must be exactly the nineteen documented tools, every one must declare `library` as an optional string, and `zotero_libraries` must list at least the account library with a permissions block.
+`scripts/verify.mjs` is the end-to-end check against real library data, and it is the only read-side check that proves the Zotero integration and the routing surface: the tool list must be exactly the twenty documented tools, every one must declare `library` as an optional string, and `zotero_libraries` must list at least the account library with a permissions block.
 
 `scripts/verify-write.mjs` is the write-side equivalent: it creates an item under a unique `verif…` title prefix, reads it back, updates it, confirms the update landed, trashes it, confirms it is gone from search, restores it, confirms it is live again, then trashes and permanently deletes it — plus a collection create/rename/delete round trip. It also asserts the two safety properties that matter: a mismatched `confirm` is refused, and a refused delete leaves the item in place.
 

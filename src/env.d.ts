@@ -7,6 +7,8 @@ declare global {
   interface Env {
     ZOTERO_API_KEY: string;
     MCP_AUTH_TOKEN: string;
+    /** The page renderer's `X-Render-Token`. Set with `wrangler secret put RENDER_TOKEN`. */
+    RENDER_TOKEN: string;
   }
 }
 

@@ -1,12 +1,13 @@
 /**
- * Tool definitions and handlers. The eleven read tools only ever GET from
- * Zotero — one of them also stores a copy in the server's R2 bucket, which
+ * Tool definitions and handlers. The twelve read tools only ever GET from
+ * Zotero — two of them also store copies in the server's R2 bucket, which
  * changes nothing upstream. The eight write tools never call fetch themselves:
  * every mutation goes through the write client in ./zotero, and every write is
  * read back before it is reported. Every tool resolves its target library once
  * (the optional `library` argument) and passes it explicitly to each client call.
  */
 
+import { DEFAULT_RENDER_DPI, MAX_RENDER_DPI, MAX_RENDER_PAGES, renderPdfPages } from './render';
 import {
   authorYear,
   clip,
@@ -1082,6 +1083,166 @@ const downloadPdf: ToolDefinition<ReadToolAnnotations> = {
 };
 
 // ---------------------------------------------------------------------------
+// Page rendering. The PDF is read through the same client as the download and
+// posted to the separate renderer; the PNGs are stored under the download's
+// namespace. A tool returns keys and sizes, never image bytes: the R2 hop is
+// the whole point, since a base64 PNG would not fit a tool response.
+// ---------------------------------------------------------------------------
+
+/**
+ * `pages` as the renderer wants it: the literal `first`, or 1-based numbers.
+ * Every refusal here happens before the PDF is fetched, let alone rendered.
+ */
+function parsePagesArg(args: Record<string, unknown>): string {
+  const value = optionalString(args, 'pages');
+  const raw = (value ?? 'first').toLowerCase();
+  if (raw === 'first') return 'first';
+
+  const accepted = `"first" or a comma-separated list of 1-based page numbers such as "1,3,5"`;
+  const parts = raw.split(',').map((part) => part.trim());
+  if (parts.some((part) => !/^\d+$/.test(part) || Number(part) < 1)) {
+    throw new Error(`"pages" must be ${accepted} (got "${value ?? ''}").`);
+  }
+
+  const numbers = parts.map(Number);
+  const duplicate = numbers.find((page, index) => numbers.indexOf(page) !== index);
+  if (duplicate !== undefined) {
+    throw new Error(`"pages" names page ${duplicate} twice; each page is rendered once per call.`);
+  }
+  if (numbers.length > MAX_RENDER_PAGES) {
+    throw new Error(
+      `"pages" asks for ${numbers.length} pages; at most ${MAX_RENDER_PAGES} are rendered per call. ` +
+        'Ask for a few and call again for the rest — nothing was rendered, so nothing was stored.',
+    );
+  }
+  return numbers.join(',');
+}
+
+/** `dpi` bounded by the renderer's own ceiling, refused by name rather than clamped silently. */
+function parseDpiArg(args: Record<string, unknown>): number {
+  const value = args.dpi;
+  if (value === undefined || value === null) return DEFAULT_RENDER_DPI;
+  const parsed = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+    throw new Error(`"dpi" must be a whole number of dots per inch, at least 1 (got "${String(value)}").`);
+  }
+  if (parsed > MAX_RENDER_DPI) {
+    throw new Error(
+      `"dpi" is ${parsed}; the renderer's cap is ${MAX_RENDER_DPI} dpi. Ask for ${MAX_RENDER_DPI} or less.`,
+    );
+  }
+  return parsed;
+}
+
+const pdfPages: ToolDefinition<ReadToolAnnotations> = {
+  name: 'zotero_pdf_pages',
+  title: 'Render pages of a Zotero PDF as PNGs',
+  annotations: { ...READ_ONLY_HINTS, title: 'Render pages of a Zotero PDF as PNGs' },
+  description:
+    "Render selected pages of a PDF attachment as PNG images and store them in the server's own object storage (an R2 bucket), " +
+    'returning one line per page with the object key, stored byte size and pixel dimensions — never the image bytes themselves. ' +
+    `At most ${MAX_RENDER_PAGES} pages per call (\`pages\` is "first", the default, or a comma-separated 1-based list such as "1,3,5"), ` +
+    `at ${DEFAULT_RENDER_DPI} dpi by default, ${MAX_RENDER_DPI} at most. The keys are deterministic, so rendering the same page again ` +
+    "overwrites the same object. This changes nothing in Zotero: only the server's own storage. Refuses more than " +
+    `${MAX_RENDER_PAGES} pages, a dpi over ${MAX_RENDER_DPI}, a non-PDF attachment, and each renderer failure with its own message ` +
+    "(unavailable, token rejected, or the renderer's own complaint).",
+  inputSchema: {
+    type: 'object',
+    properties: {
+      library: LIBRARY_SCHEMA,
+      attachmentKey: {
+        type: 'string',
+        description: 'Key of the PDF attachment item (itemType attachment), from zotero_list_children.',
+      },
+      pages: {
+        type: 'string',
+        description: `"first" (default), or comma-separated 1-based page numbers, at most ${MAX_RENDER_PAGES} per call, e.g. "1,3,5".`,
+      },
+      dpi: {
+        type: 'integer',
+        description: `Resolution in dots per inch: ${DEFAULT_RENDER_DPI} by default, ${MAX_RENDER_DPI} at most.`,
+        minimum: 1,
+        maximum: MAX_RENDER_DPI,
+      },
+    },
+    required: ['attachmentKey'],
+    additionalProperties: false,
+  },
+  async run(env, args, signal) {
+    // Arguments first: a bad page list or dpi must cost no request at all.
+    const attachmentKey = requireString(args, 'attachmentKey');
+    const pages = parsePagesArg(args);
+    const dpi = parseDpiArg(args);
+    const library = await resolveLibrary(env, optionalString(args, 'library'), signal);
+
+    // The record decides whether a render is worth attempting: a bad key, a
+    // non-attachment and a non-PDF type are reported here, before any bytes move.
+    const record = await zget<ZoteroItem>(
+      env,
+      library,
+      `/items/${encodeURIComponent(attachmentKey)}`,
+      { include: 'data' },
+      signal,
+    );
+    const data: ZoteroItemData = record.data.data;
+    if (!data || typeof data.itemType !== 'string') {
+      throw new Error(
+        `${attachmentKey} did not return an item record — pass a PDF attachment key from zotero_list_children`,
+      );
+    }
+    if (data.itemType !== 'attachment') {
+      throw new Error(
+        `${attachmentKey} is a ${data.itemType}, not an attachment. Call zotero_list_children with a parent item key to find ` +
+          'its attachment keys, then pass a PDF attachment key here.',
+      );
+    }
+    const label = data.filename ?? data.title ?? attachmentKey;
+    if (!(data.contentType ?? '').toLowerCase().includes('pdf')) {
+      throw new Error(
+        `Refused (415 unsupported media type): ${attachmentKey} (${label}) is ` +
+          `${data.contentType ? `"${data.contentType}"` : 'of unknown content type'}, not a PDF. Nothing was rendered.`,
+      );
+    }
+
+    // Same reader as the download: the 50 MB cap, the PDF signature and the
+    // link/404/403 cases all come from zgetFile, so there is one file path.
+    const file = await zgetFile(env, library, attachmentKey, signal);
+    const rendered = await renderPdfPages(env, file.bytes, pages, dpi, signal);
+
+    const prefix = `pdfs/${library.type}-${library.id}/${attachmentKey}/pages`;
+    const lines: string[] = [];
+    for (const page of rendered.pages) {
+      const objectKey = `${prefix}/page-${page.page}.png`;
+      await env.PDF_BUCKET.put(objectKey, page.png, {
+        httpMetadata: { contentType: 'image/png' },
+        customMetadata: {
+          library: `${library.type}-${library.id}`,
+          attachmentKey,
+          page: String(page.page),
+          dpi: String(dpi),
+        },
+      });
+
+      // A put is not confirmation: head() the object and report the stored
+      // size, exactly as the PDF download does.
+      const stored = await env.PDF_BUCKET.head(objectKey);
+      if (stored === null) {
+        throw new Error(`The upload reported success but ${objectKey} is not readable back — treat it as missing.`);
+      }
+      lines.push(`page ${page.page} → ${objectKey} — ${stored.size} bytes, ${page.width}x${page.height} px`);
+    }
+
+    const total = rendered.pageCount === 1 ? '1 page' : `${rendered.pageCount} pages`;
+    const count = rendered.pages.length === 1 ? '1 page' : `${rendered.pages.length} pages`;
+    return [
+      `Rendered ${count} of ${label} at ${dpi} dpi (the PDF has ${total}).`,
+      ...lines,
+      "These PNGs are copies in the server's R2 bucket, retrievable by those keys; nothing in Zotero changed.",
+    ].join('\n');
+  },
+};
+
+// ---------------------------------------------------------------------------
 // Write tools. Each one: kill switch -> validate -> (confirm) -> write through
 // the client -> read back -> report. None of them calls fetch itself.
 // ---------------------------------------------------------------------------
@@ -1522,6 +1683,7 @@ export const TOOLS: ToolDefinition[] = [
   getNote,
   getAnnotations,
   downloadPdf,
+  pdfPages,
 ];
 
 export function findTool(name: string): ToolDefinition | undefined {

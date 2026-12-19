@@ -19,6 +19,10 @@ export default defineConfig({
         compatibilityDate: '2026-08-22',
         bindings: {
           ZOTERO_API_KEY: 'test-zotero-key',
+          // The renderer is a separate HTTP service; both its URL and secret are
+          // bound here so a test never depends on (or calls) the deployed one.
+          RENDER_URL: 'https://pdf-render.example',
+          RENDER_TOKEN: 'test-render-token',
         },
       },
     }),

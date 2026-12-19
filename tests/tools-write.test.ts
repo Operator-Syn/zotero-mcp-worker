@@ -89,7 +89,7 @@ beforeEach(() => {
 });
 
 describe('catalogue', () => {
-  it('lists the six original reads, then zotero_libraries, then the eight write tools, then the item-detail reads', () => {
+  it('lists the six original reads, then zotero_libraries, then the eight write tools, then the item-detail and PDF reads', () => {
     expect(TOOLS.map((t) => t.name)).toEqual([
       'zotero_search',
       'zotero_get_item',
@@ -103,11 +103,12 @@ describe('catalogue', () => {
       'zotero_get_note',
       'zotero_get_annotations',
       'zotero_download_pdf',
+      'zotero_pdf_pages',
     ]);
   });
 
   it('every tool except zotero_libraries declares an optional string `library`', () => {
-    expect(TOOLS).toHaveLength(19);
+    expect(TOOLS).toHaveLength(20);
     for (const t of TOOLS) {
       const schema = t.inputSchema as { properties: Record<string, { type?: string }>; required?: string[] };
       if (t.name === 'zotero_libraries') {
