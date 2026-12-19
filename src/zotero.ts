@@ -8,6 +8,8 @@
  * Docs: https://www.zotero.org/support/dev/web_api/v3/basics
  */
 
+import { type ReachAccess, type ReachGroup, resolveReach } from './reach';
+
 const API_ORIGIN = 'https://api.zotero.org';
 const API_VERSION = '3';
 
@@ -46,6 +48,70 @@ export interface LibraryInfo extends LibraryTarget {
   permissions: LibraryPermissions;
 }
 
+/**
+ * The credential for one call. Built per request and never stored: the
+ * plaintext key lives only as long as the request that carries it.
+ */
+export interface ZoteroAccess {
+  /**
+   * `tenant` resolves a library only through `reach`. `single-tenant` is the
+   * deployment adapter, the only path that reads the deployment key and the
+   * only one where the deployment default can apply.
+   */
+  mode: 'tenant' | 'single-tenant';
+  /** The Zotero Web API key. Never logged, never cached, never returned. */
+  apiKey: string;
+  /** Cache identity: the tenant, never the key and never a library name. */
+  tenantId: string;
+  /** Credential version; changes when the stored credential is replaced or rotated. */
+  keyVersion: number;
+  /**
+   * Deployment write concurrency carried for this call, so the batched client
+   * never reaches back into `env`. The single-tenant adapter reads
+   * ZOTERO_MAX_CONCURRENCY; a tenant request carries the same deployment value.
+   */
+  writeConcurrency?: number;
+  /**
+   * Tenant mode only: what this key can actually reach, as `/keys/current` and
+   * `/users/<id>/groups` reported it. Library resolution uses this and nothing
+   * else.
+   */
+  reach?: { userID: string; access: ReachAccess; groups: ReachGroup[] };
+}
+
+/** A per-request credential, or `Env` on the single-tenant deployment path (and its tests). */
+export type ZoteroCredential = ZoteroAccess | Env;
+
+const SINGLE_TENANT_ID = 'single-tenant';
+
+function requireApiKey(access: ZoteroAccess): string {
+  if (!access.apiKey) throw new Error('ZOTERO_API_KEY is not configured on this Worker');
+  return access.apiKey;
+}
+
+/**
+ * The single-tenant adapter. This is the only place the deployment's
+ * `ZOTERO_API_KEY` is read; every request above it carries a `ZoteroAccess`.
+ */
+export function singleTenantAccess(env: Env): ZoteroAccess {
+  return {
+    mode: 'single-tenant',
+    apiKey: String(env.ZOTERO_API_KEY ?? ''),
+    tenantId: SINGLE_TENANT_ID,
+    keyVersion: 0,
+    writeConcurrency: resolveWriteConcurrency(env),
+  };
+}
+
+function isAccess(value: ZoteroCredential): value is ZoteroAccess {
+  return typeof (value as ZoteroAccess).apiKey === 'string' && typeof (value as ZoteroAccess).tenantId === 'string';
+}
+
+/** `Env` is accepted only on the single-tenant path; a tenant call always supplies its own access. */
+function accessFrom(credential: ZoteroCredential): ZoteroAccess {
+  return isAccess(credential) ? credential : singleTenantAccess(credential);
+}
+
 /** `/groups/<id>` or `/users/<id>`, validated so a typo fails loudly. */
 export function libraryPrefix(target: LibraryTarget): string {
   if (target.type !== 'group' && target.type !== 'user') {
@@ -62,15 +128,14 @@ export function libraryPrefix(target: LibraryTarget): string {
  * Total-Results header (null when the endpoint does not report one).
  */
 export async function zget<T>(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   path: string,
   params: Record<string, string | number | undefined> = {},
   signal?: AbortSignal,
 ): Promise<ZoteroResponse<T>> {
-  if (!env.ZOTERO_API_KEY) {
-    throw new Error('ZOTERO_API_KEY is not configured on this Worker');
-  }
+  const access = accessFrom(credential);
+  const apiKey = requireApiKey(access);
 
   const url = new URL(API_ORIGIN + libraryPrefix(library) + path);
   for (const [name, value] of Object.entries(params)) {
@@ -81,7 +146,7 @@ export async function zget<T>(
     method: 'GET',
     headers: {
       'Zotero-API-Version': API_VERSION,
-      'Zotero-API-Key': env.ZOTERO_API_KEY,
+      'Zotero-API-Key': apiKey,
       Accept: 'application/json',
     },
     signal: signal ?? null,
@@ -177,21 +242,19 @@ async function readBounded(response: Response, key: string): Promise<Uint8Array>
  * as themselves, not as an empty body.
  */
 export async function zgetFile(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   key: string,
   signal?: AbortSignal,
 ): Promise<ZoteroFile> {
-  if (!env.ZOTERO_API_KEY) {
-    throw new Error('ZOTERO_API_KEY is not configured on this Worker');
-  }
+  const apiKey = requireApiKey(accessFrom(credential));
 
   const url = `${API_ORIGIN}${libraryPrefix(library)}/items/${encodeURIComponent(key)}/file`;
   const response = await fetch(url, {
     method: 'GET',
     headers: {
       'Zotero-API-Version': API_VERSION,
-      'Zotero-API-Key': env.ZOTERO_API_KEY,
+      'Zotero-API-Key': apiKey,
       Accept: 'application/pdf',
     },
     signal: signal ?? null,
@@ -235,6 +298,8 @@ export async function zgetFile(
 // ---------------------------------------------------------------------------
 
 const LIBRARY_CACHE_TTL_MS = 60_000;
+/** Bound the module-scope map: one entry per tenant credential seen in the last minute. */
+const MAX_METADATA_CACHE_ENTRIES = 256;
 
 interface KeyAccess {
   user?: { library?: boolean; files?: boolean; notes?: boolean; write?: boolean };
@@ -248,26 +313,49 @@ interface AccountMetadata {
   groups: { id: string; name: string }[];
 }
 
-let metadataCache: { apiKey: string; expires: number; promise: Promise<AccountMetadata> } | null = null;
+interface MetadataCacheEntry {
+  /** SHA-256 of the key, so a module-scope map never holds the key itself. */
+  fingerprint: string;
+  expires: number;
+  promise: Promise<AccountMetadata>;
+}
+
+const metadataCache = new Map<string, MetadataCacheEntry>();
 
 /** Drop the cached account/group metadata (tests, or after changing key access). */
 export function clearLibraryCache(): void {
-  metadataCache = null;
+  metadataCache.clear();
 }
 
-async function zotJson<T>(env: Env, path: string, signal?: AbortSignal): Promise<T> {
+/** Cache identity: tenant + credential version. Never the key, never a library name. */
+function metadataCacheKey(access: ZoteroAccess): string {
+  return `${access.tenantId}\u0000${access.keyVersion}`;
+}
+
+async function keyFingerprint(apiKey: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(apiKey));
+  let hex = '';
+  for (const byte of new Uint8Array(digest)) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
+async function zotJson<T>(access: ZoteroAccess, path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(API_ORIGIN + path, {
     method: 'GET',
-    headers: { 'Zotero-API-Version': API_VERSION, 'Zotero-API-Key': env.ZOTERO_API_KEY, Accept: 'application/json' },
+    headers: {
+      'Zotero-API-Version': API_VERSION,
+      'Zotero-API-Key': requireApiKey(access),
+      Accept: 'application/json',
+    },
     signal: signal ?? null,
   });
   if (!response.ok) throw new ZoteroError(response.status, (await response.text()).slice(0, 400));
   return (await response.json()) as T;
 }
 
-async function fetchMetadata(env: Env, signal?: AbortSignal): Promise<AccountMetadata> {
+async function fetchMetadata(access: ZoteroAccess, signal?: AbortSignal): Promise<AccountMetadata> {
   const key = await zotJson<{ userID?: number | string; username?: string; access?: KeyAccess }>(
-    env,
+    access,
     '/keys/current',
     signal,
   );
@@ -276,7 +364,7 @@ async function fetchMetadata(env: Env, signal?: AbortSignal): Promise<AccountMet
   }
   const userID = String(key.userID);
   const groups = await zotJson<{ id: number | string; data?: { name?: string } }[]>(
-    env,
+    access,
     `/users/${userID}/groups?limit=100`,
     signal,
   );
@@ -289,21 +377,30 @@ async function fetchMetadata(env: Env, signal?: AbortSignal): Promise<AccountMet
 }
 
 /**
- * Cached for 60s; concurrent callers share one in-flight fetch. The shared
- * fetch is deliberately not tied to any one caller's AbortSignal, so one
+ * Cached for 60s per tenant credential; concurrent callers share one in-flight
+ * fetch. The key is `tenantId` + `keyVersion` and the entry stores a
+ * fingerprint, never the key, so two tenants can never share metadata. The
+ * shared fetch is deliberately not tied to any one caller's AbortSignal, so one
  * cancelled request cannot fail the others; a failure is never cached.
  */
-function accountMetadata(env: Env): Promise<AccountMetadata> {
-  if (!env.ZOTERO_API_KEY) return Promise.reject(new Error('ZOTERO_API_KEY is not configured on this Worker'));
+async function accountMetadata(access: ZoteroAccess): Promise<AccountMetadata> {
+  const cacheKey = metadataCacheKey(access);
+  const fingerprint = await keyFingerprint(requireApiKey(access));
   const now = Date.now();
-  if (metadataCache && metadataCache.apiKey === env.ZOTERO_API_KEY && metadataCache.expires > now) {
-    return metadataCache.promise;
+  const cached = metadataCache.get(cacheKey);
+  if (cached !== undefined && cached.fingerprint === fingerprint && cached.expires > now) {
+    return cached.promise;
   }
-  const promise = fetchMetadata(env);
-  const entry = { apiKey: env.ZOTERO_API_KEY, expires: now + LIBRARY_CACHE_TTL_MS, promise };
-  metadataCache = entry;
+
+  const promise = fetchMetadata(access);
+  const entry: MetadataCacheEntry = { fingerprint, expires: now + LIBRARY_CACHE_TTL_MS, promise };
+  if (!metadataCache.has(cacheKey) && metadataCache.size >= MAX_METADATA_CACHE_ENTRIES) {
+    const oldest = metadataCache.keys().next().value;
+    if (oldest !== undefined) metadataCache.delete(oldest);
+  }
+  metadataCache.set(cacheKey, entry);
   promise.catch(() => {
-    if (metadataCache === entry) metadataCache = null;
+    if (metadataCache.get(cacheKey) === entry) metadataCache.delete(cacheKey);
   });
   return promise;
 }
@@ -329,8 +426,8 @@ function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 }
 
 /** The account's own library, plus every group the key can reach, with the key's permissions for each. */
-export async function listLibraries(env: Env, signal?: AbortSignal): Promise<LibraryInfo[]> {
-  const meta = await withSignal(accountMetadata(env), signal);
+export async function listLibraries(credential: ZoteroCredential, signal?: AbortSignal): Promise<LibraryInfo[]> {
+  const meta = await withSignal(accountMetadata(accessFrom(credential)), signal);
   const user = meta.access.user ?? {};
   const out: LibraryInfo[] = [
     {
@@ -359,13 +456,18 @@ export async function listLibraries(env: Env, signal?: AbortSignal): Promise<Lib
 
 const USER_SELECTORS = new Set(['user', 'mine', 'me', '0']);
 
+// ---------------------------------------------------------------------------
+// Single-tenant resolver. This is the only code that may consult the
+// deployment default; the tenant path below cannot reach it.
+// ---------------------------------------------------------------------------
+
 /**
  * The deployment default. ZOTERO_LIBRARY_TYPE/ZOTERO_LIBRARY_ID, when set,
  * are used with no network call (a half-set or malformed pair fails loudly);
  * when both are absent the default is the account's own library (ZOTERO_USER_ID
  * when configured, otherwise looked up from the key).
  */
-export async function defaultLibrary(env: Env, signal?: AbortSignal): Promise<LibraryTarget> {
+async function defaultLibrary(env: Env, access: ZoteroAccess, signal?: AbortSignal): Promise<LibraryTarget> {
   const type = String(env.ZOTERO_LIBRARY_TYPE ?? '')
     .trim()
     .toLowerCase();
@@ -374,7 +476,7 @@ export async function defaultLibrary(env: Env, signal?: AbortSignal): Promise<Li
     // ZOTERO_USER_ID is optional: only needed when the account id cannot be discovered from the key.
     const configured = String(env.ZOTERO_USER_ID ?? '').trim();
     if (/^\d+$/.test(configured)) return { type: 'user', id: configured };
-    const meta = await withSignal(accountMetadata(env), signal);
+    const meta = await withSignal(accountMetadata(access), signal);
     return { type: 'user', id: meta.userID, name: meta.username };
   }
   if (type !== 'group' && type !== 'user') {
@@ -393,17 +495,23 @@ function describeLibraries(libraries: LibraryInfo[]): string {
 }
 
 /**
- * Turn a model-supplied selector into a library. Empty -> deployment default;
- * user/mine/me/0 -> the account's library; digits -> the account id (user) or a
- * group id (accepted even if unlisted, since access may be granted later);
- * otherwise a group name, exact then unique substring, case-insensitive.
+ * Turn a model-supplied selector into a library on the single-tenant
+ * deployment. Empty -> deployment default; user/mine/me/0 -> the account's
+ * library; digits -> the account id (user) or a group id (accepted even if
+ * unlisted, since access may be granted later); otherwise a group name, exact
+ * then unique substring, case-insensitive.
  */
-export async function resolveLibrary(env: Env, selector?: string, signal?: AbortSignal): Promise<LibraryTarget> {
+async function resolveSingleTenantTarget(
+  env: Env,
+  access: ZoteroAccess,
+  selector?: string,
+  signal?: AbortSignal,
+): Promise<LibraryTarget> {
   const raw = (selector ?? '').trim();
-  if (raw === '') return defaultLibrary(env, signal);
+  if (raw === '') return defaultLibrary(env, access, signal);
 
   const lower = raw.toLowerCase();
-  const meta = await withSignal(accountMetadata(env), signal);
+  const meta = await withSignal(accountMetadata(access), signal);
   const own: LibraryTarget = { type: 'user', id: meta.userID, name: meta.username };
 
   if (USER_SELECTORS.has(lower)) return own;
@@ -416,12 +524,69 @@ export async function resolveLibrary(env: Env, selector?: string, signal?: Abort
   const [only] = matches;
   if (matches.length === 1 && only) return { type: 'group', id: only.id, name: only.name };
 
-  const available = describeLibraries(await listLibraries(env, signal));
+  const available = describeLibraries(await listLibraries(access, signal));
   throw new Error(
     matches.length > 1
       ? `Library "${raw}" is ambiguous (matches ${matches.map((g) => `"${g.name}"`).join(', ')}). Available libraries: ${available}`
       : `No library matches "${raw}". Available libraries: ${available}`,
   );
+}
+
+/** Single-tenant entry point, unchanged for the deployment path and its tests. */
+export async function resolveLibrary(env: Env, selector?: string, signal?: AbortSignal): Promise<LibraryTarget> {
+  return resolveSingleTenantTarget(env, singleTenantAccess(env), selector, signal);
+}
+
+// ---------------------------------------------------------------------------
+// Per-request resolution. Tenant mode is decided by reach.ts and by nothing
+// else: there is no import of the single-tenant resolver above.
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve a model-supplied selector for one request. In tenant mode only
+ * `access.reach` decides: the deployment default, an unlisted numeric group id
+ * and membership-based name lookup have no path here. A refusal is thrown
+ * before any Zotero request is attempted.
+ */
+export async function resolveTarget(
+  env: Env,
+  access: ZoteroAccess,
+  selector?: string,
+  signal?: AbortSignal,
+): Promise<LibraryTarget> {
+  if (access.mode === 'tenant') {
+    const reach = access.reach;
+    if (reach === undefined) {
+      throw new Error('Tenant access is missing its reachable set; refusing to resolve a library');
+    }
+    const result = resolveReach({ userID: reach.userID, access: reach.access, groups: reach.groups, selector });
+    if (!result.ok) throw new Error(result.error);
+    const { type, id, name } = result.target;
+    return name === undefined ? { type, id } : { type, id, name };
+  }
+  return resolveSingleTenantTarget(env, access, selector, signal);
+}
+
+/**
+ * What an omitted `library` means, for the [default] marker in
+ * zotero_libraries. Tenant mode answers from `reach` and returns undefined when
+ * the key does not grant the account's own library; it never consults the
+ * deployment default.
+ */
+export async function implicitLibrary(
+  env: Env,
+  access: ZoteroAccess,
+  signal?: AbortSignal,
+): Promise<LibraryTarget | undefined> {
+  if (access.mode === 'tenant') {
+    const reach = access.reach;
+    if (reach === undefined) return undefined;
+    const result = resolveReach({ userID: reach.userID, access: reach.access, groups: reach.groups });
+    if (!result.ok) return undefined;
+    const { type, id, name } = result.target;
+    return name === undefined ? { type, id } : { type, id, name };
+  }
+  return resolveSingleTenantTarget(env, access, undefined, signal);
 }
 
 // ---------------------------------------------------------------------------
@@ -523,7 +688,7 @@ export class UncertainOutcome extends Error {
  * A `Backoff` header delays the return so the next request waits.
  */
 export async function zsend(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   method: WriteMethod,
   path: string,
@@ -532,9 +697,8 @@ export async function zsend(
   signal?: AbortSignal,
   options?: { authoritativeVersion?: boolean },
 ): Promise<WriteResponse> {
-  if (!env.ZOTERO_API_KEY) {
-    throw new Error('ZOTERO_API_KEY is not configured on this Worker');
-  }
+  const access = accessFrom(credential);
+  const apiKey = requireApiKey(access);
 
   const url = API_ORIGIN + libraryPrefix(library) + path;
   let currentVersion = version;
@@ -549,7 +713,7 @@ export async function zsend(
   for (let attempt = 1; ; attempt++) {
     const headers: Record<string, string> = {
       'Zotero-API-Version': API_VERSION,
-      'Zotero-API-Key': env.ZOTERO_API_KEY,
+      'Zotero-API-Key': apiKey,
       Accept: 'application/json',
     };
     if (currentVersion !== undefined) headers['If-Unmodified-Since-Version'] = String(currentVersion);
@@ -594,7 +758,7 @@ export async function zsend(
     // A POST has no existing object to re-read; a caller-supplied version is a
     // guard the caller wants enforced, so a conflict is reported, not papered over.
     if (response.status === 412 && method !== 'POST' && currentVersion !== undefined && !versionIsAuthoritative) {
-      currentVersion = await readVersion(env, library, path, signal);
+      currentVersion = await readVersion(access, library, path, signal);
       await jitter(signal);
       continue;
     }
@@ -604,8 +768,13 @@ export async function zsend(
 }
 
 /** Current `version` of an object, trashed or not. */
-async function readVersion(env: Env, library: LibraryTarget, path: string, signal?: AbortSignal): Promise<number> {
-  const { data } = await zget<{ version?: number }>(env, library, path, { includeTrashed: 1 }, signal);
+async function readVersion(
+  access: ZoteroAccess,
+  library: LibraryTarget,
+  path: string,
+  signal?: AbortSignal,
+): Promise<number> {
+  const { data } = await zget<{ version?: number }>(access, library, path, { includeTrashed: 1 }, signal);
   if (typeof data.version !== 'number') throw new Error(`Zotero did not report a version for ${path}`);
   return data.version;
 }
@@ -687,17 +856,18 @@ interface MultiWriteResult {
 }
 
 async function createObjects(
-  env: Env,
+  access: ZoteroAccess,
   library: LibraryTarget,
   path: string,
   drafts: unknown[],
   signal?: AbortSignal,
 ): Promise<CreateOutcome> {
   const chunks = chunk(drafts, CHUNK_SIZE);
-  const outcomes = await mapLimit(chunks, resolveWriteConcurrency(env), async (objects, c): Promise<CreateOutcome> => {
+  const concurrency = access.writeConcurrency ?? DEFAULT_CONCURRENCY;
+  const outcomes = await mapLimit(chunks, concurrency, async (objects, c): Promise<CreateOutcome> => {
     const offset = c * CHUNK_SIZE;
     try {
-      const { json } = await zsend(env, library, 'POST', path, objects, undefined, signal);
+      const { json } = await zsend(access, library, 'POST', path, objects, undefined, signal);
       const result = (json ?? {}) as MultiWriteResult;
       const created = Object.entries(result.success ?? {}).map(([i, key]) => ({ index: offset + Number(i), key }));
       const failed = Object.entries(result.failed ?? {}).map(([i, f]) => ({
@@ -724,18 +894,18 @@ async function createObjects(
 }
 
 export async function createItems(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   drafts: Record<string, unknown>[],
   signal?: AbortSignal,
 ): Promise<CreateOutcome> {
   assertCap(drafts.length, 'items');
-  return createObjects(env, library, '/items', drafts, signal);
+  return createObjects(accessFrom(credential), library, '/items', drafts, signal);
 }
 
 /** PATCH each object behind the pool; a missing version is fetched first. */
 async function patchEach(
-  env: Env,
+  access: ZoteroAccess,
   library: LibraryTarget,
   collection: 'items' | 'collections',
   updates: { key: string; fields: Record<string, unknown>; version?: number }[],
@@ -743,12 +913,13 @@ async function patchEach(
 ): Promise<WriteOutcome> {
   assertCap(updates.length, collection);
   const outcome: WriteOutcome = { succeeded: [], failed: [] };
-  const results = await mapLimit(updates, resolveWriteConcurrency(env), async (u) => {
+  const concurrency = access.writeConcurrency ?? DEFAULT_CONCURRENCY;
+  const results = await mapLimit(updates, concurrency, async (u) => {
     const path = `/${collection}/${u.key}`;
     try {
       const pinned = u.version !== undefined;
-      const version = u.version ?? (await readVersion(env, library, path, signal));
-      await zsend(env, library, 'PATCH', path, u.fields, version, signal, { authoritativeVersion: pinned });
+      const version = u.version ?? (await readVersion(access, library, path, signal));
+      await zsend(access, library, 'PATCH', path, u.fields, version, signal, { authoritativeVersion: pinned });
       return null;
     } catch (error) {
       return failureOf(u.key, error);
@@ -763,23 +934,23 @@ async function patchEach(
 }
 
 export function updateItems(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   updates: { key: string; fields: Record<string, unknown>; version?: number }[],
   signal?: AbortSignal,
 ): Promise<WriteOutcome> {
-  return patchEach(env, library, 'items', updates, signal);
+  return patchEach(accessFrom(credential), library, 'items', updates, signal);
 }
 
 /** Recoverable delete: PATCH deleted=1. */
 export function trashItems(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   keys: string[],
   signal?: AbortSignal,
 ): Promise<WriteOutcome> {
   return patchEach(
-    env,
+    accessFrom(credential),
     library,
     'items',
     keys.map((key) => ({ key, fields: { deleted: 1 } })),
@@ -788,13 +959,13 @@ export function trashItems(
 }
 
 export function restoreItems(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   keys: string[],
   signal?: AbortSignal,
 ): Promise<WriteOutcome> {
   return patchEach(
-    env,
+    accessFrom(credential),
     library,
     'items',
     keys.map((key) => ({ key, fields: { deleted: 0 } })),
@@ -804,17 +975,19 @@ export function restoreItems(
 
 /** PERMANENT delete. There is no undo. */
 export async function destroyItems(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   keys: string[],
   signal?: AbortSignal,
 ): Promise<WriteOutcome> {
+  const access = accessFrom(credential);
   assertCap(keys.length, 'items');
-  const results = await mapLimit(keys, resolveWriteConcurrency(env), async (key) => {
+  const concurrency = access.writeConcurrency ?? DEFAULT_CONCURRENCY;
+  const results = await mapLimit(keys, concurrency, async (key) => {
     const path = `/items/${key}`;
     try {
-      const version = await readVersion(env, library, path, signal);
-      await zsend(env, library, 'DELETE', path, undefined, version, signal);
+      const version = await readVersion(access, library, path, signal);
+      await zsend(access, library, 'DELETE', path, undefined, version, signal);
       return null;
     } catch (error) {
       return failureOf(key, error);
@@ -830,36 +1003,39 @@ export async function destroyItems(
 }
 
 export async function createCollection(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   draft: { name: string; parentCollection?: string },
   signal?: AbortSignal,
 ): Promise<{ key: string }> {
   const body = { name: draft.name, parentCollection: draft.parentCollection ?? false };
-  const result = await createObjects(env, library, '/collections', [body], signal);
+  const result = await createObjects(accessFrom(credential), library, '/collections', [body], signal);
   const created = result.created[0];
   if (!created) throw new Error(`Collection was not created: ${result.failed[0]?.message ?? 'unknown failure'}`);
   return { key: created.key };
 }
 
 export async function updateCollection(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   key: string,
   fields: Record<string, unknown>,
   version: number,
   signal?: AbortSignal,
 ): Promise<void> {
-  await zsend(env, library, 'PATCH', `/collections/${key}`, fields, version, signal, { authoritativeVersion: true });
+  await zsend(accessFrom(credential), library, 'PATCH', `/collections/${key}`, fields, version, signal, {
+    authoritativeVersion: true,
+  });
 }
 
 export async function destroyCollection(
-  env: Env,
+  credential: ZoteroCredential,
   library: LibraryTarget,
   key: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const access = accessFrom(credential);
   const path = `/collections/${key}`;
-  const version = await readVersion(env, library, path, signal);
-  await zsend(env, library, 'DELETE', path, undefined, version, signal);
+  const version = await readVersion(access, library, path, signal);
+  await zsend(access, library, 'DELETE', path, undefined, version, signal);
 }
