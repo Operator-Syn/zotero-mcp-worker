@@ -2,7 +2,14 @@ import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleMcpPost } from '../src/mcp';
 import { asText, findTool } from '../src/tools';
-import { clearLibraryCache, listLibraries, resolveTarget, singleTenantAccess, type ZoteroAccess } from '../src/zotero';
+import {
+  clearLibraryCache,
+  listLibraries,
+  resolveTarget,
+  singleTenantAccess,
+  tenantReach,
+  type ZoteroAccess,
+} from '../src/zotero';
 
 /**
  * The tenant boundary at the Zotero client and the tools.
@@ -275,5 +282,71 @@ describe('single-tenant adapter', () => {
     expect(access.mode).toBe('single-tenant');
     expect(access.apiKey).toBe('test-zotero-key');
     expect(access.tenantId).toBe('single-tenant');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review round 2, F4: a credential that carries apiKey and tenantId but
+// declares no mode is refused. Before this guard it was read as an access with
+// `mode: undefined`, skipped the tenant branch, and resolved against whichever
+// library the deployment default pointed at.
+// ---------------------------------------------------------------------------
+
+describe('an access-shaped credential with no mode', () => {
+  it('refuses instead of falling through to the deployment default', async () => {
+    stubFetch(() => {
+      throw new Error('a mode-less credential must not reach Zotero');
+    });
+    const noMode = { apiKey: 'tenant-a-key', tenantId: 'tenant-a', keyVersion: 1 } as unknown as ZoteroAccess;
+
+    await expect(rejection(listLibraries(noMode))).resolves.toMatch(/no valid mode/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses an access whose mode is a value it does not know', async () => {
+    stubFetch(() => {
+      throw new Error('an unknown mode must not reach Zotero');
+    });
+    const wrongMode = { ...tenantA(), mode: 'deployment' } as unknown as ZoteroAccess;
+
+    await expect(rejection(listLibraries(wrongMode))).resolves.toMatch(/no valid mode/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('still serves a tenant whose mode is one it knows', async () => {
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json(GROUPS_BODY);
+      throw new Error(`unexpected ${call.url.pathname}`);
+    });
+
+    const libraries = await listLibraries(tenantA());
+    expect(libraries.some((library) => library.id === OWN)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review round 2, F7: one cached fetch answers "what can this key reach".
+// tenantReach exists so the tenant gate has no reason to call /keys/current or
+// /users/<id>/groups itself, where a second answer could disagree inside the
+// cache TTL and change a routing decision.
+// ---------------------------------------------------------------------------
+
+describe('the reachable set has one source', () => {
+  it('serves tenantReach and listLibraries from a single upstream fetch', async () => {
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json(GROUPS_BODY);
+      throw new Error(`unexpected ${call.url.pathname}`);
+    });
+
+    const reach = await tenantReach(tenantA());
+    const libraries = await listLibraries(tenantA());
+
+    // Two GETs in total, not four: the second caller reused the cached entry.
+    expect(calls).toHaveLength(2);
+    expect(reach.userID).toBe(OWN);
+    expect(reach.access.groups?.[REACHABLE]?.library).toBe(true);
+    expect(libraries.find((library) => library.id === REACHABLE)?.name).toBe('Lab A');
   });
 });
