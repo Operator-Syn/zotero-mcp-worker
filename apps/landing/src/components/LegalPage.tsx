@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef } from 'react';
 import { CONTACT_EMAILS, COOKIES, LAST_UPDATED, OPERATOR_NAME } from '~/content/legal';
 import { PRODUCT_NAME } from '~/content/site';
 import { useActiveSection } from '~/hooks/useActiveSection';
@@ -69,7 +69,7 @@ export function Item({ title, children }: { readonly title: string; readonly chi
   return (
     <div>
       <h3 className="font-serif text-[1.1rem] font-bold italic leading-snug text-ink">{title}</h3>
-      <p className="mt-1">{children}</p>
+      <p className="mt-2">{children}</p>
     </div>
   );
 }
@@ -136,34 +136,56 @@ function Rail({ path }: { readonly path: LegalPath }) {
   );
 }
 
-/** What is on this page, lettered in the margin, with the section being read marked. Beside the sheet from 1024px. */
+/**
+ * What is on this page, written on a scroll that hangs in the left margin from 1024px. The paper is this element; the
+ * rollers, knobs and seal over its ends are drawn by the 3D scene from this element's rectangle (`data-contract-scroll`),
+ * so the paper is clipped between them and nothing can run past a roller. It is pinned to the window, not stuck to the
+ * page, so the drawing cannot lag the paper by a frame. Without the 3D it is still a sheet of paper with the contents.
+ */
 function Contents({ sections }: { readonly sections: readonly LegalSectionSpec[] }) {
   const ids = useMemo(() => sections.map((section) => section.id), [sections]);
   const first = ids[0] ?? '';
   const active = useActiveSection(ids, first);
+  const list = useRef<HTMLUListElement>(null);
+  // In a window too short for every title, the list scrolls inside the paper and keeps the section being read in view.
+  useEffect(() => {
+    const box = list.current;
+    const link = box?.querySelector<HTMLElement>(`a[href="#${active}"]`);
+    if (box === null || box === undefined || link === null || link === undefined) return;
+    if (box.scrollHeight <= box.clientHeight) return;
+    box.scrollTop = link.offsetTop - box.clientHeight / 2 + link.offsetHeight / 2;
+  }, [active]);
   return (
-    <nav aria-label="On this page" className="hidden lg:sticky lg:top-24 lg:block lg:self-start">
-      <ul className="space-y-2.5 font-pen text-[1.5rem] leading-tight">
-        {sections.map((section) => (
-          <li key={section.id}>
-            <a
-              href={`#${section.id}`}
-              aria-current={active === section.id}
-              className="text-ink no-underline decoration-blue-pen/70 decoration-2 underline-offset-[0.3em] hover:underline aria-[current=true]:text-blue-pen aria-[current=true]:underline aria-[current=true]:decoration-wavy"
-            >
-              {section.title}
-            </a>
-          </li>
-        ))}
-      </ul>
-    </nav>
+    <>
+      <div aria-hidden="true" className="hidden lg:block" />
+      <nav
+        aria-label="On this page"
+        data-contract-scroll
+        className="contents-scroll fixed top-[6.25rem] hidden h-[min(40rem,calc(100lvh-9rem))] w-[16rem] flex-col justify-center overflow-hidden lg:flex"
+        style={{ left: 'calc(max(0px, (100vw - 65rem) / 2) + 1.25rem)' }}
+      >
+        <ul ref={list} className="relative overflow-y-auto px-7 py-2 font-pen text-[1.32rem] leading-[1.15]">
+          {sections.map((section) => (
+            <li key={section.id}>
+              <a
+                href={`#${section.id}`}
+                aria-current={active === section.id}
+                className="block py-[0.3rem] text-ink no-underline decoration-blue-pen/70 decoration-2 underline-offset-[0.28em] hover:text-blue-pen hover:underline aria-[current=true]:text-blue-pen aria-[current=true]:underline aria-[current=true]:decoration-wavy"
+              >
+                {section.title}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </>
   );
 }
 
 /**
  * One legal document on one sheet, with a way home and a way to the other document. No script is needed to read it.
- * An unrolling contract stands in the margin behind it, driven by how far down the page the reader is (see
- * `src/three/contract.ts`). It is a flourish, never content, and withheld exactly when the homepage's stack is.
+ * The contents are written on a scroll in the margin; its rollers are drawn by the 3D scene (`src/three/contract.ts`)
+ * and are a flourish, withheld exactly when the homepage's stack is. The paper and the links are always there.
  */
 export function LegalPage({ path, title, lede, sections }: LegalPageProps) {
   const other = DOCUMENTS.find((document) => document.href !== path) ?? DOCUMENTS[0];
@@ -180,7 +202,7 @@ export function LegalPage({ path, title, lede, sections }: LegalPageProps) {
 
       <main
         id="main"
-        className="mx-auto max-w-[62rem] px-5 pb-10 pt-10 sm:pt-14 lg:grid lg:grid-cols-[12.5rem_minmax(0,1fr)] lg:gap-14"
+        className="mx-auto max-w-[65rem] px-5 pb-10 pt-10 sm:pt-14 lg:grid lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-12"
       >
         <Contents sections={sections} />
 
@@ -207,7 +229,7 @@ export function LegalPage({ path, title, lede, sections }: LegalPageProps) {
                   <h2 id={`${section.id}-title`} className="font-serif text-[1.65rem] font-bold leading-tight text-ink">
                     {section.title}
                   </h2>
-                  <div className="mt-4 space-y-4 text-[1.0625rem] leading-[1.75] text-ink [&_a]:underline [&_a]:decoration-blue-pen [&_a]:decoration-2 [&_a]:underline-offset-4 hover:[&_a]:text-blue-pen">
+                  <div className="mt-5 space-y-6 text-[1.0625rem] leading-[1.75] text-ink [&_a]:underline [&_a]:decoration-blue-pen [&_a]:decoration-2 [&_a]:underline-offset-4 hover:[&_a]:text-blue-pen">
                     {section.body}
                   </div>
                 </section>

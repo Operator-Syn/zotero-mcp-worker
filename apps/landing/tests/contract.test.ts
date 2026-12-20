@@ -1,15 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOW_PER_PX_S,
-  bowGoal,
+  CLEARANCE_PX,
   CORE_RADIUS,
-  EDGE_PX,
   FULL_RADIUS,
-  GUTTER_MIN_PX,
-  KNOB,
-  layoutFor,
-  MAX_BOW,
-  OVERHANG,
+  MIN_WIDTH_PX,
   readProgress,
   rolls,
   SEAL_AT,
@@ -17,9 +11,7 @@ import {
   sealGoal,
   springSettled,
   stepSpring,
-  TURN_SLACK,
-  Y_BOTTOM,
-  Y_TOP,
+  toWorld,
 } from '~/lib/contract';
 
 describe('how far through the page the reader is', () => {
@@ -71,55 +63,42 @@ describe('the two rolls', () => {
   });
 });
 
-describe('where the scroll sits', () => {
-  const desktop = { width: 1440, height: 900, sheetRight: 1196 };
-  const unit = (height: number) => height / 2;
-  /** The pixel extent of the whole spindle with its knobs, from a layout. */
-  const extent = (facts: { width: number; height: number }, layout: ReturnType<typeof layoutFor>) => {
-    const u = unit(facts.height);
-    const half = (layout.paperWidth * u) / 2 + (OVERHANG + KNOB) * u * TURN_SLACK;
-    const centre = layout.centreX * u + facts.width / 2;
-    return { left: centre - half, right: centre + half, centre };
-  };
+describe('where the paper is in the scene', () => {
+  const view = { width: 1440, height: 900 };
 
-  it('stands in the gutter beside the sheet when there is room, and every part of it fits the window', () => {
-    const layout = layoutFor(desktop);
-    expect(layout.tucked).toBe(false);
-    const { left, right, centre } = extent(desktop, layout);
-    expect(centre).toBeGreaterThan(desktop.sheetRight);
-    expect(left).toBeGreaterThanOrEqual(desktop.sheetRight);
-    expect(right).toBeLessThanOrEqual(desktop.width - EDGE_PX + 1e-9);
+  it('maps the middle of the viewport to the origin, and the top and bottom of the window to plus and minus one', () => {
+    const frame = toWorld({ left: 570, top: 0, width: 300, height: 900 }, view);
+    expect(frame).not.toBeNull();
+    expect(frame?.centreX).toBeCloseTo(0, 9);
+    expect(frame?.topY).toBeCloseTo(1, 9);
+    expect(frame?.bottomY).toBeCloseTo(-1, 9);
   });
 
-  it('never lets a knob pass the window edge, at any width from a phone to a wide desktop', () => {
-    for (const width of [360, 390, 600, 768, 1024, 1280, 1440, 1920, 2560]) {
-      const facts = { width, height: 900, sheetRight: Math.min(width - 4, width * 0.83) };
-      expect(extent(facts, layoutFor(facts)).right).toBeLessThanOrEqual(width - EDGE_PX + 1e-9);
-    }
+  it('puts a paper on the left of the window at a negative x, and one lower down at a lower y', () => {
+    const frame = toWorld({ left: 100, top: 300, width: 240, height: 400 }, view);
+    expect(frame?.centreX).toBeLessThan(0);
+    expect(frame?.topY).toBeCloseTo(((900 / 2 - 300) * 2) / 900, 9);
+    expect(frame?.bottomY).toBeCloseTo(((900 / 2 - 700) * 2) / 900, 9);
   });
 
-  it('tucks behind the sheet on a phone, with its middle inside the sheet so only the ends show', () => {
-    const facts = { width: 390, height: 844, sheetRight: 370 };
-    const layout = layoutFor(facts);
-    expect(layout.tucked).toBe(true);
-    expect(extent(facts, layout).centre).toBeLessThan(facts.sheetRight);
+  it('measures a pixel the same way at every size: the paper keeps its pixel size in world units', () => {
+    const small = toWorld({ left: 0, top: 0, width: 240, height: 400 }, { width: 1000, height: 600 });
+    const tall = toWorld({ left: 0, top: 0, width: 240, height: 400 }, { width: 1000, height: 1200 });
+    expect((small?.perPx ?? 0) * 240).toBeCloseTo(0.8, 9);
+    expect((tall?.perPx ?? 0) * 240).toBeCloseTo(0.4, 9);
   });
 
-  it('tucks as soon as the gutter is narrower than the minimum, and not before', () => {
-    expect(layoutFor({ width: 1000, height: 900, sheetRight: 1000 - GUTTER_MIN_PX }).tucked).toBe(false);
-    expect(layoutFor({ width: 1000, height: 900, sheetRight: 1000 - GUTTER_MIN_PX + 1 }).tucked).toBe(true);
+  it('draws nothing when there is no room: hidden, too narrow, or a window with no height', () => {
+    expect(toWorld({ left: 0, top: 0, width: 0, height: 0 }, view)).toBeNull();
+    expect(toWorld({ left: 0, top: 0, width: MIN_WIDTH_PX - 1, height: 400 }, view)).toBeNull();
+    expect(toWorld({ left: 0, top: 0, width: 240, height: 400 }, { width: 1000, height: 0 })).toBeNull();
+    expect(toWorld({ left: 0, top: 0, width: Number.NaN, height: 400 }, view)).toBeNull();
   });
 
-  it('never makes the paper wider than 260px, however wide the screen', () => {
-    const wide = layoutFor({ width: 3000, height: 900, sheetRight: 1700 });
-    expect(wide.paperWidth * unit(900)).toBeLessThanOrEqual(260 + 1e-9);
-  });
-
-  it('keeps the scroll between the sticky header and the footer: its ends stay inside the middle of the window', () => {
-    expect(Y_TOP).toBeLessThanOrEqual(0.65);
-    expect(Y_BOTTOM).toBeGreaterThanOrEqual(-0.65);
-    expect(Y_TOP + FULL_RADIUS).toBeLessThan(0.85);
-    expect(Y_BOTTOM - FULL_RADIUS).toBeGreaterThan(-0.85);
+  it('keeps the fattest roller clear of the links: the paper stops short of each centre line by more than its radius', () => {
+    expect(CLEARANCE_PX).toBeGreaterThan(FULL_RADIUS);
+    expect(rolls(0).top).toBeCloseTo(FULL_RADIUS, 9);
+    expect(rolls(1).bottom).toBeCloseTo(FULL_RADIUS, 9);
   });
 });
 
@@ -164,19 +143,5 @@ describe('the spring', () => {
     let state: Spring = { x: 0, v: 0 };
     for (let frame = 0; frame < 400; frame += 1) state = stepSpring(state, 1, 260, 16, 0.05);
     expect(Math.abs(state.x - 1)).toBeLessThan(1e-2);
-  });
-});
-
-describe('the bow', () => {
-  it('follows the scroll speed, down pulls it toward the reader', () => {
-    expect(bowGoal(0)).toBe(0);
-    expect(bowGoal(1000)).toBeCloseTo(1000 * BOW_PER_PX_S, 12);
-    expect(bowGoal(-1000)).toBeCloseTo(-1000 * BOW_PER_PX_S, 12);
-  });
-
-  it('is capped, and survives a nonsense speed', () => {
-    expect(bowGoal(1e9)).toBe(MAX_BOW);
-    expect(bowGoal(-1e9)).toBe(-MAX_BOW);
-    expect(bowGoal(Number.NaN)).toBe(0);
   });
 });
