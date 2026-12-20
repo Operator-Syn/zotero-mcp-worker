@@ -18,6 +18,7 @@
  */
 
 import {
+  AuditRepository,
   allowedDashboardOrigin,
   dashboardPreflight,
   decryptKey,
@@ -352,6 +353,28 @@ async function replaceCredential(
   ]);
 }
 
+/**
+ * Record one tenant-level action. The audit is a record of the operation, not a
+ * condition of it: if the write fails the customer's request has already done
+ * what it was asked, so the failure is logged and the primary operation stands.
+ * It is logged rather than swallowed so a gap in the audit is visible, and it
+ * never changes the response the customer gets.
+ */
+async function audit(env: Env, tenantId: string, accountId: number, action: 'connect' | 'disconnect'): Promise<void> {
+  try {
+    await new AuditRepository(env.DB).record({
+      tenantId,
+      actorKind: 'account',
+      actorId: String(accountId),
+      action,
+      field: 'credential',
+      at: Date.now(),
+    });
+  } catch (error) {
+    console.error(`audit: could not record ${action}`, error);
+  }
+}
+
 async function handleKey(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
 
@@ -392,6 +415,7 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
 
   const tenant = await ensureTenant(env, accountId);
   await replaceCredential(env, tenant.id, lookup.userID, key, lookup.permissions, masterKeys);
+  await audit(env, tenant.id, accountId, 'connect');
 
   return json({
     connected: true,
@@ -497,6 +521,7 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
       return json({ error: 'Could not delete the stored copies. Nothing was disconnected; try again.' }, 502);
     }
     await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenant.id).run();
+    await audit(env, tenant.id, accountId, 'disconnect');
   }
 
   const response = json({ connected: false });
