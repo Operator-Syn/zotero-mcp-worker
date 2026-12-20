@@ -496,10 +496,10 @@ async function handleState(request: Request, env: Env): Promise<Response> {
 /**
  * Clear the shared session cookie. Its attributes must match the one
  * `apps/auth/src/session.ts` sets, including the production registrable domain,
- * or the browser keeps the old value. Clearing the cookie does not revoke the
- * session: this Worker does not own the `OAUTH_KV` record, so only sign-out,
- * which asks `AUTH.endConnectSession`, ends it now. After a disconnect the id
- * still expires there in thirty minutes.
+ * or the browser keeps the old value. Clearing the cookie is not the same as
+ * ending the session: the `connect_session:<id>` record lives in `OAUTH_KV`,
+ * which only `apps/auth` writes, so the routes that mean to end it — sign-out
+ * and disconnect — ask `AUTH.endConnectSession` first.
  */
 function clearedSessionCookie(request: Request): string {
   const { hostname } = new URL(request.url);
@@ -526,6 +526,19 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
     }
     await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenant.id).run();
     await audit(env, tenant.id, accountId, 'disconnect');
+  }
+
+  // The key and the copies are gone, so the disconnect has happened. Ending the
+  // session is the one step left, and it cannot undo the rest: if `AUTH` refuses,
+  // the record is left to expire on its own and the answer is still `200`, rather
+  // than an error the customer would retry for a disconnect already done.
+  const id = sessionId(request);
+  if (id !== null) {
+    try {
+      await (env.AUTH as unknown as ConnectAuthBinding).endConnectSession(id);
+    } catch (error) {
+      console.error('disconnect: could not end the session', error);
+    }
   }
 
   const response = json({ connected: false });
