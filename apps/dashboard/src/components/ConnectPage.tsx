@@ -316,8 +316,8 @@ function Waiting() {
     <>
       <Heading>Waiting for the beta</Heading>
       <p className="mt-6 max-w-xl text-[1.1rem] text-ink-soft">
-        You are signed in. This account is not in the beta yet. Nothing is stored about you until it is. We will email
-        you when it is.
+        You are signed in. This account is not in the beta yet. You have not given us a Zotero key, so nothing of your
+        library is stored. We will email you when it is.
       </p>
     </>
   );

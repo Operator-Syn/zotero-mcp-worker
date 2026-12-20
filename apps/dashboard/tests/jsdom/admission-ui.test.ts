@@ -108,7 +108,10 @@ describe('2. signed in, not in the beta', () => {
 
     await screen.findByText(/You are signed in\./);
     expect(screen.getByText(/This account is not in the beta yet\./)).toBeTruthy();
-    expect(screen.getByText(/Nothing is stored about you until it is\./)).toBeTruthy();
+    expect(screen.getByText(/You have not given us a Zotero key, so nothing of your/)).toBeTruthy();
+    // Not "nothing is stored": signing in already wrote the account row with the Google identifier and the email
+    // the privacy policy says is kept, so that sentence would claim less storage than exists.
+    expect(screen.queryByText(/Nothing is stored about you/)).toBeNull();
     expect(screen.getByText(/We will email you when it is\./)).toBeTruthy();
 
     expect(screen.queryByRole('textbox')).toBeNull();
@@ -154,5 +157,37 @@ describe('3. signed in and admitted', () => {
 
     expect(screen.getByRole('heading', { name: 'What Eisora stores' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Connect this key' })).toBeTruthy();
+  });
+});
+
+describe('the retention number', () => {
+  afterEach(() => {
+    vi.doUnmock('~/content/site');
+    vi.resetModules();
+  });
+
+  /**
+   * The page must take the number from the constant, not type it. A literal `7` renders identically to
+   * `{FILE_COPY_DAYS}` at today's value, so the only way to catch drift is to hand the page a different
+   * constant and watch it follow — otherwise a change to the policy's number would leave this page
+   * claiming the old one, which is a false statement about how long a copy is kept.
+   */
+  it('follows the constant it is given, rather than a number typed into the sentence', async () => {
+    vi.resetModules();
+    vi.doMock('~/content/site', async () => {
+      const actual = await vi.importActual<Record<string, unknown>>('~/content/site');
+      return { ...actual, FILE_COPY_DAYS: 21 };
+    });
+    const { ConnectPage: Fresh } = await import('~/components/ConnectPage');
+    const stub = vi.fn(async () => Response.json(NO_KEY));
+    render(
+      createElement(Fresh, {
+        api: createConnectApi(MCP, stub as unknown as typeof fetch),
+        signInHref: signInUrl(PRODUCTION_ORIGINS),
+        mcpAddress: mcpEndpoint(PRODUCTION_ORIGINS),
+      }),
+    );
+    expect(await screen.findByText(/deleted 21 days after they are made/)).toBeTruthy();
+    expect(screen.queryByText(/deleted 7 days after they are made/)).toBeNull();
   });
 });
