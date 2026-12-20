@@ -155,13 +155,32 @@ export function invoiceAmount(invoiceResource: unknown): string | null {
   return moneyText(resource.amount) ?? moneyText(resource.effective_invoice_total);
 }
 
-/** The tenant named by the invoice's `custom_id`, which the checkout set at creation. */
+/**
+ * The prefix an invoice carries in front of the tenant id.
+ *
+ * PayPal's v2 invoice has no `custom_id` field: the create call accepts one and silently
+ * drops it, so an invoice named only that way arrives with nothing to identify the tenant
+ * and the delivery is recorded `ignored:missing_tenant_reference` - money taken, limits unmoved.
+ * `detail.reference` is the field that survives, `detail.memo` is the private bookkeeping
+ * copy of the same string. The prefix keeps a reference written for another purpose from
+ * being read as a tenant.
+ */
+export const TENANT_REFERENCE_PREFIX = 'eisora-tenant:';
+
+/** The tenant named by the invoice that paid, or null when the invoice names none. */
 export function invoiceTenantId(invoiceResource: unknown): string | null {
   const resource = asRecord(invoiceResource);
   if (resource === null) return null;
 
+  const detail = asRecord(resource.detail);
+  for (const candidate of [detail?.reference, detail?.memo]) {
+    if (typeof candidate !== 'string' || !candidate.startsWith(TENANT_REFERENCE_PREFIX)) continue;
+    const id = candidate.slice(TENANT_REFERENCE_PREFIX.length).trim();
+    if (id !== '') return id;
+  }
+
   const direct = resource.custom_id;
   if (typeof direct === 'string' && direct !== '') return direct;
-  const nested = asRecord(resource.detail)?.custom_id;
+  const nested = detail?.custom_id;
   return typeof nested === 'string' && nested !== '' ? nested : null;
 }
