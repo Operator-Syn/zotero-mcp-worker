@@ -241,6 +241,83 @@ describe('scopes, and the tenant policy underneath them', () => {
 });
 
 /**
+ * Issue #69. The two tools that store a copy of a PDF in the server's bucket carry `readOnlyHint: false` for the host,
+ * and a gate that took that hint for "writes Zotero" refused them for every ordinary account (a read-only ChatGPT
+ * connection saw 403 and "your connection has expired"). They change nothing in Zotero, so they take the read scope and
+ * no opt-in. Each case runs the real gate with the real handler behind it; the argument is deliberately incomplete, so
+ * a request that gets through the gate ends in the tool's own 200 answer and never in a 403.
+ */
+describe('the copy tools are reads for the gate', () => {
+  for (const name of ['zotero_download_pdf', 'zotero_pdf_pages']) {
+    it(`${name}: a zotero.read token for an account that never opted in reaches the tool`, async () => {
+      const a = tenantA({ writesOptIn: false });
+      await seed(a);
+      const accountId = await accountIdOf(a.id);
+      stubReadOnlyLibrary(a);
+
+      const response = await worker.fetch(
+        toolRequest(name, {}, token(accountId)),
+        withAuth(() => ({
+          props: { accountId },
+          audience: RESOURCE,
+          scope: ['zotero.read'],
+          userId: String(accountId),
+        })),
+        CTX,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+      expect(await toolText(response)).toContain('attachmentKey');
+    });
+  }
+
+  it('a real write tool is still refused for the scope, and for the opt-in, beside them', async () => {
+    const a = tenantA({ writesOptIn: false });
+    await seed(a);
+    const accountId = await accountIdOf(a.id);
+    stubReadOnlyLibrary(a);
+
+    const scope = await worker.fetch(
+      toolRequest('zotero_delete_item', { keys: ['AAAA1111'], confirm: 'x' }, token(accountId)),
+      withAuth(() => ({ props: { accountId }, audience: RESOURCE, scope: ['zotero.read'], userId: String(accountId) })),
+      CTX,
+    );
+    expect(scope.status).toBe(403);
+    expect(scope.headers.get('www-authenticate') ?? '').toContain('error="insufficient_scope"');
+
+    const optIn = await worker.fetch(
+      toolRequest('zotero_delete_item', { keys: ['AAAA1111'], confirm: 'x' }, token(accountId, 'write')),
+      withAuth(() => ({
+        props: { accountId },
+        audience: RESOURCE,
+        scope: ['zotero.write'],
+        userId: String(accountId),
+      })),
+      CTX,
+    );
+    expect(optIn.status).toBe(403);
+    expect(await refusalText(optIn)).toBe('Write refused: writes are not enabled for this account.');
+  });
+
+  it('a read-only tenant, not just an unopted one, can still read a paper', async () => {
+    const a = tenantA({ writesOptIn: true });
+    await seed(a);
+    await db().prepare("UPDATE tenants SET status = 'read_only' WHERE id = ?").bind(a.id).run();
+    const accountId = await accountIdOf(a.id);
+    stubReadOnlyLibrary(a);
+
+    const response = await worker.fetch(
+      toolRequest('zotero_download_pdf', {}, token(accountId)),
+      withAuth(() => ({ props: { accountId }, audience: RESOURCE, scope: ['zotero.read'], userId: String(accountId) })),
+      CTX,
+    );
+
+    expect(response.status).toBe(200);
+  });
+});
+
+/**
  * Review r1 findings M1 and M2. Every legacy-path test in `gate.test.ts` uses a
  * non-canonical origin, so production's origin — the canonical one — took the new
  * routing branch with nothing exercising the fall-through. These cases sit at the
