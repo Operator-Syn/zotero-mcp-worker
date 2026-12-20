@@ -38,6 +38,26 @@ Any admitted call costs 1; a page render costs `USAGE_RENDER_WEIGHT` (20), becau
 
 They are separate because one total hides which kind is eating the day: a scanned page is 20 requests, so 400 units could be 400 questions or 20 pages, and the person can only act on the difference. The dashboard therefore says a share (`used / limit`), the two counters (`readCalls` requests, `pages` scanned pages) and `pagesRemaining`, which is the number that tells them whether another scan fits. It carries no footnote about units; the one sentence it keeps (one request is one question, a scanned page counts as 20) is checked against the core constant by `apps/dashboard/tests/jsdom/usage.test.tsx`, which reads `USAGE_RENDER_WEIGHT` from the core source.
 
+## The cap is two budgets; the share reports one
+
+`limit` is a single number and `used` is the sum of two counters, but the charge caps **each counter
+separately**: `consumeUsage` compares `usage_daily.weight + excluded.weight` against `limits.dailyCap`
+on that row alone, and reads and renders are separate rows (`<day>`, `<day>:render`).
+
+Two consequences, both visible to a customer:
+
+- **`used` can exceed `limit` with nothing refused.** 6,000 reads plus 6,000 render units is
+  `used = 12,000` against `limit = 10,000`, while each counter it is actually held to still has 40%
+  left.
+- **The panel is more misleading than the API.** `UsagePanel` clamps the percentage at 100 and derives
+  `remaining = max(0, limit - used)`, so that same tenant is told **"No scanned pages left today"**
+  with 200 pages still in their render budget. A tenant can also be refused on one counter while the
+  share says there is room on the other.
+
+Do not compute a percentage of the allowance from these two fields until **#114** decides whether the
+cap is one pooled budget or two. The warning thresholds (#113, #115, #116) are blocked on that, because
+an alert that reports 90% while the refusal happens at 60% is worse than no alert.
+
 ## It charges nothing
 
 Reading your own meter is not a tool call. The handler never calls `consumeUsage` or `consumeRate`, and `usageToday` is a `SELECT` that inserts and increments nothing. A tab left open polling every five seconds therefore cannot spend the allowance it is displaying, and a person who has hit the cap can still see why. `tests/connect.test.ts` ("GET /connect/usage") asserts the `usage_daily` rows and the `usage_rate` bucket are identical after the call, and that a tenant with no spend gets no row.

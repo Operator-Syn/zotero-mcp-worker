@@ -153,8 +153,8 @@ and the key arrives without the customer handling it. Nothing in M3's storage or
 
 **Weeks 5–6, ending 2027-02-02.**
 
-Billing is a flat prepaid fee, so nothing here meters for money. What remains is protecting
-the deployment from one tenant consuming it.
+Access is free and a donation buys a doubled allowance (M6), so nothing here meters for money. What
+these counters protect is the deployment from one tenant consuming it.
 
 - Daily weighted counters per tenant, with rendering weighted far above a text read — the
   renderer is single-flight on one host, so it is the scarce resource, not the API calls.
@@ -193,18 +193,28 @@ and unconnected (M6).
   tester an unqueued render is already an outage for everyone else. This is the item that cannot
   wait, because the beta is exactly the load profile that exposes it.
 
-- **An audit log of tenant-level actions** that excludes library contents — connect, disconnect, key
-  rotation, term granted, tenant suspended. Whose action, when, and what changed about the tenant;
-  never what is in their library.
+- **An audit log of tenant-level actions** that excludes library contents — connect, disconnect,
+  credential rotation, donation received, donation refunded. Whose action, when, and what changed
+  about the tenant; never what is in their library. The vocabulary that carries no caller (a term
+  granted, a tenant suspended) went with the prepaid model; the actions that exist and are still
+  unaudited — access-token create and revoke, admission — are #25.
 - **Backups with a restore that has actually been drilled**, written down with timestamps. A beta
   tester's library key is the one thing they cannot get back from us if we lose it.
 - **Terms and a privacy policy** that state what is stored — an encrypted Zotero key and its scopes,
   the account email, and how long any downloaded file survives — and how to have it deleted. A free
   beta still stores a credential and a mailbox, so this is beta-necessary, not launch polish.
 - **Admission is an operator action**, one tenant at a time, with the person told what is stored
-  about them before their key is pasted.
-- A beta tenant's term is granted **long enough that the grace ladder cannot fire during the beta**.
-  A tester whose account suspends on our schedule would report it as a bug, and they would be right.
+  about them before their key is pasted. **Shipped (#30):** an allow-list in `tenant_admissions`,
+  an unadmitted account refused `403 not_admitted` before any budget is spent, `/connect/state` the
+  one route that answers it, `apps/mcp/scripts/admit.mjs` the one way a row is made after the
+  migration's backfill, and the Connect page stating the four storage facts above the key field.
+- **No term exists to lapse**, so no tester can be suspended on our schedule: donations replaced
+  prepaid terms (M6), and nothing expires except a boost, which returns the tenant to the base rate.
+- **A tester is warned before a limit bites**, on both surfaces, because a refusal is currently the
+  first news: the boost ending at a week, three days and the day (#28, #109, #110), and the daily
+  allowance at 50/75/90/when it is spent (#113, #115, #116). One notice per threshold, never one per
+  call. The allowance half is blocked on #114, which decides whether the cap is one pooled budget or
+  two.
 - M4's caps are the load-bearing protection for a multi-tester beta: a tester who renders in a loop
   must hit their own ceiling, not everyone's.
 
@@ -242,57 +252,76 @@ scaling out matters more than five dollars and a cold start.
 **Open, and deliberate:** per-render duration and working-set cost are unmeasured, so no replica
 count is committed here. Measuring one render is the precondition for every number above.
 
-**Evidence:** a two-tenant concurrent render that neither starves nor interleaves, a beta tenant
-admitted without money and seen working in the token path, the restore drill written down with
-timestamps, and the privacy page reachable before the first key is pasted.
+**Evidence:** the two-tenant concurrent render is measured and recorded —
+`docs/planning/evidence/m5/two-tenant-render.md`, with the queue admitting one render at a time and
+every page staying under its own tenant; the restore drill is written down with timestamps
+(`docs/planning/evidence/m5/29-restore-drill.md`); a beta tenant is admitted without money by one
+operator command and refused everything until then (proved in workerd, not yet by a real sign-in);
+and the four storage facts now sit above the key field, so the privacy page is reachable before the
+first paste.
+
+**Still open on M5:** #113's warnings, and the #114 decision they rest on — the allowance is
+currently two budgets reported as one number, which no honest percentage can be computed from.
 
 **The beta opens when this lands.**
 
-## M6 — Payment: terms now, provider after the beta
+## M6 — Donations: what is built, and what the customer is told
 
-**The terms model is built alongside M5; the provider is integrated only after the beta.**
+**Revised 2026-12-21.** The section this replaces described prepaid terms — `paid_until` on the
+tenants table, a 15-day grace ladder, suspension when it lapsed. Donations replaced that model on
+2026-12-20 and none of it was built. What follows is the model that exists.
 
-Prepaid terms, not subscriptions. One payment buys **1, 3 or 5 months**. The pricing decision is a
-**flat hosting fee**: nothing scales with API calls, request volume or library size, and no charge
-is made per Zotero request. One month exists so a customer can try the service as a customer before
-committing; five is the longest term sold, which keeps the money a hosting decision rather than a
-procurement one.
+**Base access is free and never expires.** A donation doubles the daily allowance for thirty days
+from the payment, and a second donation inside that window adds thirty more. There is no
+`paid_until`, no grace, and no suspension on lapse: a tenant that stops donating keeps working at
+the base rate, and the only thing that ends is the boost.
 
-**Decided 2026-12-20: the payment provider is not integrated yet.** No PayPal business connection,
-no checkout, no webhook. What is built is everything except the money, so that connecting a provider
-later is a boundary and not a migration:
+What is built:
 
-- The **terms model**: `paid_until` on the tenants table via a new append-only migration `0003`.
-  `0001` is applied remotely and is never edited; it already carries
-  `status IN ('active','read_only','suspended')`, which the grace ladder reuses rather than
-  introducing a fourth state.
-- A **payment adapter** interface with one working implementation that is not a payment provider: an
-  operator-granted term, which is how every beta tenant is admitted and how a customer who pays
-  another way is handled by hand. Signing a provider means writing a second implementation of that
-  interface, not touching the gate.
-- The **lifecycle cron** ships and is exercised by tests: 15 days of grace after `paid_until`, then
-  suspend. That grace period is the only dunning this product does, by design.
-- When a provider is connected, the grant is a completed capture moving `paid_until` forward and a
-  refund or reversal moving it back, with webhook signature verification on the way in. Left unbuilt
-  because a webhook endpoint nobody can test against a sandbox is a liability, not a feature.
-- Decide what a lapsed tenant is told. The gate answers `401 unauthorized` for a suspended tenant
-  deliberately, so that "suspended" is indistinguishable from "does not exist" and no token can be
-  probed for existence — which means a paying customer whose prepay lapsed currently sees
-  "unauthorized". Either the reminder emails carry the warning before expiry, or a valid token is
-  allowed to read its own billing state. A tenant's own state is not someone else's, so allowing the
-  second does not weaken the check.
+- **PayPal invoicing** (`sandbox` while in beta, live by flipping one var and the secret pair
+  together). `POST /connect/donate` creates and sends an invoice for the signed-in account and takes
+  `{amount}` only — the tenant and the address come from the session, because an endpoint that mails
+  invoices to an arbitrary address is an invoice cannon wearing the business name.
+- **The webhook is the only thing that grants.** `POST /paypal/webhook` verifies the delivery by
+  postback against PayPal, answers `400` to anything unverified, records the event before it grants
+  (PayPal retries for three days), and answers `200` to a legitimate event it ignores.
+- **`tenants.boost_until` is the whole model**: thirty days per donation, accumulating, the boundary
+  strict. `BOOST_MULTIPLIER` doubles the daily cap and the rate; `effectiveLimits` is computed once
+  per request from one clock read.
+- **A refund is recorded, never clawed back.** `INVOICING.INVOICE.REFUNDED` writes
+  `donation_refunded` and leaves `boost_until` alone: a donation is not a purchase with a return
+  policy (Yashindo, 2026-12-21).
+- **Admission stays an operator action** (#30). The allow-list decides who is in the product; a
+  donation decides only how much allowance they get while they are.
 
-**Evidence:** a term granted through the adapter and observed in the token path, the same term
-expiring through grace into suspension on a compressed clock, and a tenant told to renew before it
-does. No sandbox payment is required, because no provider is connected.
+What the customer is told today: **nothing automatic.** `/connect/usage` answers `boostUntil` and
+`UsagePanel` says the allowance is doubled while the boost is live, but never when it ends; when it
+lapses the sentence vanishes and the limits halve with no word to the person. Told properly is #28 — a week before, three days before, and the day it ends (#109, #110) —
+alongside the allowance thresholds at 50/75/90/when it is spent (#113, #115, #116).
+
+Still open before M6 is finished:
+
+- **The notices above**, which is the only customer-facing gap left in the money path.
+- **The #114 decision**: the daily cap is charged as two independent budgets (reads, renders) while
+  `/connect/usage` reports one, so the allowance share can exceed 100% with nothing refused. The
+  allowance alerts cannot be honest until that is settled.
+- **Going live**: a live PayPal app, a live webhook id, and `PAYPAL_API_BASE` plus the secret pair
+  flipped in one change. Operator steps, not code.
+- **What a suspended tenant is told** (#111): `status = 'suspended'` is now only ever set by an
+  operator, and a suspended tenant currently sees a bare `401`.
+
+**Evidence:** two paid sandbox invoices granted thirty and sixty cumulative days on `acct_1`, each
+with a `donation_received` audit row; an unsigned delivery refused `400`; the donate route refusing
+an unauthenticated call; and a schema built from every migration into an empty database.
 
 ## Deliberately not built
 
 - A web dashboard. The v1 surface is one Connect page plus the processor's own checkout.
 - Team or shared-account tenancy. Group libraries already work because one person's key can
   reach them.
-- Recurring subscriptions, proration and dunning. Prepaid removes all three; the 15-day grace
-  period is the only reminder mechanism and there is no retry ladder.
+- Recurring subscriptions, proration and dunning. There is nothing to dun: nothing lapses, and the
+  only reminder this product sends is the in-band notice that a boost is ending (#28). The 15-day
+  grace period belonged to the prepaid model that was replaced.
 - Marketing into the EU or UK. Prepaid makes the operator the merchant of record, and that tax
   position is not resolved. The commercial precedent in this market sells from the EU with VAT
   handled by a merchant-of-record processor, which is the shape to copy if this changes.

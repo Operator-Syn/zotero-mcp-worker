@@ -202,3 +202,23 @@ arithmetic (including both `payments` shapes PayPal returns), and `donationInvoi
 the tenant round trip through `invoiceTenantId`, the amount kept as an exact string,
 the decimal validation, and that no payload value is a coerced number. The `.mjs`
 command is exercised by hand against the sandbox, not by a stubbed `fetch`.
+
+## What the donor is told
+
+Today: `/connect/usage` answers `boostUntil`, and `UsagePanel` prints _"Your donation has doubled
+today's allowance"_ while the boost is live. It never prints **when** the boost ends, and the instant
+it lapses that sentence disappears and nothing replaces it — the allowance halves with no word, which
+reads as the product breaking.
+
+Planned (#28): a notice **one week**, **three days**, and **on the day** the boost ends, on both
+surfaces — the dashboard (#110) and the tool result (#109), because customers are in the tools far
+more than in the dashboard. The rules that make it a notice rather than spam, and the shared
+mechanism the allowance thresholds (#113, #115, #116) will reuse:
+
+- one notice per threshold per boost, keyed by the `boost_until` it belongs to, so a new donation is a
+  new cycle and a replay announces nothing twice;
+- a tenant who returns after crossing all three thresholds gets **one** sentence — the most urgent —
+  with the rest recorded as announced;
+- never on a refusal or an error: a `429` already carries `resetAt`, and a warning inside bad news is
+  noise;
+- a failed notice write never fails the call.
