@@ -129,17 +129,29 @@ function sessionId(request: Request): string | null {
   return null;
 }
 
+/** The authorization Worker could not say whether a session is live. That is not a sign-out: the answer is `503`. */
+class SessionCheckUnavailable extends Error {}
+
 /**
  * The account behind the browser session, or null. An absent cookie is `null`
  * without asking `AUTH`; an id that Worker does not know or that has expired is
- * also `null`, and both callers answer `401`.
+ * also `null`, and both callers answer `401`. A failed call to `AUTH` (its KV and
+ * D1 both refused, or the binding is down) throws `SessionCheckUnavailable`,
+ * which `handleConnect` answers as `503` with `Retry-After`, because a person
+ * whose session could not be checked has not been signed out.
  */
 async function connectedAccount(request: Request, env: Env): Promise<number | null> {
   const id = sessionId(request);
   if (id === null) return null;
 
   const binding = env.AUTH as unknown as ConnectAuthBinding;
-  const session = await binding.validateConnectSession(id);
+  let session: { accountId: number } | null;
+  try {
+    session = await binding.validateConnectSession(id);
+  } catch (error) {
+    console.error('connect: the session check failed', error);
+    throw new SessionCheckUnavailable('The session could not be checked');
+  }
   if (session === null) return null;
   if (!Number.isSafeInteger(session.accountId) || session.accountId < 1) return null;
   return session.accountId;
@@ -683,5 +695,12 @@ export async function handleConnect(request: Request, env: Env): Promise<Respons
     if (preflight !== null) return preflight;
   }
 
-  return withDashboardCors(request, await route(request, env), issuer);
+  try {
+    return withDashboardCors(request, await route(request, env), issuer);
+  } catch (error) {
+    if (!(error instanceof SessionCheckUnavailable)) throw error;
+    const retry = json({ error: 'Your session could not be checked just now. Try again in a few seconds.' }, 503);
+    retry.headers.set('retry-after', '5');
+    return withDashboardCors(request, retry, issuer);
+  }
 }

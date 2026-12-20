@@ -33,7 +33,7 @@ import { encodeBase64url } from './base64url';
 import { handleConnect } from './connect';
 import { consentContentSecurityPolicy, renderConsentPage } from './consent';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
-import { connectSessionAccountId, endConnectSession } from './session';
+import { connectSessionAccountId, endConnectSession, type SessionStores } from './session';
 import { signValue, verifyValue } from './state';
 
 const RESOURCE = 'https://zotero-mcp.syn-forge.com/mcp';
@@ -131,10 +131,11 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
   /**
    * RPC for the MCP Worker's Connect routes; never a public route. The cookie
    * carries this opaque id, and only this Worker's KV knows the account. A
-   * missing or expired record is `null`, which the caller must treat as `401`.
+   * missing or expired record is `null`, which the caller must treat as `401`. When neither KV nor D1 can answer this
+   * throws, and the caller must treat that as "try again" (`503`), never as a sign-out.
    */
   async validateConnectSession(sessionId: string): Promise<{ accountId: number } | null> {
-    const accountId = await connectSessionAccountId(this.env.OAUTH_KV, sessionId);
+    const accountId = await connectSessionAccountId(this.sessionStores, sessionId);
     return accountId === null ? null : { accountId };
   }
 
@@ -143,7 +144,12 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
    * account now, not when its idle window or its year lapses. An unknown or malformed id is not an error.
    */
   async endConnectSession(sessionId: string): Promise<void> {
-    await endConnectSession(this.env.OAUTH_KV, sessionId);
+    await endConnectSession(this.sessionStores, sessionId);
+  }
+
+  /** KV first, D1 when KV refuses; a Connect session lives in both (issue #79). */
+  private get sessionStores(): SessionStores {
+    return { kv: this.env.OAUTH_KV, db: this.env.DB };
   }
 
   private get stateSecret(): string {
