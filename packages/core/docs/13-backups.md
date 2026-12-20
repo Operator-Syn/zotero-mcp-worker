@@ -1,0 +1,94 @@
+# 13 — Backups and the restore drill
+
+Until issue #29 nothing backed up the D1 database `zotero-mcp-tenants`, which `apps/mcp` and `apps/auth` share. This page owns what a backup contains, how it is taken, how it is proven restorable and when to use which recovery. The scripts are `scripts/backup-d1.mjs` and `scripts/restore-drill.mjs`; the schedule is `.github/workflows/backup.yml`.
+
+## What a dump contains
+
+`wrangler d1 export` writes SQL: the schema and every row.
+
+- the schema of all tables and indexes;
+- `accounts`, including the sign-in email;
+- `tenants`, their status and boost state;
+- `zotero_credentials`: the AES-GCM `ciphertext`, `iv` and `key_version`, plus the Zotero user id. Never a plaintext key; the schema has nowhere to put one;
+- usage counters, audit events and donation events;
+- `d1_migrations`, the applied migrations.
+
+Treat a dump as personal data: it holds email addresses and encrypted credentials. The R2 bucket is private and the workflow artifact is visible only to people with access to the repository's Actions.
+
+## What a dump does not contain
+
+- **The `ZOTERO_KEYRING` Worker secret.** The ciphertext is useless without it. Losing the keyring leaves every stored credential unreadable and every customer pasting their Zotero key again. It is not in the dump, and it must not be added to it. **Escrowing it outside the dump is an open operator decision, not a solved problem.** Today no escrow exists beyond the Worker secret itself.
+- **The R2 PDF objects.** They are cache copies, re-derivable from Zotero, so they are not backed up.
+
+## Two recoveries, and when each applies
+
+|           | Time Travel                                                                                    | File restore                                                                 |
+| --------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Use for   | A mistake made minutes ago: a bad `UPDATE`, a dropped table                                    | Disaster: database gone, or the mistake is older than the Time Travel window |
+| Data loss | Seconds                                                                                        | Up to a day (the nightly schedule)                                           |
+| Needs     | A bookmark or a timestamp; no file                                                             | A dump                                                                       |
+| Command   | `wrangler d1 time-travel info <db>` and `wrangler d1 time-travel restore <db> --bookmark=<id>` | `wrangler d1 execute <empty-db> --remote --file=<dump> -y`                   |
+
+Every backup also records the current Time Travel bookmark beside the dump (`<ts>.bookmark`), so one run captures both. `time-travel info` takes the database as a positional argument and rejects `--remote`. There is no `wrangler d1 import`; `d1 execute --file` is the import path.
+
+## The nightly backup
+
+`.github/workflows/backup.yml` runs at 16:17 UTC (00:17 Asia/Manila) and on demand. It runs `scripts/backup-d1.mjs`, which exports the database, then fails the run unless the dump exists, is at least 2048 bytes, has at least 9 `CREATE TABLE` statements and contains `INSERT INTO d1_migrations`. It writes a `.sha256` (sha256sum format) and the `.bookmark` beside the dump.
+
+Two destinations:
+
+| Destination                   | Key or name                                              | Role                               | Retention            |
+| ----------------------------- | -------------------------------------------------------- | ---------------------------------- | -------------------- |
+| R2 bucket `eisora-d1-backups` | `d1/zotero-mcp-tenants/<ts>.sql`, `.sha256`, `.bookmark` | The fast copy                      | None yet (see below) |
+| Workflow artifact             | `d1-backup-<run id>`                                     | The copy that lives off Cloudflare | 90 days              |
+
+**Gap: the R2 bucket is private and has no lifecycle rule,** so dumps accumulate. Add one, for example keeping 180 days:
+
+```sh
+bunx wrangler r2 bucket lifecycle add eisora-d1-backups expire-old-dumps d1/ --expire-days 180
+```
+
+Check the flags against `bunx wrangler r2 bucket lifecycle add --help` for the installed wrangler before running it.
+
+The script never writes into the repository: its default output is under the OS temporary directory. `wrangler d1 export` resolves a relative `--output` against wrangler's working directory (`apps/mcp`), not the shell's, which is why the script passes an absolute path.
+
+A manual run: `bun scripts/backup-d1.mjs [--out DIR] [--database NAME] [--no-upload]`, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set.
+
+## The restore drill
+
+`scripts/restore-drill.mjs --dump <path> [--target NAME] [--drop]` is the only accepted proof that a backup restores. It:
+
+1. **Refuses production.** A target named `zotero-mcp-tenants`, or resolving to its database id, exits 2 before anything else.
+2. Creates the scratch target (default `eisora-backup-drill`) if it does not exist, then imports the dump into it.
+3. Runs one query against production and one against the copy, and compares: per-table counts for `accounts`, `tenants`, `zotero_credentials`, `usage_daily`, `usage_rate`, `audit_events`, `donation_events` and `d1_migrations`; a sha256 fingerprint over the credential rows (`tenant_id|zotero_user_id|ciphertext|iv|key_version|created_at`); and the gate read (account → tenant → active credential count → summed usage weight).
+4. Prints a side-by-side table and a markdown block for the evidence file, then exits 0 on `restored copy matches production` or 1 with `MISMATCH` lines.
+
+`--drop` deletes the scratch database afterwards; the default keeps it.
+
+What it cannot prove: opening a credential. The production `tenant_tokens` table has no rows (tenant auth is an OAuth bearer issued through `apps/auth`), so there is no customer token to replay against a copy and the AES-GCM open cannot be exercised from a copied database. Byte-identical `ciphertext`, `iv` and `key_version` is what makes the copy equivalent, given the same keyring.
+
+**A drill that has not run is not a drill.** A backup nobody has restored is a hope. Re-run the drill after any schema migration and on a regular cadence, and record the result.
+
+## First recorded drill (2026-12-20 UTC)
+
+Run by hand before the scripts were written, then codified. Evidence file: [`docs/planning/evidence/m5/29-restore-drill.md`](../../../docs/planning/evidence/m5/29-restore-drill.md).
+
+| Step                                             | Measured                                                                                                                                |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `wrangler d1 export zotero-mcp-tenants --remote` | 15:10:56Z to 15:11:02Z                                                                                                                  |
+| Dump size                                        | 5,963 bytes: 9 `CREATE TABLE`, 21 `INSERT`                                                                                              |
+| Scratch database                                 | `wrangler d1 create eisora-backup-drill`                                                                                                |
+| Import (`d1 execute --file ... -y`)              | 5 s                                                                                                                                     |
+| Per-table counts                                 | identical: accounts 1, tenants 1, zotero_credentials 1, usage_daily 1, usage_rate 1, audit_events 0, donation_events 4, d1_migrations 8 |
+| Credential-row sha256                            | identical                                                                                                                               |
+| Gate read                                        | identical on both databases                                                                                                             |
+
+## Restoring production for real
+
+This is a decision no agent takes alone. An operator decides, and writes down why.
+
+1. Stop the damage first if it is still happening (disable the writer, or note the time of the mistake).
+2. Recent mistake: `wrangler d1 time-travel restore zotero-mcp-tenants --bookmark=<id>`, using a captured bookmark or `--timestamp`. Take a fresh bookmark first so the restore itself can be undone.
+3. Disaster: fetch the newest verified dump (R2 key or artifact), check it against its `.sha256`, run the drill against a scratch database first, then import into an empty production-named database.
+4. After any restore, check `wrangler d1 migrations list zotero-mcp-tenants --remote` before the Workers are trusted: the migrations table must list exactly what the code expects.
+5. Confirm `ZOTERO_KEYRING` is the keyring the ciphertext was written under.
