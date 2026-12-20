@@ -471,6 +471,7 @@
   }
   .folder-tab:hover,
   .folder-tab[aria-current="true"],
+  .folder-tab[aria-current="page"],
   .folder-tab[aria-pressed="true"] {
     padding-top: 0.7rem;
     background: #f0d894;

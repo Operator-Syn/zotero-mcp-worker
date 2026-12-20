@@ -4,6 +4,9 @@ import { environmentFrom, PENDING, readNavigatorHints, type StackView } from '~/
 import { whyNot3d } from '~/lib/stack';
 import type { SceneHandle } from '~/three/scene';
 
+/** Which scene stands behind the page: the stack of sheets on the homepage, the unrolling contract on the legal pages. */
+export type SceneName = 'stack' | 'contract';
+
 /**
  * Fixed behind the page: the desk is painted by <html> (app.css), so z-index -1 sits above it and below the content.
  * The canvas fills the host through CSS and the scene sizes only its drawing buffer, so the box cannot go stale when a
@@ -12,9 +15,9 @@ import type { SceneHandle } from '~/three/scene';
 const LIVE = 'pointer-events-none fixed inset-0 -z-10 h-lvh [&_canvas]:block [&_canvas]:size-full';
 
 /** The scene is a separate chunk, and the server build never sees it: this is the only place that asks for it. */
-async function loadScene(): Promise<typeof import('~/three/scene') | null> {
+async function loadScene(name: SceneName): Promise<typeof import('~/three/scene') | null> {
   if (import.meta.env.SSR) return null;
-  return import('~/three/scene');
+  return name === 'contract' ? import('~/three/contract') : import('~/three/scene');
 }
 
 /**
@@ -32,7 +35,7 @@ function hasWebGL2Api(): boolean {
  * on the first client render; the canvas is added to it from an effect, and only when `whyNot3d` finds no reason not to.
  * `data-paper-stack` says where it is; with `withheld` there is no canvas and the page is the plain page.
  */
-export function PaperStack() {
+export function PaperStack({ scene = 'stack' }: { readonly scene?: SceneName }) {
   const { reduced, ready } = useMotion();
   const host = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<StackView>(PENDING);
@@ -67,7 +70,7 @@ export function PaperStack() {
       // never goes idle (the note bobs, strokes draw, sections reveal), so the request sat behind a two second timeout
       // and the stack arrived about a second after everything else.
       setView({ status: 'loading' });
-      loadScene().then(
+      loadScene(scene).then(
         (scene) => {
           if (mine !== ticket || scene === null || host.current === null) return;
           working = false;
@@ -106,7 +109,7 @@ export function PaperStack() {
     return () => {
       stop();
     };
-  }, [reduced, ready]);
+  }, [reduced, ready, scene]);
 
   // Only a stack that is on its way gets a box. A static, empty element costs the page nothing, so a withheld stack
   // leaves the page rendering exactly as it did: even an empty fixed layer shifts how shadow edges are rasterised.
@@ -116,6 +119,7 @@ export function PaperStack() {
       ref={host}
       aria-hidden="true"
       data-paper-stack={view.status}
+      data-scene={scene}
       data-paper-stack-reason={view.status === 'withheld' ? view.reason : undefined}
       className={live ? LIVE : undefined}
     />
