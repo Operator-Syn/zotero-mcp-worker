@@ -55,6 +55,9 @@ const REQUIRED = [
   'apps/mcp/src/shape.ts',
   'apps/mcp/src/render.ts',
   'apps/mcp/src/env.d.ts',
+  'apps/mcp/src/principal.ts',
+  'apps/mcp/tests/oauth.test.ts',
+  'apps/mcp/docs/04-two-credentials.md',
   // Authorization server
   'apps/auth/AGENTS.md',
   'apps/auth/package.json',

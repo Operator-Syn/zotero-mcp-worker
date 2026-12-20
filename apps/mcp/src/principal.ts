@@ -21,7 +21,8 @@
  * to account mapping and keeps the refusals as they are.
  */
 
-import { decryptKey, type MasterKeyring, TenantsRepository } from '@zmcp/core';
+import { insufficientScope, type OAuthResourceAuth } from '@cloudflare/workers-oauth-provider';
+import { decryptKey, type MasterKeyring, type Tenant, TenantsRepository } from '@zmcp/core';
 import { findTool } from './tools';
 import { resolveWriteConcurrency, tenantReach, type ZoteroAccess, ZoteroError } from './zotero';
 
@@ -36,6 +37,48 @@ const NO_KEY = 'No Zotero key is linked to this account.';
 const READ_ONLY_WRITE = 'Write refused: this account is read-only. Reads still work.';
 const NO_WRITE_OPT_IN = 'Write refused: writes are not enabled for this account.';
 const UPSTREAM_DOWN = 'Zotero is unavailable; nothing was performed.';
+
+/** The two scopes `apps/auth` issues for this resource. */
+const READ_SCOPE = 'zotero.read';
+const WRITE_SCOPE = 'zotero.write';
+
+/** The application data the authorization server stored with the grant. */
+export interface OAuthProps {
+  accountId?: number;
+  email?: string;
+  authIssuer?: string;
+}
+
+/**
+ * The issuer mints opaque access tokens as `<userId>:<grantId>:<secret>`: the
+ * numeric account id, the grant id and a random suffix. The shape is the only
+ * way to tell an OAuth bearer from a tenant token before either is validated,
+ * because both arrive as `Authorization: Bearer`. A string outside this shape
+ * takes the tenant-token path unchanged and never asks the authorization
+ * server; a string inside it is validated over the Service Binding and is
+ * never compared against `tenant_tokens`.
+ */
+export function isOAuthToken(token: string): boolean {
+  return /^[1-9]\d*:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(token);
+}
+
+/**
+ * An account owns one tenant today. `@zmcp/core` has no by-account accessor,
+ * and this slice may not add one, so the lookup's only statement lives here
+ * and the row is read back through `TenantsRepository` so the status and
+ * opt-in mapping stay in one place. Multiple rows are ordered deterministically
+ * rather than guessed; the dashboard that can create a second tenant must make
+ * this choice explicit.
+ */
+const TENANT_ID_BY_ACCOUNT = `
+  SELECT id FROM tenants WHERE account_id = ? ORDER BY created_at ASC, id ASC LIMIT 1
+`;
+
+async function tenantForAccount(db: D1Database, accountId: number): Promise<Tenant | null> {
+  const row = await db.prepare(TENANT_ID_BY_ACCOUNT).bind(accountId).first<{ id: string }>();
+  if (row === null) return null;
+  return new TenantsRepository(db).getTenant(row.id);
+}
 
 /** `TENANCY_MODE` unset or `off` keeps the single-tenant deployment; anything else is a refusal. */
 export function tenancyMode(env: Env): TenancyMode {
@@ -184,31 +227,28 @@ async function requestedToolCalls(request: Request): Promise<string[]> {
 
 export type GateOutcome = { ok: true; access: ZoteroAccess } | { ok: false; response: Response };
 
+/** The scope one request needs: any write tool needs `zotero.write`, everything else `zotero.read`. */
+function requiredScope(toolNames: string[]): string {
+  const writes = toolNames.some((name) => {
+    const tool = findTool(name);
+    return tool !== undefined && tool.annotations.readOnlyHint !== true;
+  });
+  return writes ? WRITE_SCOPE : READ_SCOPE;
+}
+
 /**
- * Authenticate a request to its tenant and build the per-request access, or
- * return the refusal. Nothing in here dispatches a tool, and nothing reaches
- * Zotero until every check above it has passed.
+ * The part of the gate a tenant reached by either credential still passes:
+ * the credential opens, the tenant's own policy allows the operation, and a
+ * tool call loads the reachable set. Nothing here dispatches a tool, and
+ * nothing reaches Zotero until every check above it has passed.
  */
-export async function authorizeTenantRequest(request: Request, env: Env): Promise<GateOutcome> {
-  const keyring = parseKeyring(env.ZOTERO_KEYRING);
-
-  const token = presentedToken(request);
-  if (token === null || token === '') return { ok: false, response: unauthorized() };
-
-  // The operator's shared token must never name a tenant: if it did, one leaked
-  // deployment secret would open every library the service can reach.
-  if (env.MCP_AUTH_TOKEN && (await tokensMatch(token, env.MCP_AUTH_TOKEN))) {
-    return { ok: false, response: unauthorized() };
-  }
-
-  const tokenHash = await sha256Hex(token);
-  const repository = new TenantsRepository(env.DB);
-  const found = await repository.findTenantByTokenHash(tokenHash);
-  if (found === null || !hashesMatch(found.tokenHash, tokenHash)) {
-    return { ok: false, response: unauthorized() };
-  }
-
-  const { tenant } = found;
+async function continueWithTenant(
+  tenant: Tenant,
+  request: Request,
+  env: Env,
+  repository: TenantsRepository,
+  keyring: MasterKeyring,
+): Promise<GateOutcome> {
   // A suspended tenant is indistinguishable from one that does not exist: both
   // are 401 with the same body, and neither reaches the credential row.
   if (tenant.status === 'suspended') return { ok: false, response: unauthorized() };
@@ -243,8 +283,12 @@ export async function authorizeTenantRequest(request: Request, env: Env): Promis
     return tool !== undefined && tool.annotations.readOnlyHint !== true;
   });
   if (writeTool !== undefined) {
-    // Policy before reach: a refused write performs no Zotero request at all,
-    // not even the metadata fetch `tenantReach` would reuse.
+    // Two gates meet here, and neither replaces the other. The OAuth scope was
+    // checked in `authorizeOAuthRequest` before this point; this is the
+    // tenant's own opt-in, which a hand-provisioned tenant token never had to
+    // pass. A `zotero.write` grant for a tenant that never opted in still stops
+    // on the next line. Policy before reach: a refused write performs no
+    // Zotero request at all, not even the metadata fetch `tenantReach` reuses.
     if (tenant.status === 'read_only') return { ok: false, response: refused(403, READ_ONLY_WRITE) };
     if (!tenant.writesOptIn) return { ok: false, response: refused(403, NO_WRITE_OPT_IN) };
   }
@@ -264,4 +308,58 @@ export async function authorizeTenantRequest(request: Request, env: Env): Promis
   }
 
   return { ok: true, access };
+}
+
+/**
+ * Authenticate a hand-provisioned tenant token. This is the path the pilot and
+ * the isolation suite use, and it stays byte-for-byte as it was: the operator's
+ * shared token is refused, the hash names the tenant, and a suspended tenant is
+ * a 401 indistinguishable from an unknown token.
+ */
+export async function authorizeTenantRequest(request: Request, env: Env): Promise<GateOutcome> {
+  const keyring = parseKeyring(env.ZOTERO_KEYRING);
+
+  const token = presentedToken(request);
+  if (token === null || token === '') return { ok: false, response: unauthorized() };
+
+  // The operator's shared token must never name a tenant: if it did, one leaked
+  // deployment secret would open every library the service can reach.
+  if (env.MCP_AUTH_TOKEN && (await tokensMatch(token, env.MCP_AUTH_TOKEN))) {
+    return { ok: false, response: unauthorized() };
+  }
+
+  const tokenHash = await sha256Hex(token);
+  const repository = new TenantsRepository(env.DB);
+  const found = await repository.findTenantByTokenHash(tokenHash);
+  if (found === null || !hashesMatch(found.tokenHash, tokenHash)) {
+    return { ok: false, response: unauthorized() };
+  }
+
+  return continueWithTenant(found.tenant, request, env, repository, keyring);
+}
+
+/**
+ * Authenticate an OAuth access token the resource server already validated
+ * over the `AUTH` Service Binding. The subject is the numeric account id the
+ * authorization server set as the provider's `userId`; it must name an existing
+ * tenant, and an unknown subject is a 401 — never a new tenant.
+ *
+ * The scope check is the outer layer; `continueWithTenant` still applies the
+ * tenant's own write policy underneath it.
+ */
+export async function authorizeOAuthRequest(request: Request, env: Env, auth: OAuthResourceAuth): Promise<GateOutcome> {
+  const keyring = parseKeyring(env.ZOTERO_KEYRING);
+
+  const subject = auth.userId;
+  if (subject === undefined || !/^[1-9]\d*$/.test(subject)) return { ok: false, response: unauthorized() };
+
+  const tenant = await tenantForAccount(env.DB, Number(subject));
+  if (tenant === null) return { ok: false, response: unauthorized() };
+
+  const scope = requiredScope(await requestedToolCalls(request));
+  if (!auth.scope.includes(scope)) {
+    return { ok: false, response: insufficientScope(auth, [scope]) };
+  }
+
+  return continueWithTenant(tenant, request, env, new TenantsRepository(env.DB), keyring);
 }
