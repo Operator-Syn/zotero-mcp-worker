@@ -12,7 +12,10 @@ export type SceneName = 'stack' | 'contract';
  * The canvas fills the host through CSS and the scene sizes only its drawing buffer, so the box cannot go stale when a
  * resize is too small to re-lay out (the URL bar sliding on a phone).
  */
-const LIVE = 'pointer-events-none fixed inset-0 -z-10 h-lvh [&_canvas]:block [&_canvas]:size-full';
+const LIVE = 'pointer-events-none fixed inset-0 h-lvh [&_canvas]:block [&_canvas]:size-full';
+/** The stack stands behind the page; the contract's rollers are drawn over the ends of the paper (below the header). */
+const BEHIND = '-z-10';
+const OVER = 'z-30';
 
 /** The scene is a separate chunk, and the server build never sees it: this is the only place that asks for it. */
 async function loadScene(name: SceneName): Promise<typeof import('~/three/scene') | null> {
@@ -121,7 +124,7 @@ export function PaperStack({ scene = 'stack' }: { readonly scene?: SceneName }) 
       data-paper-stack={view.status}
       data-scene={scene}
       data-paper-stack-reason={view.status === 'withheld' ? view.reason : undefined}
-      className={live ? LIVE : undefined}
+      className={live ? `${LIVE} ${scene === 'contract' ? OVER : BEHIND}` : undefined}
     />
   );
 }

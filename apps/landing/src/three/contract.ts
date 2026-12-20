@@ -1,68 +1,59 @@
 import {
   type CanvasTexture,
   CylinderGeometry,
-  DoubleSide,
   FrontSide,
   GLSL3,
   Group,
+  LatheGeometry,
   Mesh,
   PerspectiveCamera,
-  PlaneGeometry,
   Scene,
   ShaderMaterial,
-  SphereGeometry,
+  SplineCurve,
   Vector2,
   Vector3,
   WebGLRenderer,
 } from 'three';
 import {
-  bowGoal,
-  type ContractLayout,
-  KNOB,
-  layoutFor,
-  OVERHANG,
+  KNOB_PX,
+  OVERHANG_PX,
   readProgress,
   rolls,
   type Spring,
   sealGoal,
   springSettled,
   stepSpring,
-  Y_BOTTOM,
-  Y_TOP,
+  toWorld,
+  type WorldFrame,
 } from '~/lib/contract';
 import { createTrailing, shouldIdle } from '~/lib/paperStack';
 import { damp } from '~/lib/stack';
 import { canvasSizing, stackPixelRatio, viewportChanged } from '~/lib/stackLayout';
-import { leafTexture, rollEndTexture, sealTexture, shadowTexture, woodTexture } from './contractTextures';
+import { rollEndTexture, sealTexture, woodTexture } from './contractTextures';
 import type { SceneHandle, SceneHooks } from './scene';
 
 /**
- * The contract behind the privacy and terms pages: a long scroll on two turned spindles, standing in the margin.
- * Reading moves the paper from the top roll to the bottom one, the paper billows as the page is scrolled fast, and at
- * the foot of the page a red ribbon ties the roll and a wax seal is pressed onto it. One object, driven by one number
- * (how far down the page the reader is). The camera sits at z = 4 with a field of view that makes the viewport's height
- * exactly two world units at z = 0, the same as the paper stack, so `src/lib/contract.ts` can think in those units.
+ * The hardware of the contents scroll on the privacy and terms pages. The paper is HTML, with the contents links
+ * written on it (`LegalPage.tsx`); this scene draws what is not paper: two wooden rollers whose thickness trades as the
+ * reader goes down the page, a dowel and knobs at each end, and at the foot a red ribbon and a wax seal pressed on.
+ * It is drawn over the paper's top and bottom edges, so the paper is clipped by the rollers and nothing can spill past
+ * them. Where everything goes is read from the paper element's own rectangle (`[data-contract-scroll]`), in pixels.
  *
- * Colours are written as raw sRGB bytes (no colour management), the same as the stack's shader, so they match the page.
+ * The camera sits at z = 4 with a field of view that makes the viewport's height exactly two world units at z = 0, so a
+ * pixel is `2 / height` units there. Colours are raw sRGB bytes (no colour management), the same as the paper stack.
  */
 
 const CAMERA_Z = 4;
 const FOV_DEGREES = (2 * Math.atan(1 / CAMERA_Z) * 180) / Math.PI;
 
-const SPAN = Y_TOP - Y_BOTTOM;
-const DOWEL_RADIUS = 0.026;
-const SEAL_RADIUS = 0.078;
-const SEAL_THICKNESS = 0.026;
-const BAND_LENGTH = 0.085;
-
-const BASE_TURN = { x: 0.07, y: -0.34, z: -0.045 };
-const LEAN_ANGLE = (4 * Math.PI) / 180;
+const DOWEL_PX = 4.5;
+const SEAL_PX = 17;
+const SEAL_THICKNESS_PX = 5;
+const BAND_PX = 15;
+/** Where the seal sits along the paper, as a fraction of its width from the left. */
+const SEAL_ALONG = 0.8;
 
 const PROGRESS_RATE = 7;
-const LEAN_RATE = 6;
-const SPEED_DECAY = 7;
-const BOW_STIFFNESS = 180;
-const BOW_DAMPING = 9;
 const SEAL_STIFFNESS = 240;
 const SEAL_DAMPING = 15;
 const SETTLE = 2e-4;
@@ -70,78 +61,71 @@ const QUIET_MS = 1000;
 const MAX_STEP = 0.05;
 const MEASURE_DELAY_MS = 150;
 
-const VERTEX = `uniform float uBow;uniform vec2 uSize;
-out vec2 vUv;out vec3 vN;
-void main(){vUv=uv;vec3 p=position,n=normal;
-#ifdef BOW
-float sy=sin(uv.y*3.14159),cy=cos(uv.y*3.14159),sx=sin(uv.x*3.14159),cx=cos(uv.x*3.14159),w=.55+.45*sx;
-p.z+=uBow*sy*w;
-n=normalize(vec3(-uBow*sy*.45*3.14159*cx/uSize.x,-uBow*cy*w*3.14159/uSize.y,1.));
-#endif
-vN=normalize(normalMatrix*n);gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1);}`;
+const VERTEX = `out vec2 vUv;out vec3 vN;
+void main(){vUv=uv;vN=normalize(normalMatrix*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1);}`;
 
 const FRAGMENT = `uniform sampler2D uMap;uniform vec3 uColor;
 in vec2 vUv;in vec3 vN;
 layout(location=0)out vec4 o;
-void main(){vec3 n=normalize(vN);bool f=gl_FrontFacing;if(!f)n=-n;
+void main(){vec3 n=normalize(vN);
 #ifdef MAP
-vec4 t=texture(uMap,vUv);vec3 c=t.rgb;
+vec3 c=texture(uMap,vUv).rgb;
 #else
-vec4 t=vec4(1.);vec3 c=uColor;
+vec3 c=uColor;
 #endif
-#ifdef FLAT
-o=vec4(c,t.a);
-#else
-float l=.7+.38*dot(n,normalize(vec3(-.45,.6,.66)));
-o=vec4(c*l*(f?1.:.9),t.a);
-#endif
-}`;
+float l=.62+.46*dot(n,normalize(vec3(-.35,.55,.76)));
+o=vec4(c*l,1.);}`;
 
 interface SurfaceOptions {
   readonly map?: CanvasTexture;
   readonly rgb?: readonly [number, number, number];
-  readonly bow?: boolean;
-  readonly flat?: boolean;
-  readonly doubleSided?: boolean;
-  readonly alpha?: boolean;
 }
 
-interface Surface {
-  readonly material: ShaderMaterial;
-  readonly bow: { value: number };
-  readonly size: Vector2;
-}
-
-function surface(options: SurfaceOptions): Surface {
-  const bow = { value: 0 };
-  const size = new Vector2(1, 1);
+function surface(options: SurfaceOptions): ShaderMaterial {
   const [r, g, b] = options.rgb ?? [1, 1, 1];
-  const defines: Record<string, string> = {};
-  if (options.map !== undefined) defines.MAP = '';
-  if (options.bow === true) defines.BOW = '';
-  if (options.flat === true) defines.FLAT = '';
-  const material = new ShaderMaterial({
+  return new ShaderMaterial({
     glslVersion: GLSL3,
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
-    side: options.doubleSided === true ? DoubleSide : FrontSide,
-    transparent: options.alpha === true,
-    depthWrite: options.alpha !== true,
-    defines,
-    uniforms: {
-      uMap: { value: options.map ?? null },
-      uColor: { value: new Vector3(r, g, b) },
-      uBow: bow,
-      uSize: { value: size },
-    },
+    side: FrontSide,
+    defines: options.map === undefined ? {} : { MAP: '' },
+    uniforms: { uMap: { value: options.map ?? null }, uColor: { value: new Vector3(r, g, b) } },
   });
-  return { material, bow, size };
 }
 
-/** A cylinder lying along x, of unit radius and unit length: scale it to a roll. */
+/** A cylinder lying along x, of unit radius and unit length: scale it to a roller. */
 function lyingCylinder(): CylinderGeometry {
   const geometry = new CylinderGeometry(1, 1, 1, 48, 1, false);
   geometry.rotateZ(Math.PI / 2);
+  return geometry;
+}
+
+/**
+ * The turned finial on each end of a spindle: a neck, a bead, a cove, a ball and a small point. The profile, as
+ * (radius, distance along the spindle) in units of the ball's radius, was drawn and checked in Sculta
+ * (`finial = revolve([...])`), then smoothed here with a spline and turned. It lies along +x with its base at the origin.
+ */
+const FINIAL_PROFILE: readonly [number, number][] = [
+  [0.42, 0],
+  [0.42, 0.18],
+  [0.62, 0.26],
+  [0.74, 0.46],
+  [0.62, 0.66],
+  [0.4, 0.76],
+  [0.44, 0.88],
+  [0.8, 1.06],
+  [1.0, 1.36],
+  [0.94, 1.66],
+  [0.66, 1.92],
+  [0.28, 2.04],
+  [0, 2.08],
+];
+
+function finialGeometry(): LatheGeometry {
+  const curve = new SplineCurve(FINIAL_PROFILE.map(([radius, along]) => new Vector2(radius, along)));
+  const points = curve.getPoints(48).map((point) => new Vector2(Math.max(point.x, 0), point.y));
+  const geometry = new LatheGeometry(points, 32);
+  geometry.rotateZ(-Math.PI / 2);
   return geometry;
 }
 
@@ -153,20 +137,9 @@ function facingCylinder(): CylinderGeometry {
 }
 
 export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | null {
-  const textures = [leafTexture(), rollEndTexture(), woodTexture(), sealTexture(), shadowTexture()];
-  const [leaf, ends, wood, wax, pool] = textures;
-  if (
-    leaf === null ||
-    leaf === undefined ||
-    ends === null ||
-    ends === undefined ||
-    wood === null ||
-    wood === undefined ||
-    wax === null ||
-    wax === undefined ||
-    pool === null ||
-    pool === undefined
-  ) {
+  const textures = [rollEndTexture(), woodTexture(), sealTexture()];
+  const [ends, wood, wax] = textures;
+  if (ends === null || ends === undefined || wood === null || wood === undefined || wax === null || wax === undefined) {
     for (const made of textures) made?.dispose();
     return null;
   }
@@ -180,46 +153,32 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
   const scroll = new Group();
   scene.add(scroll);
 
-  const paperSurface = surface({ map: leaf, bow: true, doubleSided: true });
-  const rollSide = surface({ rgb: [0.9, 0.86, 0.76] });
+  const rollSide = surface({ rgb: [0.93, 0.88, 0.77] });
   const rollEnd = surface({ map: ends });
   const woodSurface = surface({ map: wood });
   const ribbon = surface({ rgb: [0.75, 0.21, 0.17] });
   const waxSide = surface({ rgb: [0.5, 0.1, 0.07] });
   const waxTop = surface({ map: wax });
-  const poolSurface = surface({ map: pool, flat: true, alpha: true });
-  const materials = [paperSurface, rollSide, rollEnd, woodSurface, ribbon, waxSide, waxTop, poolSurface].map(
-    (made) => made.material,
-  );
+  const materials = [rollSide, rollEnd, woodSurface, ribbon, waxSide, waxTop];
 
   const rollGeometry = lyingCylinder();
-  const sphere = new SphereGeometry(1, 20, 14);
+  const finial = finialGeometry();
   const sealGeometry = facingCylinder();
-  const sheetGeometry = new PlaneGeometry(1, 1);
-  let paperGeometry = new PlaneGeometry(1, SPAN, 10, 28);
 
-  const paper = new Mesh(paperGeometry, paperSurface.material);
-  const topRoll = new Mesh(rollGeometry, [rollSide.material, rollEnd.material, rollEnd.material]);
-  const bottomRoll = new Mesh(rollGeometry, [rollSide.material, rollEnd.material, rollEnd.material]);
-  const topDowel = new Mesh(rollGeometry, woodSurface.material);
-  const bottomDowel = new Mesh(rollGeometry, woodSurface.material);
-  const knobs = [0, 1, 2, 3].map(() => new Mesh(sphere, woodSurface.material));
-  const band = new Mesh(rollGeometry, ribbon.material);
-  const seal = new Mesh(sealGeometry, [waxSide.material, waxTop.material, waxSide.material]);
-  const shadow = new Mesh(sheetGeometry, poolSurface.material);
-  shadow.position.z = -0.38;
-  scroll.add(shadow, paper, topRoll, bottomRoll, topDowel, bottomDowel, band, seal, ...knobs);
+  const topRoll = new Mesh(rollGeometry, [rollSide, rollEnd, rollEnd]);
+  const bottomRoll = new Mesh(rollGeometry, [rollSide, rollEnd, rollEnd]);
+  const topDowel = new Mesh(rollGeometry, woodSurface);
+  const bottomDowel = new Mesh(rollGeometry, woodSurface);
+  const knobs = [0, 1, 2, 3].map(() => new Mesh(finial, woodSurface));
+  const band = new Mesh(rollGeometry, ribbon);
+  const seal = new Mesh(sealGeometry, [waxSide, waxTop, waxSide]);
+  scroll.add(topRoll, bottomRoll, topDowel, bottomDowel, band, seal, ...knobs);
 
-  let layout: ContractLayout = layoutFor({ width: 1440, height: 900, sheetRight: 1196 });
+  let frameOf: WorldFrame | null = null;
+  let paperWidthWorld = 0;
   let target = readProgress(window.scrollY, document.documentElement.scrollHeight, window.innerHeight);
   let shown = target;
-  let bow: Spring = { x: 0, v: 0 };
   let sealSpring: Spring = { x: sealGoal(target), v: 0 };
-  let speed = 0;
-  let lastScrollY = window.scrollY;
-  let lastScrollAt = performance.now();
-  const lean = { x: 0, y: 0 };
-  const leanGoal = { x: 0, y: 0 };
 
   let laidOut = { width: 0, height: 0 };
   let disposed = false;
@@ -228,67 +187,62 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
   let last = -1;
   let lastMotionAt = performance.now();
 
-  /** Every moving part from the state: radii from progress, the paper's bow, the seal's drop. */
+  /** Every moving part from the state: radii from progress, the seal's drop. Nothing is drawn without a paper to hang from. */
   const apply = () => {
+    scroll.visible = frameOf !== null;
+    if (frameOf === null) return;
+    const { perPx, centreX, topY, bottomY } = frameOf;
     const { top, bottom } = rolls(shown);
-    const length = layout.paperWidth;
-    const spindle = length + 2 * OVERHANG;
+    const width = paperWidthWorld;
+    const spindle = width + 2 * OVERHANG_PX * perPx;
+    const reach = spindle / 2;
+    const topR = top * perPx;
+    const bottomR = bottom * perPx;
+    const dowel = DOWEL_PX * perPx;
+    const knob = KNOB_PX * perPx;
 
-    topRoll.scale.set(length, top, top);
-    topRoll.position.set(0, Y_TOP, -top);
-    bottomRoll.scale.set(length, bottom, bottom);
-    bottomRoll.position.set(0, Y_BOTTOM, -bottom);
-    topDowel.scale.set(spindle, DOWEL_RADIUS, DOWEL_RADIUS);
-    topDowel.position.set(0, Y_TOP, -top);
-    bottomDowel.scale.set(spindle, DOWEL_RADIUS, DOWEL_RADIUS);
-    bottomDowel.position.set(0, Y_BOTTOM, -bottom);
+    topRoll.scale.set(width, topR, topR);
+    topRoll.position.set(centreX, topY, 0);
+    bottomRoll.scale.set(width, bottomR, bottomR);
+    bottomRoll.position.set(centreX, bottomY, 0);
+    topDowel.scale.set(spindle, dowel, dowel);
+    topDowel.position.set(centreX, topY, 0);
+    bottomDowel.scale.set(spindle, dowel, dowel);
+    bottomDowel.position.set(centreX, bottomY, 0);
 
-    const ends: readonly [Mesh, number, number, number][] = [
-      [knobs[0] as Mesh, -spindle / 2, Y_TOP, -top],
-      [knobs[1] as Mesh, spindle / 2, Y_TOP, -top],
-      [knobs[2] as Mesh, -spindle / 2, Y_BOTTOM, -bottom],
-      [knobs[3] as Mesh, spindle / 2, Y_BOTTOM, -bottom],
+    // The finial's base sits on the dowel's end and it points outward, so the left pair is turned half a revolution.
+    const ends: readonly [Mesh, number, number, 1 | -1][] = [
+      [knobs[0] as Mesh, centreX - reach, topY, -1],
+      [knobs[1] as Mesh, centreX + reach, topY, 1],
+      [knobs[2] as Mesh, centreX - reach, bottomY, -1],
+      [knobs[3] as Mesh, centreX + reach, bottomY, 1],
     ];
-    for (const [knob, x, y, z] of ends) {
-      knob.scale.set(KNOB * 0.75, KNOB, KNOB);
-      knob.position.set(x, y, z);
+    for (const [mesh, x, y, side] of ends) {
+      mesh.scale.set(knob, knob, knob);
+      mesh.position.set(x, y, 0);
+      mesh.rotation.z = side === 1 ? 0 : Math.PI;
     }
 
-    paperSurface.bow.value = bow.x;
-
     // The ribbon and the seal belong to the foot of the page. `sealSpring.x` is 0 when open, 1 when tied, and
-    // overshoots on the way, which is the thump; the seal falls from above the roll as it goes.
+    // overshoots on the way, which is the thump; the seal falls from above the roller as it goes.
     const tied = Math.max(0, Math.min(sealSpring.x, 1.2));
     const showSeal = sealSpring.x > 0.01;
     band.visible = showSeal;
     seal.visible = showSeal;
-    const bandX = length * 0.16;
-    band.scale.set(BAND_LENGTH * Math.min(tied, 1), bottom * 1.014, bottom * 1.014);
-    band.position.set(bandX, Y_BOTTOM, -bottom);
+    const bandX = centreX - width / 2 + width * SEAL_ALONG;
+    band.scale.set(BAND_PX * perPx * Math.min(tied, 1), bottomR * 1.04, bottomR * 1.04);
+    band.position.set(bandX, bottomY, 0);
     const press = 0.8 + 0.2 * tied;
-    seal.scale.set(SEAL_RADIUS * press, SEAL_RADIUS * press, SEAL_THICKNESS);
-    seal.position.set(bandX, Y_BOTTOM, 0.012 + Math.max(0, 1 - sealSpring.x) * 0.16);
-
-    scroll.position.x = layout.centreX;
-    scroll.rotation.set(BASE_TURN.x + lean.x, BASE_TURN.y + lean.y, BASE_TURN.z);
+    seal.scale.set(SEAL_PX * perPx * press, SEAL_PX * perPx * press, SEAL_THICKNESS_PX * perPx);
+    seal.position.set(bandX, bottomY, bottomR * 1.04 + Math.max(0, 1 - sealSpring.x) * 0.16);
   };
 
-  /** The paper and its pool of shadow depend on the width the layout gives them. */
-  const rebuild = () => {
-    paperGeometry.dispose();
-    paperGeometry = new PlaneGeometry(layout.paperWidth, SPAN, 10, 28);
-    paper.geometry = paperGeometry;
-    paperSurface.size.set(layout.paperWidth, SPAN);
-    shadow.scale.set(layout.paperWidth * 2.3, (SPAN + 0.3) / 0.8, 1);
-    shadow.position.x = 0.06;
-    shadow.position.y = -0.04;
-  };
-
+  /** Read the paper's rectangle and lay the hardware on it. Hidden or too narrow (a phone) means nothing is drawn. */
   const place = () => {
-    const anchor = document.querySelector('[data-contract-anchor]');
-    const sheetRight = anchor === null ? host.clientWidth * 0.72 : anchor.getBoundingClientRect().right;
-    layout = layoutFor({ width: host.clientWidth, height: host.clientHeight, sheetRight });
-    rebuild();
+    const anchor = document.querySelector('[data-contract-scroll]');
+    const rect = anchor === null ? null : anchor.getBoundingClientRect();
+    frameOf = rect === null ? null : toWorld(rect, { width: host.clientWidth, height: host.clientHeight });
+    paperWidthWorld = rect === null || frameOf === null ? 0 : rect.width * frameOf.perPx;
     apply();
   };
 
@@ -297,24 +251,13 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
     last = time;
 
     shown = damp(shown, target, PROGRESS_RATE, dt);
-    speed *= Math.exp(-SPEED_DECAY * dt);
-    const bowTo = bowGoal(speed);
-    bow = stepSpring(bow, bowTo, BOW_STIFFNESS, BOW_DAMPING, dt);
     const sealTo = sealGoal(target);
     sealSpring = stepSpring(sealSpring, sealTo, SEAL_STIFFNESS, SEAL_DAMPING, dt);
-    lean.x = damp(lean.x, leanGoal.x, LEAN_RATE, dt);
-    lean.y = damp(lean.y, leanGoal.y, LEAN_RATE, dt);
 
     apply();
     renderer.render(scene, camera);
 
-    const settled =
-      Math.abs(shown - target) < SETTLE &&
-      Math.abs(speed) < 5 &&
-      springSettled(bow, bowTo, SETTLE) &&
-      springSettled(sealSpring, sealTo, SETTLE * 10) &&
-      Math.abs(lean.x - leanGoal.x) < SETTLE &&
-      Math.abs(lean.y - leanGoal.y) < SETTLE;
+    const settled = Math.abs(shown - target) < SETTLE && springSettled(sealSpring, sealTo, SETTLE * 10);
     if (shouldIdle(settled, time, lastMotionAt, QUIET_MS)) {
       renderer.setAnimationLoop(null);
       looping = false;
@@ -360,12 +303,6 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
   );
 
   const onScroll = () => {
-    const now = performance.now();
-    const seconds = Math.max((now - lastScrollAt) / 1000, 1 / 240);
-    // Smoothed, so one coarse wheel notch does not read as a fling.
-    speed = speed * 0.6 + ((window.scrollY - lastScrollY) / seconds) * 0.4;
-    lastScrollY = window.scrollY;
-    lastScrollAt = now;
     target = readProgress(window.scrollY, document.documentElement.scrollHeight, window.innerHeight);
     touch();
   };
@@ -373,18 +310,6 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
     if (!viewportChanged(laidOut, { width: window.innerWidth, height: window.innerHeight })) return;
     resize();
     remeasure.call();
-    touch();
-  };
-  const onPointerMove = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse') return;
-    leanGoal.y = ((event.clientX / Math.max(window.innerWidth, 1)) * 2 - 1) * LEAN_ANGLE;
-    leanGoal.x = ((event.clientY / Math.max(window.innerHeight, 1)) * 2 - 1) * LEAN_ANGLE;
-    touch();
-  };
-  const onPointerLeave = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse') return;
-    leanGoal.x = 0;
-    leanGoal.y = 0;
     touch();
   };
   const onVisibility = () => {
@@ -402,8 +327,6 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
   canvas.addEventListener('webglcontextlost', onContextLost);
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', onResize);
-  window.addEventListener('pointermove', onPointerMove, { passive: true });
-  document.documentElement.addEventListener('pointerleave', onPointerLeave);
   document.addEventListener('visibilitychange', onVisibility);
   observer.observe(document.body);
 
@@ -420,14 +343,10 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
       canvas.removeEventListener('webglcontextlost', onContextLost);
       window.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onResize);
-      window.removeEventListener('pointermove', onPointerMove);
-      document.documentElement.removeEventListener('pointerleave', onPointerLeave);
       document.removeEventListener('visibilitychange', onVisibility);
-      paperGeometry.dispose();
       rollGeometry.dispose();
-      sphere.dispose();
+      finial.dispose();
       sealGeometry.dispose();
-      sheetGeometry.dispose();
       for (const material of materials) material.dispose();
       for (const made of textures) made?.dispose();
       renderer.dispose();

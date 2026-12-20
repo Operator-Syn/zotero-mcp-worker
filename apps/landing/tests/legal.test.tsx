@@ -233,6 +233,26 @@ describe('the pages are read, not scanned: structure and prose', () => {
   );
 
   it.each(documents)(
+    '%s: the contents are written on the paper the 3D scene hangs its rollers from, and nowhere else',
+    (_name, _path, markup) => {
+      // The scene finds the paper by this attribute (src/three/contract.ts). If it moved off the contents nav, the
+      // rollers would be drawn around nothing, or around the wrong rectangle.
+      expect(markup.match(/data-contract-scroll/g)).toHaveLength(1);
+      const tag = markup.slice(
+        markup.lastIndexOf('<nav', markup.indexOf('data-contract-scroll')),
+        markup.indexOf('data-contract-scroll'),
+      );
+      expect(tag).toContain('<nav');
+      expect(
+        markup.slice(
+          markup.indexOf('data-contract-scroll'),
+          markup.indexOf('</nav>', markup.indexOf('data-contract-scroll')),
+        ),
+      ).toContain('href="#');
+    },
+  );
+
+  it.each(documents)(
     '%s: one h1, and the open document is the one tab marked as the current page',
     (_name, path, markup) => {
       expect(markup.match(/<h1[\s>]/g)).toHaveLength(1);
