@@ -18,6 +18,7 @@
  */
 
 import {
+  ACCESS_TOKEN_LIMIT,
   AuditRepository,
   allowedDashboardOrigin,
   dashboardPreflight,
@@ -33,7 +34,7 @@ import {
   usageToday,
   withDashboardCors,
 } from '@zmcp/core';
-import { parseKeyring } from './principal';
+import { parseKeyring, sha256Hex } from './principal';
 import { deleteTenantCopies, tenantNamespace } from './retention';
 
 const ZOTERO_API = 'https://api.zotero.org';
@@ -561,6 +562,119 @@ function clearedSessionCookie(request: Request): string {
   return `${CONNECT_SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0${domain}`;
 }
 
+/** The prefix every self-service token carries: recognisable to a secret scanner, and no colon, so never an OAuth token. */
+const ACCESS_TOKEN_PREFIX = 'zmcp_';
+const ACCESS_TOKEN_LABEL_MAX = 60;
+const ACCESS_TOKEN_ID = /^[0-9a-f]{16}$/;
+
+function base64url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+}
+
+function hex(bytes: Uint8Array): string {
+  let out = '';
+  for (const byte of bytes) out += byte.toString(16).padStart(2, '0');
+  return out;
+}
+
+/** A label is the person's own name for a token: one to sixty characters, no control characters. */
+function tokenLabel(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const label = value.trim();
+  if (label.length === 0 || label.length > ACCESS_TOKEN_LABEL_MAX) return null;
+  for (const character of label) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  return label;
+}
+
+/**
+ * The access tokens of the signed-in person, and whether they can make one (a key is connected). Never the tokens
+ * themselves: those were shown once, when they were made, and only their hashes are stored.
+ */
+async function handleTokenList(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  const tenant = await tenantForAccount(env.DB, accountId);
+  if (tenant === null) return json({ connected: false, tokens: [], limit: ACCESS_TOKEN_LIMIT });
+
+  const repository = new TenantsRepository(env.DB);
+  const connected = (await repository.getActiveCredential(tenant.id)) !== null;
+  return json({ connected, tokens: await repository.listAccessTokens(tenant.id), limit: ACCESS_TOKEN_LIMIT });
+}
+
+/**
+ * Make an access token and answer with it, once. The value is 256 random bits behind a fixed prefix; only its SHA-256
+ * is stored, so nothing here can show it again, and it is never logged. It needs a connected key (a token with
+ * nothing behind it is a dead end) and stops at `ACCESS_TOKEN_LIMIT` in the statement that stores it.
+ */
+async function handleTokenCreate(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Send a JSON object with a "label" field.' }, 400);
+  }
+  const label = tokenLabel(asRecord(body)?.label);
+  if (label === null) {
+    return json({ error: `Give the token a label of one to ${ACCESS_TOKEN_LABEL_MAX} characters.` }, 400);
+  }
+
+  const tenant = await tenantForAccount(env.DB, accountId);
+  const repository = new TenantsRepository(env.DB);
+  if (tenant === null || (await repository.getActiveCredential(tenant.id)) === null) {
+    return json({ error: 'Connect a Zotero key first.' }, 422);
+  }
+
+  const token = `${ACCESS_TOKEN_PREFIX}${base64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+  const created = await repository.createAccessToken({
+    tenantId: tenant.id,
+    tokenHash: await sha256Hex(token),
+    id: hex(crypto.getRandomValues(new Uint8Array(8))),
+    label,
+  });
+  if (created === null) {
+    return json({ error: `You already have ${ACCESS_TOKEN_LIMIT} access tokens. Revoke one first.` }, 422);
+  }
+  return json({ ...created, token }, 201);
+}
+
+/** Revoke one of the signed-in person's tokens. It stops working at once: the row is deleted. */
+async function handleTokenRevoke(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Send a JSON object with an "id" field.' }, 400);
+  }
+  const id = asRecord(body)?.id;
+  if (typeof id !== 'string' || !ACCESS_TOKEN_ID.test(id)) {
+    return json({ error: 'Send a JSON object with an "id" field.' }, 400);
+  }
+
+  const tenant = await tenantForAccount(env.DB, accountId);
+  if (tenant === null || !(await new TenantsRepository(env.DB).revokeAccessToken(tenant.id, id))) {
+    return json({ error: 'No such token.' }, 404);
+  }
+  return json({ revoked: true });
+}
+
 async function handleDisconnect(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
 
@@ -578,6 +692,10 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
       console.error('disconnect: could not delete stored copies', error);
       return json({ error: 'Could not delete the stored copies. Nothing was disconnected; try again.' }, 502);
     }
+    // The tokens go before the credential: a token with no key behind it is useless, but a token that outlived
+    // a disconnect would still be a live bearer for the next key this person connects. If this fails, nothing else
+    // has been deleted yet and the customer can retry.
+    await new TenantsRepository(env.DB).deleteAccessTokens(tenant.id);
     await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenant.id).run();
     await audit(env, tenant.id, accountId, 'disconnect');
   }
@@ -630,6 +748,9 @@ const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
   '/connect/usage': 'GET',
   '/connect/disconnect': 'POST',
   '/connect/signout': 'POST',
+  '/connect/tokens': 'GET',
+  '/connect/tokens/create': 'POST',
+  '/connect/tokens/revoke': 'POST',
 };
 
 async function route(request: Request, env: Env): Promise<Response> {
@@ -645,6 +766,12 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleDisconnect(request, env);
     case '/connect/signout':
       return handleSignOut(request, env);
+    case '/connect/tokens':
+      return handleTokenList(request, env);
+    case '/connect/tokens/create':
+      return handleTokenCreate(request, env);
+    case '/connect/tokens/revoke':
+      return handleTokenRevoke(request, env);
     default:
       return textResponse(404, 'Not found');
   }
