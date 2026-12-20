@@ -13,5 +13,6 @@ export * from './audit';
 export * from './crypto';
 export * from './dashboard';
 export * from './donations';
+export * from './filelinks';
 export * from './reach';
 export * from './tenants';

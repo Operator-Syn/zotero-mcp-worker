@@ -31,6 +31,7 @@ import {
   donationInvoice,
   effectiveLimits,
   encryptKey,
+  FileLinksRepository,
   type MasterKeyring,
   SQL,
   type Tenant,
@@ -802,6 +803,7 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
     // a disconnect would still be a live bearer for the next key this person connects. If this fails, nothing else
     // has been deleted yet and the customer can retry.
     await new TenantsRepository(env.DB).deleteAccessTokens(tenant.id);
+    await new FileLinksRepository(env.DB).deleteForTenant(tenant.id);
     await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenant.id).run();
     await audit(env, tenant.id, accountId, 'disconnect');
   }

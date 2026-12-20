@@ -44,3 +44,9 @@ Until a real database exists, the placeholder `database_id` in the app's `wrangl
 ## `0011_donation_invoices.sql`: the invoices this service sent
 
 The sending side's own record, keyed by PayPal's invoice id (`invoice_id`, parsed from the create response's `self` link). A row is written only after PayPal confirms the send, so a crash between the two leaves an invoice the payer received and no row — the safe direction. `tenant_id` names whose boost the webhook will extend and `amount` is the decimal string exactly as sent. `status` starts `pending`; the donate route resumes a pending row with the same tenant and amount created inside `DONATION_RESUME_WINDOW_MS` instead of mailing a second invoice. The webhook does not write this table yet: the grant is still recorded in `donation_events`, and a later slice marks a row `paid` from the paid event with its own test. The behaviour is owned by `apps/mcp` (see its `AGENTS.md` and `docs/12-donations.md`); this file records only the schema. Not idempotent, like the rest.
+
+## `0011_file_links.sql`: download links
+
+`file_links` maps the SHA-256 of an opaque `zmcpf_` token to one tenant's one stored object (`object_key`, `filename`) and an `expires_at` in epoch milliseconds, ten minutes after it was made (issue #90). The token is never stored. Expired rows are deleted when a new link is made and, with the rest of the tenant's links, on disconnect; there is no job. `tenant_id` has no foreign key. The behaviour is owned by `apps/mcp` (see its `AGENTS.md`); this file records only the schema. Not idempotent, like the rest.
+
+> > > > > > > origin/main

@@ -48,6 +48,7 @@ describe('the privacy policy states what the code stores', () => {
       'connect_states',
       'donation_events',
       'donation_invoices',
+      'file_links',
       'tenant_tokens',
       'tenants',
       'usage_daily',
@@ -98,6 +99,14 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('filed under a one-way hash of that identifier');
     expect(privacy).toContain('kept in two places of ours');
     expect(privacy).toContain('for ten minutes at most');
+  });
+
+  it('says how long a download link lives and that disconnect deletes it, as the code does', () => {
+    expect(read('packages/core/src/filelinks.ts')).toContain('FILE_LINK_TTL_MS = 10 * 60 * 1000');
+    expect(read('packages/core/migrations/0011_file_links.sql')).toContain('CREATE TABLE file_links');
+    expect(read('apps/mcp/src/connect.ts')).toContain('deleteForTenant');
+    expect(privacy).toContain('ten minutes after it was made');
+    expect(privacy).toContain('Disconnecting your key deletes your links');
   });
 
   it('says what an access token record holds and how many there can be, as the code does', () => {

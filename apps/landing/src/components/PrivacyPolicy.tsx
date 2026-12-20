@@ -45,6 +45,12 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           sign-in is under way we also keep, for ten minutes at most, where you will land afterwards and a one-way hash
           of a value held by your browser; finishing the sign-in deletes it.
         </Item>
+        <Item title="Download links">
+          When an assistant stores a copy of a PDF for you, we also make a link to that copy. We keep a one-way hash of
+          the link, which copy it opens and when it ends, ten minutes after it was made, and nothing from which the link
+          can be rebuilt. Anyone who holds the link can open that one file until it ends. Disconnecting your key deletes
+          your links along with your stored copies.
+        </Item>
         <Item title="Your access tokens">
           If you make an access token for an assistant that cannot sign in, we keep a one-way hash of it, the label you
           gave it, when you made it and roughly when it was last used, and nothing from which the token can be read

@@ -13,7 +13,7 @@ Until issue #29 nothing backed up the D1 database `zotero-mcp-tenants`, which `a
 - usage counters, audit events and donation events;
 - `d1_migrations`, the applied migrations.
 
-Treat a dump as personal data: it holds email addresses and encrypted credentials. The R2 bucket is private and the workflow artifact is visible only to people with access to the repository's Actions.
+Treat a dump as personal data: it holds email addresses and encrypted credentials. **It exists in exactly two places: the private R2 bucket, and the ephemeral runner that made it.** The runner deletes it at the end of the job. There is deliberately no GitHub artifact: this repository is public, and an artifact on a public repository is a file any GitHub account can fetch, which would publish a customer's email and their ciphertext to the world. R2 needs a token holding Workers R2 Storage Write; nobody else can read it. If the repository is ever made private, bringing the artifact back is a reasonable way to add a second provider — until then it is a leak, not a backup.
 
 ## What a dump does not contain
 
@@ -35,12 +35,13 @@ Every backup also records the current Time Travel bookmark beside the dump (`<ts
 
 `.github/workflows/backup.yml` runs at 16:17 UTC (00:17 Asia/Manila) and on demand. It runs `scripts/backup-d1.mjs`, which exports the database, then fails the run unless the dump exists, is at least 2048 bytes, has at least 9 `CREATE TABLE` statements and contains `INSERT INTO d1_migrations`. It writes a `.sha256` (sha256sum format) and the `.bookmark` beside the dump.
 
-Two destinations:
+One destination:
 
-| Destination                   | Key or name                                              | Role                               | Retention            |
-| ----------------------------- | -------------------------------------------------------- | ---------------------------------- | -------------------- |
-| R2 bucket `eisora-d1-backups` | `d1/zotero-mcp-tenants/<ts>.sql`, `.sha256`, `.bookmark` | The fast copy                      | None yet (see below) |
-| Workflow artifact             | `d1-backup-<run id>`                                     | The copy that lives off Cloudflare | 90 days              |
+| Destination                   | Key                                                      | Role          | Retention            |
+| ----------------------------- | -------------------------------------------------------- | ------------- | -------------------- |
+| R2 bucket `eisora-d1-backups` | `d1/zotero-mcp-tenants/<ts>.sql`, `.sha256`, `.bookmark` | The only copy | None yet (see below) |
+
+The dump never leaves that bucket and the runner. R2 is a different failure domain from D1 — a dropped table does not take the bucket with it — but both sit in one account, so a second provider is still worth having once it can be a private one.
 
 **Gap: the R2 bucket is private and has no lifecycle rule,** so dumps accumulate. Add one, for example keeping 180 days:
 
@@ -102,6 +103,6 @@ This is a decision no agent takes alone. An operator decides, and writes down wh
 
 1. Stop the damage first if it is still happening (disable the writer, or note the time of the mistake).
 2. Recent mistake: `wrangler d1 time-travel restore zotero-mcp-tenants --bookmark=<id>`, using a captured bookmark or `--timestamp`. Take a fresh bookmark first so the restore itself can be undone.
-3. Disaster: fetch the newest verified dump (R2 key or artifact), check it against its `.sha256`, run the drill against a scratch database first, then import into an empty production-named database.
+3. Disaster: fetch the newest verified dump from R2, check it against its `.sha256`, run the drill against a scratch database first, then import into an empty production-named database.
 4. After any restore, check `wrangler d1 migrations list zotero-mcp-tenants --remote` before the Workers are trusted: the migrations table must list exactly what the code expects.
 5. Confirm `ZOTERO_KEYRING` is the keyring the ciphertext was written under.

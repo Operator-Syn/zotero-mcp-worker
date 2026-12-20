@@ -10,7 +10,10 @@ import migration0006 from '../../../../packages/core/migrations/0006_usage_rate.
 import migration0007 from '../../../../packages/core/migrations/0007_audit_events.sql?raw';
 import migration0008 from '../../../../packages/core/migrations/0008_donations.sql?raw';
 import migration0010 from '../../../../packages/core/migrations/0010_access_tokens.sql?raw';
-import migration0011 from '../../../../packages/core/migrations/0011_donation_invoices.sql?raw';
+// Two files share the 0011 prefix: a concurrent merge applied both to remote D1, and renaming
+// either would make wrangler replay it against a table that already exists.
+import migration0011Donation from '../../../../packages/core/migrations/0011_donation_invoices.sql?raw';
+import migration0011FileLinks from '../../../../packages/core/migrations/0011_file_links.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -134,6 +137,7 @@ function statements(sql: string): string[] {
 export async function resetSchema(): Promise<void> {
   await db().batch([
     db().prepare('DROP TABLE IF EXISTS donation_invoices'),
+    db().prepare('DROP TABLE IF EXISTS file_links'),
     db().prepare('DROP TABLE IF EXISTS donation_events'),
     db().prepare('DROP TABLE IF EXISTS audit_events'),
     db().prepare('DROP TABLE IF EXISTS usage_rate'),
@@ -153,7 +157,8 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0006),
     ...statements(migration0007),
     ...statements(migration0008),
-    ...statements(migration0011),
+    ...statements(migration0011Donation),
+    ...statements(migration0011FileLinks),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }
