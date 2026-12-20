@@ -1,0 +1,16 @@
+#!/bin/sh
+# Refuse a direct push to main. Everything reaches main through a pull request, whose merge happens on
+# the server and never runs this hook - so `gh pr merge` still works and a hand push does not.
+#
+# Installed per clone with: git config core.hooksPath .githooks
+# Bypass deliberately, never habitually: git push --no-verify
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main)
+      echo "refusing to push to main: open a pull request instead (git push -u origin <branch> && gh pr create)" >&2
+      echo "if this is a deliberate exception: git push --no-verify" >&2
+      exit 1
+      ;;
+  esac
+done
+exit 0

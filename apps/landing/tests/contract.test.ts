@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   CLEARANCE_PX,
   CORE_RADIUS,
+  FINIAL_PROFILE,
   FULL_RADIUS,
   MIN_WIDTH_PX,
   readProgress,
@@ -143,5 +146,30 @@ describe('the spring', () => {
     let state: Spring = { x: 0, v: 0 };
     for (let frame = 0; frame < 400; frame += 1) state = stepSpring(state, 1, 260, 16, 0.05);
     expect(Math.abs(state.x - 1)).toBeLessThan(1e-2);
+  });
+});
+
+describe('the finial', () => {
+  const source = readFileSync(fileURLToPath(new URL('../assets/sculta/finial.sculta', import.meta.url)), 'utf8');
+
+  /** The points on the `revolve([...])` line of the Sculta source, as (radius, along) pairs. */
+  const sourcePoints = (): number[][] => {
+    const line = source.split('\n').find((text) => text.startsWith('finial = revolve('));
+    if (line === undefined) throw new Error('no `finial = revolve(` line in finial.sculta');
+    return [...line.matchAll(/\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/g)].map((match) => [
+      Number(match[1]),
+      Number(match[2]),
+    ]);
+  };
+
+  it('has the same profile in the Sculta source as in the code that turns it', () => {
+    expect(sourcePoints()).toEqual(FINIAL_PROFILE.map(([radius, along]) => [radius, along]));
+  });
+
+  it('is a turning: radii are never negative and it advances along the spindle from base to point', () => {
+    for (const [radius] of FINIAL_PROFILE) expect(radius).toBeGreaterThanOrEqual(0);
+    const alongs = FINIAL_PROFILE.map(([, along]) => along);
+    expect([...alongs].sort((a, b) => a - b)).toEqual(alongs);
+    expect(FINIAL_PROFILE.at(-1)?.[0]).toBe(0);
   });
 });
