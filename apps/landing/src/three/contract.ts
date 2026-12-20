@@ -20,10 +20,12 @@ import {
   OVERHANG_PX,
   readProgress,
   rolls,
+  SEAL_AT,
   type Spring,
   sealGoal,
   springSettled,
   stepSpring,
+  tipped,
   toWorld,
   type WorldFrame,
 } from '~/lib/contract';
@@ -164,6 +166,7 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
   let target = readProgress(window.scrollY, document.documentElement.scrollHeight, window.innerHeight);
   let shown = target;
   let sealSpring: Spring = { x: sealGoal(target), v: 0 };
+  let tieShown = target >= SEAL_AT;
 
   let laidOut = { width: 0, height: 0 };
   let disposed = false;
@@ -210,16 +213,20 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
 
     // The ribbon and the seal belong to the foot of the page. `sealSpring.x` is 0 when open, 1 when tied, and
     // overshoots on the way, which is the thump; the seal falls from above the roller as it goes.
+    // The ribbon and the seal leave the way they arrive: as `sealSpring.x` falls from 1 the seal lifts off the roll,
+    // shrinks and goes, so an untied scroll looks like one with no seal rather than one whose seal blinked out.
     const tied = Math.max(0, Math.min(sealSpring.x, 1.2));
-    const showSeal = sealSpring.x > 0.01;
+    const gone = Math.max(0, 1 - Math.min(sealSpring.x, 1));
+    const showSeal = sealSpring.x > 0.02;
     band.visible = showSeal;
     seal.visible = showSeal;
     const bandX = centreX - width / 2 + width * SEAL_ALONG;
-    band.scale.set(BAND_PX * perPx * Math.min(tied, 1), bottomR * 1.04, bottomR * 1.04);
+    const bandWidth = BAND_PX * perPx * Math.min(tied, 1) * (1 - 0.35 * gone);
+    band.scale.set(bandWidth, bottomR * 1.04, bottomR * 1.04);
     band.position.set(bandX, bottomY, 0);
-    const press = 0.8 + 0.2 * tied;
-    seal.scale.set(SEAL_PX * perPx * press, SEAL_PX * perPx * press, SEAL_THICKNESS_PX * perPx);
-    seal.position.set(bandX, bottomY, bottomR * 1.04 + Math.max(0, 1 - sealSpring.x) * 0.16);
+    const press = (0.8 + 0.2 * tied) * (1 - 0.45 * gone);
+    seal.scale.set(SEAL_PX * perPx * press, SEAL_PX * perPx * press, SEAL_THICKNESS_PX * perPx * (1 - 0.5 * gone));
+    seal.position.set(bandX, bottomY, bottomR * 1.04 + (1 - Math.min(sealSpring.x, 1)) * 0.16);
   };
 
   /** Read the paper's rectangle and lay the hardware on it. Hidden or too narrow (a phone) means nothing is drawn. */
@@ -236,7 +243,9 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
     last = time;
 
     shown = damp(shown, target, PROGRESS_RATE, dt);
-    const sealTo = sealGoal(target);
+    // The threshold has a gap: once tied the seal stays until the reader is well up the page, so it cannot flicker.
+    tieShown = tipped(tieShown, target);
+    const sealTo = tieShown ? 1 : 0;
     sealSpring = stepSpring(sealSpring, sealTo, SEAL_STIFFNESS, SEAL_DAMPING, dt);
 
     apply();

@@ -2,6 +2,8 @@ import { type ReactNode, useEffect, useMemo, useRef } from 'react';
 import { CONTACT_EMAILS, COOKIES, LAST_UPDATED, OPERATOR_NAME } from '~/content/legal';
 import { PRODUCT_NAME } from '~/content/site';
 import { useActiveSection } from '~/hooks/useActiveSection';
+import { useMotion } from '~/hooks/usePrefersReducedMotion';
+import { readProgress } from '~/lib/contract';
 import { MotionToggle } from './MotionToggle';
 import { PaperStack } from './PaperStack';
 import { Sheet } from './Sheet';
@@ -147,6 +149,33 @@ function Contents({ sections }: { readonly sections: readonly LegalSectionSpec[]
   const first = ids[0] ?? '';
   const active = useActiveSection(ids, first);
   const list = useRef<HTMLUListElement>(null);
+  const paper = useRef<HTMLElement>(null);
+  const { reduced, ready } = useMotion();
+  // The paper's grain, mottling and creases travel down as the reader goes down the page, so the whole body of the
+  // scroll seems to be feeding from the top roller to the bottom one, not only the rollers changing size. The position is
+  // `--read` (0 to 1) in the stylesheet. It follows the reader's scrolling and plays nothing of its own, but it is left
+  // still when motion is off.
+  useEffect(() => {
+    const element = paper.current;
+    if (!ready || reduced || element === null) return;
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      const read = readProgress(window.scrollY, document.documentElement.scrollHeight, window.innerHeight);
+      element.style.setProperty('--read', String(read));
+    };
+    const schedule = () => {
+      if (frame === 0) frame = window.requestAnimationFrame(apply);
+    };
+    apply();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    return () => {
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+    };
+  }, [ready, reduced]);
   // In a window too short for every title, the list scrolls inside the paper and keeps the section being read in view.
   useEffect(() => {
     const box = list.current;
@@ -159,18 +188,19 @@ function Contents({ sections }: { readonly sections: readonly LegalSectionSpec[]
     <>
       <div aria-hidden="true" className="hidden lg:block" />
       <nav
+        ref={paper}
         aria-label="On this page"
         data-contract-scroll
         className="contents-scroll fixed top-[6.25rem] hidden h-[min(40rem,calc(100lvh-9rem))] w-[16rem] flex-col justify-center overflow-hidden lg:flex"
         style={{ left: 'calc(max(0px, (100vw - 65rem) / 2) + 1.25rem)' }}
       >
-        <ul ref={list} className="relative overflow-y-auto px-7 py-2 font-pen text-[1.32rem] leading-[1.15]">
+        <ul ref={list} className="relative overflow-y-auto px-6 py-2 font-serif text-[1rem] leading-snug">
           {sections.map((section) => (
             <li key={section.id}>
               <a
                 href={`#${section.id}`}
                 aria-current={active === section.id}
-                className="block py-[0.3rem] text-ink no-underline decoration-blue-pen/70 decoration-2 underline-offset-[0.28em] hover:text-blue-pen hover:underline aria-[current=true]:text-blue-pen aria-[current=true]:underline aria-[current=true]:decoration-wavy"
+                className="block py-[0.4rem] text-ink no-underline decoration-blue-pen/70 decoration-2 underline-offset-[0.28em] hover:text-blue-pen hover:underline aria-[current=true]:text-blue-pen aria-[current=true]:underline aria-[current=true]:decoration-wavy"
               >
                 {section.title}
               </a>
