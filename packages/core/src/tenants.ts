@@ -132,6 +132,25 @@ export const USAGE_WEIGHTS = {
 } as const satisfies Record<UsageKind, number>;
 
 /**
+ * The burst a tenant may spend at once, in read-equivalents, and the rate its
+ * bucket refills at. 120 at 1 per second is 60 read-equivalents a minute
+ * sustained: an assistant making a handful of calls per turn never meets it,
+ * and a loop that would spend a day's allowance in a minute is stopped within
+ * seconds instead.
+ *
+ * A render is charged its own weight of 20, so its burst is six and its
+ * sustained ceiling three a minute. That is deliberate — the renderer is
+ * single-flight, so a tenant that renders in a loop must be paced harder than
+ * one that reads.
+ *
+ * These are the shape of the bucket, not a tier policy: `consumeRate` takes its
+ * pair as arguments, so a paid tier or a route-specific limit is a caller's
+ * choice later rather than a migration.
+ */
+export const RATE_BURST = 120;
+export const RATE_REFILL_PER_SECOND = 1;
+
+/**
  * The `usage_daily.day` key for one kind. Reads keep the plain day key the
  * schema always wrote; every other kind suffixes the same day with `:<kind>`,
  * so two independent counters share the table's existing `(tenant_id, day)`
@@ -202,6 +221,97 @@ export async function consumeUsage(
     };
   }
   return { allowed: true, kind, used: row.weight, limit: USAGE_DAILY_CAP, resetAt };
+}
+
+export interface RateAllowed {
+  allowed: true;
+  kind: UsageKind;
+  /** What this charge cost, in read-equivalents. */
+  weight: number;
+  /** The bucket after the charge. */
+  tokens: number;
+  /** The bucket's capacity, which is also its largest burst. */
+  burst: number;
+}
+
+export interface RateRefused {
+  allowed: false;
+  kind: UsageKind;
+  /** What the refused request would have cost. */
+  weight: number;
+  /** The bucket at the instant of the refusal, refilled. */
+  tokens: number;
+  burst: number;
+  /** Whole seconds until `weight` fits again; the `Retry-After` value. */
+  retryAfterSeconds: number;
+}
+
+export type RateDecision = RateAllowed | RateRefused;
+
+/**
+ * Consume one request from `tenantId`'s rate bucket.
+ *
+ * This is the other half of admission, and a different question from
+ * `consumeUsage`: that one asks how much a tenant may spend in a day, this one
+ * asks how fast. Without it a tenant can spend the whole day's allowance in a
+ * minute and then fail its own renders on `daily_cap` for the rest of the day.
+ *
+ * One atomic statement, for the same reason the daily charge is one: the row is
+ * topped up by the time since its own `updated_at` and charged only while the
+ * resulting balance covers the weight, so a refusal leaves the bucket exactly
+ * where it was and two concurrent requests cannot both spend the last token.
+ * A token bucket rather than a per-minute counter because it holds burst and
+ * sustained rate in one row, needs no pruning job, and cannot be defeated by
+ * straddling a window boundary.
+ *
+ * The clock is the caller's: a module in this package takes what it needs as an
+ * argument and never reads the time itself.
+ *
+ * Call it before `consumeUsage`. A burst stopped here must not already have
+ * spent daily budget — spending the budget on refused requests is precisely the
+ * starvation this exists to prevent.
+ */
+export async function consumeRate(
+  db: D1Database,
+  tenantId: string,
+  kind: UsageKind,
+  now: Date,
+  burst: number = RATE_BURST,
+  refillPerSecond: number = RATE_REFILL_PER_SECOND,
+): Promise<RateDecision> {
+  const weight = USAGE_WEIGHTS[kind];
+  // A weight larger than the bucket could never be admitted, which would be a
+  // limit that refuses everything rather than a limit that paces.
+  if (weight > burst) throw new Error('consumeRate: the weight exceeds the bucket');
+  if (refillPerSecond <= 0) throw new Error('consumeRate: a bucket that never refills cannot pace anything');
+
+  const charged = await db
+    .prepare(SQL.consumeRate)
+    .bind(tenantId, burst - weight, now.getTime(), burst, refillPerSecond, weight)
+    .first<{ tokens: number }>();
+  if (charged !== null) return { allowed: true, kind, weight, tokens: charged.tokens, burst };
+
+  // Refused, and the statement above moved nothing: the row still holds the
+  // instant its last charge was recorded at. Refilling it here is what turns
+  // "no" into a number of seconds instead of an estimate.
+  const stored = await db.prepare(SQL.readRate).bind(tenantId).first<{ tokens: number; updated_at: number }>();
+  if (stored === null) {
+    // A bucket that has never been written should have taken the INSERT branch,
+    // so a missing row means the migration has not run. One second is the safe
+    // answer; the next request inserts the row.
+    return { allowed: false, kind, weight, tokens: 0, burst, retryAfterSeconds: 1 };
+  }
+  const elapsedSeconds = Math.max(0, now.getTime() - stored.updated_at) / 1000;
+  const available = Math.min(burst, stored.tokens + elapsedSeconds * refillPerSecond);
+  const missing = Math.max(0, weight - available);
+  return {
+    allowed: false,
+    kind,
+    weight,
+    tokens: available,
+    burst,
+    retryAfterSeconds: Math.max(1, Math.ceil(missing / refillPerSecond)),
+  };
 }
 
 /** Every SQL string this module issues. Exported for the injection test. */
@@ -288,6 +398,38 @@ export const SQL = {
     SET weight = usage_daily.weight + excluded.weight
     WHERE usage_daily.weight + excluded.weight <= ?
     RETURNING weight
+  `,
+  /**
+   * Top the bucket up by the elapsed time and take the weight, or take nothing.
+   *
+   * `?1` tenant, `?2` what a brand-new bucket starts with (burst minus this
+   * charge), `?3` now in epoch milliseconds, `?4` burst, `?5` refill per second,
+   * `?6` the weight. `MAX(0.0, ...)` is what makes a clock that went backwards
+   * refill nothing instead of draining the bucket, and it is why the elapsed
+   * time is computed here from the row's own instant rather than trusted.
+   *
+   * The `WHERE` sits on the `DO UPDATE`, so a refusal matches no row to update
+   * and `RETURNING` yields nothing: the bucket, its balance and its instant are
+   * all left exactly as they were.
+   *
+   * `updated_at = MAX(updated_at, ?3)` for the same reason the elapsed time is
+   * clamped: a request whose clock is behind the stored instant must not rewind
+   * it, or the next charge — on a clock that is not behind — would read that
+   * gap as time served and refill the bucket for free.
+   */
+  consumeRate: `
+    INSERT INTO usage_rate (tenant_id, tokens, updated_at)
+    VALUES (?1, ?2, ?3)
+    ON CONFLICT (tenant_id) DO UPDATE SET
+      tokens = MIN(?4, tokens + MAX(0.0, (?3 - updated_at) / 1000.0) * ?5) - ?6,
+      updated_at = MAX(updated_at, ?3)
+    WHERE MIN(?4, tokens + MAX(0.0, (?3 - updated_at) / 1000.0) * ?5) >= ?6
+    RETURNING tokens
+  `,
+  readRate: `
+    SELECT tokens, updated_at
+    FROM usage_rate
+    WHERE tenant_id = ?
   `,
 } as const;
 

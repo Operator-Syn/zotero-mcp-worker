@@ -1,6 +1,9 @@
 import { env } from 'cloudflare:test';
 import {
+  consumeRate,
   consumeUsage,
+  RATE_BURST,
+  RATE_REFILL_PER_SECOND,
   TenantsRepository,
   USAGE_DAILY_CAP,
   USAGE_RENDER_WEIGHT,
@@ -9,6 +12,7 @@ import {
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migrationSql from '../migrations/0001_tenants.sql?raw';
+import rateMigrationSql from '../migrations/0006_usage_rate.sql?raw';
 
 /**
  * Slice m4-cap-enforcement: the daily cap check in `@zmcp/core`.
@@ -26,8 +30,8 @@ const TENANT_A = 'tenant-a';
 const TENANT_B = 'tenant-b';
 const CREATED_AT = '2026-12-19T00:00:00.000Z';
 
-function migrationStatements(): string[] {
-  return migrationSql
+function migrationStatements(sql: string): string[] {
+  return sql
     .split('\n')
     .filter((line) => !line.trim().startsWith('--'))
     .join('\n')
@@ -38,6 +42,7 @@ function migrationStatements(): string[] {
 
 async function dropSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS usage_rate'),
     db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
     db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
@@ -46,8 +51,10 @@ async function dropSchema(): Promise<void> {
   ]);
 }
 
+/** Both migrations, in order: `usage_rate` references `tenants`, so 0001 comes first. */
 async function applySchema(): Promise<void> {
-  await db.batch(migrationStatements().map((statement) => db.prepare(statement)));
+  const statements = [...migrationStatements(migrationSql), ...migrationStatements(rateMigrationSql)];
+  await db.batch(statements.map((statement) => db.prepare(statement)));
 }
 
 function repository(): TenantsRepository {
@@ -159,5 +166,128 @@ describe('the approved caps', () => {
     expect(USAGE_DAILY_CAP).toBe(10_000);
     expect(USAGE_RENDER_WEIGHT).toBe(20);
     expect(USAGE_RENDER_WEIGHT * 500).toBe(USAGE_DAILY_CAP);
+  });
+
+  // Issue #7's numbers, pinned for the same reason: a burst of 120 that refills at one per second
+  // is 60 reads a minute sustained, and a render's weight of 20 makes its burst six.
+  it('paces at 60 reads a minute with a burst of 120', () => {
+    expect(RATE_BURST).toBe(120);
+    expect(RATE_REFILL_PER_SECOND).toBe(1);
+    expect(RATE_BURST / RATE_REFILL_PER_SECOND).toBe(120);
+    expect(Math.floor(RATE_BURST / USAGE_RENDER_WEIGHT)).toBe(6);
+  });
+});
+
+/**
+ * Issue #7: the bucket that asks how fast a tenant may spend, not how much.
+ *
+ * Every case passes its own clock, because a module in this package reads no
+ * time of its own; that is what makes "after one second" testable without
+ * sleeping.
+ */
+describe('rate limits', () => {
+  const T0 = new Date('2026-12-19T12:00:00.000Z');
+  const atSeconds = (seconds: number): Date => new Date(T0.getTime() + seconds * 1000);
+
+  async function drain(kind: 'read' | 'render', times: number, at: Date): Promise<void> {
+    for (let index = 0; index < times; index += 1) {
+      await expect(consumeRate(db, TENANT_A, kind, at)).resolves.toMatchObject({ allowed: true });
+    }
+  }
+
+  async function bucket(): Promise<{ tokens: number; updated_at: number } | null> {
+    return db
+      .prepare('SELECT tokens, updated_at FROM usage_rate WHERE tenant_id = ?')
+      .bind(TENANT_A)
+      .first<{ tokens: number; updated_at: number }>();
+  }
+
+  beforeEach(async () => {
+    await dropSchema();
+    await applySchema();
+    await seedTenant(repository(), TENANT_A);
+    await seedTenant(repository(), TENANT_B);
+  });
+
+  it('case 1: a charge under the burst is allowed and takes exactly its weight', async () => {
+    await expect(consumeRate(db, TENANT_A, 'read', T0)).resolves.toMatchObject({
+      allowed: true,
+      kind: 'read',
+      weight: 1,
+      tokens: RATE_BURST - 1,
+      burst: RATE_BURST,
+    });
+  });
+
+  it('case 2: spending the burst refuses the next request, and the refusal moves nothing', async () => {
+    await drain('read', RATE_BURST, T0);
+    await expect(bucket()).resolves.toMatchObject({ tokens: 0, updated_at: T0.getTime() });
+
+    await expect(consumeRate(db, TENANT_A, 'read', T0)).resolves.toMatchObject({
+      allowed: false,
+      weight: 1,
+      tokens: 0,
+      retryAfterSeconds: 1,
+    });
+    // A refusal is not a withdrawal: the balance and the instant are where they were.
+    await expect(bucket()).resolves.toMatchObject({ tokens: 0, updated_at: T0.getTime() });
+  });
+
+  it('case 3: the refusal names the real wait, and waiting exactly that long admits the request', async () => {
+    await drain('read', RATE_BURST, T0);
+    const refused = await consumeRate(db, TENANT_A, 'read', T0);
+    expect(refused.allowed).toBe(false);
+    if (refused.allowed) throw new Error('unreachable: case 2 has already shown the bucket empty');
+
+    await expect(consumeRate(db, TENANT_A, 'read', atSeconds(refused.retryAfterSeconds))).resolves.toMatchObject({
+      allowed: true,
+    });
+  });
+
+  it('case 4: a render is charged its own weight, so it bursts six and then waits twenty seconds', async () => {
+    await drain('render', Math.floor(RATE_BURST / USAGE_RENDER_WEIGHT), T0);
+    await expect(consumeRate(db, TENANT_A, 'render', T0)).resolves.toMatchObject({
+      allowed: false,
+      weight: USAGE_RENDER_WEIGHT,
+      retryAfterSeconds: USAGE_RENDER_WEIGHT / RATE_REFILL_PER_SECOND,
+    });
+  });
+
+  it('case 5: two tenants draw on separate buckets', async () => {
+    await drain('read', RATE_BURST, T0);
+    await expect(consumeRate(db, TENANT_B, 'read', T0)).resolves.toMatchObject({
+      allowed: true,
+      tokens: RATE_BURST - 1,
+    });
+  });
+
+  it('case 6: a clock that went backwards refills nothing and drains nothing', async () => {
+    await consumeRate(db, TENANT_A, 'read', T0);
+    // Six hundred seconds later the bucket is full again, so this charge leaves it at burst - 1.
+    await consumeRate(db, TENANT_A, 'read', atSeconds(600));
+    const before = await bucket();
+
+    // The stored instant is now 600s ahead of this charge's clock, so the elapsed time is negative.
+    // It must not refill, and must not turn into a charge against a negative balance: exactly one
+    // token leaves, and the instant stays where the newer charge put it.
+    const backwards = await consumeRate(db, TENANT_A, 'read', T0);
+    expect(backwards.allowed).toBe(true);
+    const afterwards = await bucket();
+    expect(afterwards?.tokens).toBeCloseTo((before?.tokens ?? 0) - 1, 5);
+    expect(afterwards?.updated_at).toBe(before?.updated_at);
+  });
+
+  it('case 7: the bucket never refills past its burst, however long it idles', async () => {
+    await consumeRate(db, TENANT_A, 'read', T0);
+    await expect(consumeRate(db, TENANT_A, 'read', atSeconds(100_000))).resolves.toMatchObject({
+      allowed: true,
+      tokens: RATE_BURST - 1,
+      burst: RATE_BURST,
+    });
+  });
+
+  it('case 8: pacing is its own row and never charges the daily counter', async () => {
+    await drain('read', 5, T0);
+    await expect(repository().getUsage(TENANT_A, T0)).resolves.toBe(0);
   });
 });

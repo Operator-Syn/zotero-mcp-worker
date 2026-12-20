@@ -36,9 +36,10 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           The tokens that let your assistant call the service are kept only as one-way hashes, so we cannot read them
           back.
         </Item>
-        <Item title="A daily count">
-          For each connection we keep a running total of the requests made that day, which is how a daily limit is
-          applied. It holds no content.
+        <Item title="Counts of your requests">
+          For each connection we keep a running total of the requests made that day, which is how the daily limit is
+          applied, and a balance of how many requests are left right now, which is how a burst is paced. Both hold
+          counts and times only — no content.
         </Item>
         <Item title="Your assistant and what you let it do">
           So that we recognise your assistant when it returns, we keep what it told us about itself: its name, its

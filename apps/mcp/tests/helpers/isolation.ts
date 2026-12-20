@@ -4,6 +4,7 @@ import { vi } from 'vitest';
 import migration0001 from '../../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
 import migration0005 from '../../../../packages/core/migrations/0005_credential_permissions.sql?raw';
+import migration0006 from '../../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -126,17 +127,20 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 export async function resetSchema(): Promise<void> {
   await db().batch([
+    db().prepare('DROP TABLE IF EXISTS usage_rate'),
     db().prepare('DROP TABLE IF EXISTS tenant_tokens'),
     db().prepare('DROP TABLE IF EXISTS usage_daily'),
     db().prepare('DROP TABLE IF EXISTS zotero_credentials'),
     db().prepare('DROP TABLE IF EXISTS tenants'),
     db().prepare('DROP TABLE IF EXISTS accounts'),
   ]);
-  await db().batch(
-    [...statements(migration0001), ...statements(migration0002), ...statements(migration0005)].map((sql) =>
-      db().prepare(sql),
-    ),
-  );
+  const schema = [
+    ...statements(migration0001),
+    ...statements(migration0002),
+    ...statements(migration0005),
+    ...statements(migration0006),
+  ];
+  await db().batch(schema.map((sql) => db().prepare(sql)));
 }
 
 /** Create the account, tenant, token and credential row for one fixture. */

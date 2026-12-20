@@ -3,6 +3,7 @@ import { encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository, U
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
+import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import worker from '../src/index';
 import { authorizeTenantRequest } from '../src/principal';
 import { clearLibraryCache } from '../src/zotero';
@@ -96,13 +97,18 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 async function resetSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS usage_rate'),
     db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
     db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
     db.prepare('DROP TABLE IF EXISTS tenants'),
     db.prepare('DROP TABLE IF EXISTS accounts'),
   ]);
-  await db.batch([...statements(migration0001), ...statements(migration0002)].map((sql) => db.prepare(sql)));
+  await db.batch(
+    [...statements(migration0001), ...statements(migration0002), ...statements(migration0006)].map((sql) =>
+      db.prepare(sql),
+    ),
+  );
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -490,6 +496,102 @@ describe('daily caps', () => {
     // A tenant sits at its ceiling; the operator's shared token is not that tenant.
     await seedTenant();
     await new TenantsRepository(db).incrementUsage(TENANT_A, USAGE_DAILY_CAP, new Date());
+    stubFetch((call) => {
+      if (call.url.pathname === '/groups/6767052/items/top') {
+        return Response.json([], { headers: { 'Total-Results': '0' } });
+      }
+      throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+    });
+
+    const response = await run(mcpRequest('tools/call', { name: 'zotero_search', arguments: {} }, OPERATOR_TOKEN), {
+      ...(env as unknown as Env),
+      TENANCY_MODE: 'off',
+    } as Env);
+
+    expect(response.status).toBe(200);
+    expect(await resultText(response)).toContain('No items matched');
+  });
+});
+
+/**
+ * Issue #7: the bucket that asks how fast a tenant may spend, checked before
+ * the daily charge so a burst stops without spending a day's budget.
+ */
+describe('rate limits', () => {
+  /** A bucket already spent, at `now` — the shortcut `incrementUsage` gives the cap tests. */
+  async function drainBucket(tenantId: string, now: Date): Promise<void> {
+    await db
+      .prepare(
+        'INSERT INTO usage_rate (tenant_id, tokens, updated_at) VALUES (?, 0, ?) ' +
+          'ON CONFLICT (tenant_id) DO UPDATE SET tokens = 0, updated_at = excluded.updated_at',
+      )
+      .bind(tenantId, now.getTime())
+      .run();
+  }
+
+  /** A fixed clock, so "one second later" is exact rather than fast. */
+  function clockAtNoon(): Date {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date('2026-12-20T00:00:00.000Z');
+    vi.setSystemTime(now);
+    return now;
+  }
+
+  it('refuses a burst with 429, the real wait, and no Zotero call', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    await drainBucket(TENANT_A, now);
+    stubFetch(() => {
+      throw new Error('a paced call must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_search', {}));
+
+    expect(response.status).toBe(429);
+    // One read-equivalent short, at one token per second.
+    expect(response.headers.get('Retry-After')).toBe('1');
+    const body = (await response.json()) as { code?: string; retryAfterSeconds?: number; error?: string };
+    expect(body.code).toBe('rate_limit');
+    expect(body.retryAfterSeconds).toBe(1);
+    expect(body.error).toContain('burst limit');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('spends no daily budget on a request it paces away', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    await drainBucket(TENANT_A, now);
+    stubFetch(() => {
+      throw new Error('a paced call must not reach Zotero');
+    });
+
+    await run(toolCall('zotero_search', {}));
+
+    // The reason pacing sits before the cap: a burst must not burn the day's allowance.
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now)).toBe(0);
+  });
+
+  it('paces a render at its own weight', async () => {
+    await seedTenant({ credential: 'plain', writesOptIn: true });
+    const now = clockAtNoon();
+    await drainBucket(TENANT_A, now);
+    stubFetch(() => {
+      throw new Error('a paced render must not reach Zotero or the renderer');
+    });
+
+    const response = await run(toolCall('zotero_pdf_pages', { attachmentKey: 'AAAA' }));
+
+    expect(response.status).toBe(429);
+    const body = (await response.json()) as { code?: string; retryAfterSeconds?: number };
+    expect(body.code).toBe('rate_limit');
+    // A render costs 20 read-equivalents, so an empty bucket waits twenty seconds.
+    expect(body.retryAfterSeconds).toBe(20);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('does not pace the deployment credential path, which names no tenant', async () => {
+    await seedTenant();
+    await drainBucket(TENANT_A, new Date());
     stubFetch((call) => {
       if (call.url.pathname === '/groups/6767052/items/top') {
         return Response.json([], { headers: { 'Total-Results': '0' } });
