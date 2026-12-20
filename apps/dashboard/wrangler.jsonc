@@ -13,6 +13,5 @@
   "main": "@tanstack/react-start/server-entry",
   "compatibility_date": "2026-12-19",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
-  "routes": [{ "pattern": "dashboard.syn-forge.com", "custom_domain": true }]
+  "observability": { "enabled": true }
 }

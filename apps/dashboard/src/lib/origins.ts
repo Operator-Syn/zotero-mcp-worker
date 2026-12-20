@@ -15,7 +15,7 @@ export interface Origins {
 export const PRODUCTION_ORIGINS: Origins = {
   auth: 'https://auth.syn-forge.com',
   mcp: 'https://zotero-mcp.syn-forge.com',
-  dashboard: 'https://dashboard.syn-forge.com',
+  dashboard: 'https://dash.eisora.syn-forge.com',
 };
 
 /** `bun run --cwd apps/auth dev` (8788), `bun run dev` (8787) and this app's dev server (3101). */

@@ -44,9 +44,11 @@ describe('which dashboard origins a deployment trusts', () => {
 
 describe('the return URL', () => {
   it('follows the dashboard origin, keeping its path and query', () => {
-    expect(dashboardReturnUrl('https://dashboard.syn-forge.com/', PRODUCTION)).toBe('https://dashboard.syn-forge.com/');
-    expect(dashboardReturnUrl('https://dashboard.syn-forge.com/connect?a=1', PRODUCTION)).toBe(
-      'https://dashboard.syn-forge.com/connect?a=1',
+    expect(dashboardReturnUrl('https://dash.eisora.syn-forge.com/', PRODUCTION)).toBe(
+      'https://dash.eisora.syn-forge.com/',
+    );
+    expect(dashboardReturnUrl('https://dash.eisora.syn-forge.com/connect?a=1', PRODUCTION)).toBe(
+      'https://dash.eisora.syn-forge.com/connect?a=1',
     );
     expect(dashboardReturnUrl('http://127.0.0.1:3101/', LOCAL)).toBe('http://127.0.0.1:3101/');
   });
@@ -54,12 +56,12 @@ describe('the return URL', () => {
   it('refuses an unlisted origin, however it is dressed', () => {
     for (const hostile of [
       'https://evil.example/',
-      'https://dashboard.syn-forge.com.evil.example/',
-      'https://dashboard.syn-forge.com@evil.example/',
-      'https://evil.example\\@dashboard.syn-forge.com/',
-      'https://user:pass@dashboard.syn-forge.com/',
-      'http://dashboard.syn-forge.com/',
-      'https://dashboard.syn-forge.com:8443/',
+      'https://dash.eisora.syn-forge.com.evil.example/',
+      'https://dash.eisora.syn-forge.com@evil.example/',
+      'https://evil.example\\@dash.eisora.syn-forge.com/',
+      'https://user:pass@dash.eisora.syn-forge.com/',
+      'http://dash.eisora.syn-forge.com/',
+      'https://dash.eisora.syn-forge.com:8443/',
       'https://syn-forge.com/',
       '//evil.example/',
       '/connect',
@@ -73,7 +75,7 @@ describe('the return URL', () => {
 
   it('does not accept the other deployment’s dashboard', () => {
     expect(dashboardReturnUrl('http://127.0.0.1:3101/', PRODUCTION)).toBeNull();
-    expect(dashboardReturnUrl('https://dashboard.syn-forge.com/', LOCAL)).toBeNull();
+    expect(dashboardReturnUrl('https://dash.eisora.syn-forge.com/', LOCAL)).toBeNull();
   });
 
   it('is absent when nothing was asked', () => {
@@ -81,8 +83,8 @@ describe('the return URL', () => {
   });
 
   it('drops a fragment rather than carrying it', () => {
-    expect(dashboardReturnUrl('https://dashboard.syn-forge.com/#x', PRODUCTION)).toBe(
-      'https://dashboard.syn-forge.com/',
+    expect(dashboardReturnUrl('https://dash.eisora.syn-forge.com/#x', PRODUCTION)).toBe(
+      'https://dash.eisora.syn-forge.com/',
     );
   });
 });

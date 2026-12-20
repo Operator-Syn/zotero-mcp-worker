@@ -18,7 +18,7 @@ describe('the origins', () => {
   it('send sign-in to the authorization Worker, with this page as the place to come back to', () => {
     const production = new URL(signInUrl(PRODUCTION_ORIGINS));
     expect(production.origin + production.pathname).toBe('https://auth.syn-forge.com/connect/signin');
-    expect(production.searchParams.get('return')).toBe('https://dashboard.syn-forge.com/');
+    expect(production.searchParams.get('return')).toBe('https://dash.eisora.syn-forge.com/');
 
     const local = new URL(signInUrl(LOCAL_ORIGINS));
     expect(local.origin).toBe('http://127.0.0.1:8788');

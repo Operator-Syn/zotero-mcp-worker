@@ -89,7 +89,7 @@ describe('1. not signed in', () => {
     const target = new URL(signIn.getAttribute('href') ?? '');
     expect(target.origin).toBe('https://auth.syn-forge.com');
     expect(target.pathname).toBe('/connect/signin');
-    expect(target.searchParams.get('return')).toBe('https://dashboard.syn-forge.com/');
+    expect(target.searchParams.get('return')).toBe('https://dash.eisora.syn-forge.com/');
 
     expect(container.querySelector('form')).toBeNull();
     expect(container.querySelector('input')).toBeNull();

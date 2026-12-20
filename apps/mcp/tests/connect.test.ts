@@ -19,7 +19,7 @@ const USER_ID = 12345;
 const GROUP_ID = 98765;
 /** 24 alphanumeric characters, like a Zotero key, and unique enough to grep for. */
 const ZOTERO_KEY = 'Zk9Qm2Xr7Lp4Vt8Nc3Hb6W';
-const DASHBOARD = 'https://dashboard.syn-forge.com';
+const DASHBOARD = 'https://dash.eisora.syn-forge.com';
 
 interface ZoteroStub {
   keyStatus: number;
@@ -349,7 +349,7 @@ describe('connect CORS: the dashboard origin only', () => {
 
     for (const origin of [
       'https://evil.example',
-      'https://dashboard.syn-forge.com.evil.example',
+      'https://dash.eisora.syn-forge.com.evil.example',
       'null',
       'http://127.0.0.1:3101',
     ]) {

@@ -15,7 +15,7 @@
  * anything else (a preview deployment, a malformed value) allows nothing.
  */
 
-export const DASHBOARD_ORIGIN = 'https://dashboard.syn-forge.com';
+export const DASHBOARD_ORIGIN = 'https://dash.eisora.syn-forge.com';
 /** `apps/dashboard`'s dev server. `127.0.0.1`, not `localhost`: cookies are per host, and the Workers share it. */
 export const LOCAL_DASHBOARD_ORIGIN = 'http://127.0.0.1:3101';
 

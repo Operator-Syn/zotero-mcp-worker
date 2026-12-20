@@ -17,7 +17,7 @@ import { signValue } from '../src/state';
 const ISSUER = 'https://auth.syn-forge.com';
 const CLIENT_ID = 'test-client.apps.googleusercontent.com';
 const STATE_SECRET = 'test-client-secret';
-const DASHBOARD = 'https://dashboard.syn-forge.com/';
+const DASHBOARD = 'https://dash.eisora.syn-forge.com/';
 
 const db = env.DB;
 const worker = new AuthWorker({} as ExecutionContext, env as unknown as Env);
@@ -261,8 +261,8 @@ describe('connect sign-in', () => {
   it('ignores a return URL that is not on the allow-list and lands on /connect instead', async () => {
     for (const hostile of [
       'https://evil.example/',
-      'https://dashboard.syn-forge.com.evil.example/',
-      'https://dashboard.syn-forge.com@evil.example/',
+      'https://dash.eisora.syn-forge.com.evil.example/',
+      'https://dash.eisora.syn-forge.com@evil.example/',
       'http://127.0.0.1:3101/',
       '/connect',
       'javascript:alert(1)',
@@ -313,10 +313,10 @@ describe('connect sign-in', () => {
     const { cookie } = await signIn();
 
     const allowed = await SELF.fetch(`${ISSUER}/connect`, {
-      headers: { cookie, origin: 'https://dashboard.syn-forge.com' },
+      headers: { cookie, origin: 'https://dash.eisora.syn-forge.com' },
       redirect: 'manual',
     });
-    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dashboard.syn-forge.com');
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dash.eisora.syn-forge.com');
     expect(allowed.headers.get('access-control-allow-credentials')).toBe('true');
     expect(allowed.headers.get('vary')).toMatch(/Origin/);
 
@@ -331,10 +331,10 @@ describe('connect sign-in', () => {
   it('answers the /connect preflight for the dashboard and gives any other origin nothing', async () => {
     const allowed = await SELF.fetch(`${ISSUER}/connect`, {
       method: 'OPTIONS',
-      headers: { origin: 'https://dashboard.syn-forge.com', 'access-control-request-method': 'GET' },
+      headers: { origin: 'https://dash.eisora.syn-forge.com', 'access-control-request-method': 'GET' },
     });
     expect(allowed.status).toBe(204);
-    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dashboard.syn-forge.com');
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dash.eisora.syn-forge.com');
     expect(allowed.headers.get('access-control-allow-credentials')).toBe('true');
 
     const refused = await SELF.fetch(`${ISSUER}/connect`, {
@@ -347,7 +347,7 @@ describe('connect sign-in', () => {
 
   it('puts no CORS headers on the sign-in navigation', async () => {
     const response = await SELF.fetch(`${ISSUER}/connect/signin`, {
-      headers: { origin: 'https://dashboard.syn-forge.com' },
+      headers: { origin: 'https://dash.eisora.syn-forge.com' },
       redirect: 'manual',
     });
     expect(response.headers.get('access-control-allow-origin')).toBeNull();

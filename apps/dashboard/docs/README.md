@@ -1,6 +1,6 @@
 # apps/dashboard — what it is and how to run it
 
-The dashboard is Eisora's user-facing app. Today it is one page, **Connect**, at `https://dashboard.syn-forge.com/`: sign in with Google, paste a Zotero API key, see the permissions Zotero reports and the libraries the key reaches, and disconnect. It is a TanStack Start app on a Cloudflare Worker, built on the same stack and look as `apps/landing`. The Worker binds nothing: the page does its work in the visitor's browser, against two APIs it does not own.
+The dashboard is Eisora's user-facing app. Today it is one page, **Connect**, at `https://dash.eisora.syn-forge.com/`: sign in with Google, paste a Zotero API key, see the permissions Zotero reports and the libraries the key reaches, and disconnect. It is a TanStack Start app on a Cloudflare Worker, built on the same stack and look as `apps/landing`. The Worker binds nothing: the page does its work in the visitor's browser, against two APIs it does not own.
 
 ## The three states
 
@@ -14,10 +14,10 @@ A refusal (`400`, `422`) keeps the form and shows the server's message unchanged
 
 ## Origins it calls
 
-| Origin                             | Worker      | Used for                                                                                                                    |
-| ---------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `https://auth.syn-forge.com`       | `apps/auth` | A navigation to `/connect/signin?return=https://dashboard.syn-forge.com/`; the Worker follows `return` only if allow-listed |
-| `https://zotero-mcp.syn-forge.com` | `apps/mcp`  | `fetch` of `/connect/state`, `/connect/key` and `/connect/disconnect`, with the session cookie                              |
+| Origin                             | Worker      | Used for                                                                                                                      |
+| ---------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `https://auth.syn-forge.com`       | `apps/auth` | A navigation to `/connect/signin?return=https://dash.eisora.syn-forge.com/`; the Worker follows `return` only if allow-listed |
+| `https://zotero-mcp.syn-forge.com` | `apps/mcp`  | `fetch` of `/connect/state`, `/connect/key` and `/connect/disconnect`, with the session cookie                                |
 
 Both are constants in `src/lib/origins.ts`. Under `vite dev` they become `http://127.0.0.1:8788` and `http://127.0.0.1:8787`, and this page is `http://127.0.0.1:3101`. The Workers answer CORS for that dashboard origin only and refuse every other; the allow-list is `packages/core/src/dashboard.ts`.
 
@@ -42,4 +42,16 @@ Checks: `bun run --cwd apps/dashboard check` (typecheck, lint, tests), or `bun r
 
 ## Deploy
 
-`bun run --cwd apps/dashboard deploy` builds and publishes the Worker `eisora-dashboard` to the custom domain `dashboard.syn-forge.com`. It is a production operation, run by hand: no workflow deploys it, and nothing in the tests does.
+`bun run --cwd apps/dashboard deploy` builds and publishes the Worker `eisora-dashboard`. It is a
+production operation, run by hand: no workflow deploys it, and nothing in the tests does.
+
+The public hostname is `https://dash.eisora.syn-forge.com`, and **the Worker carries no custom
+domain for it.** The name is nested one level below the `*.syn-forge.com` wildcard, which
+Cloudflare's free certificate does not cover, so TLS terminates on the VPS: nginx holds a
+Let's Encrypt certificate for that name and proxies to the Worker's `workers.dev` host, with
+`proxy_ssl_server_name on` and `X-Forwarded-Host` set. The cost is one hop and one dependency —
+the VPS down means the dashboard is down — which is the accepted trade for the name.
+
+Because of that hop, anything server-rendered must build absolute URLs from `X-Forwarded-Host`
+when it is present, not from the request's own host, or links and canonical tags will say
+`workers.dev`.

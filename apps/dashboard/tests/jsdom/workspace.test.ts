@@ -47,7 +47,9 @@ describe('the Worker configuration', () => {
   });
 
   it('serves one custom domain, the dashboard’s, which is the origin the Workers trust', () => {
-    expect(wrangler().routes).toEqual([{ pattern: 'dashboard.syn-forge.com', custom_domain: true }]);
+    // No custom domain: the hostname is nested, Cloudflare issues no free certificate for it,
+    // and nginx on the VPS terminates TLS and proxies to the Worker's workers.dev host.
+    expect(wrangler().routes).toBeUndefined();
   });
 
   it('commits no secret file: only templates may sit beside the config', () => {
