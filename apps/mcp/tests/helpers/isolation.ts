@@ -4,12 +4,16 @@ import { vi } from 'vitest';
 import migration0001 from '../../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
 import migration0003 from '../../../../packages/core/migrations/0003_tenant_boost.sql?raw';
+import migration0004 from '../../../../packages/core/migrations/0004_accounts.sql?raw';
 import migration0005 from '../../../../packages/core/migrations/0005_credential_permissions.sql?raw';
 import migration0006 from '../../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import migration0007 from '../../../../packages/core/migrations/0007_audit_events.sql?raw';
 import migration0008 from '../../../../packages/core/migrations/0008_donations.sql?raw';
 import migration0010 from '../../../../packages/core/migrations/0010_access_tokens.sql?raw';
-import migration0011 from '../../../../packages/core/migrations/0011_file_links.sql?raw';
+// Two files share the 0011 prefix: a concurrent merge applied both to remote D1, and renaming
+// either would make wrangler replay it against a table that already exists.
+import migration0011Donation from '../../../../packages/core/migrations/0011_donation_invoices.sql?raw';
+import migration0011FileLinks from '../../../../packages/core/migrations/0011_file_links.sql?raw';
 import migration0012 from '../../../../packages/core/migrations/0012_audit_credential_rotated.sql?raw';
 import worker from '../../src/index';
 
@@ -133,6 +137,7 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 export async function resetSchema(): Promise<void> {
   await db().batch([
+    db().prepare('DROP TABLE IF EXISTS donation_invoices'),
     db().prepare('DROP TABLE IF EXISTS file_links'),
     db().prepare('DROP TABLE IF EXISTS donation_events'),
     db().prepare('DROP TABLE IF EXISTS audit_events'),
@@ -145,6 +150,7 @@ export async function resetSchema(): Promise<void> {
   ]);
   const schema = [
     ...statements(migration0001),
+    ...statements(migration0004),
     ...statements(migration0002),
     ...statements(migration0010),
     ...statements(migration0003),
@@ -152,7 +158,8 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0006),
     ...statements(migration0007),
     ...statements(migration0008),
-    ...statements(migration0011),
+    ...statements(migration0011Donation),
+    ...statements(migration0011FileLinks),
     ...statements(migration0012),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));

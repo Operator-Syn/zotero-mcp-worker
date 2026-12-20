@@ -4,6 +4,11 @@
  * bought a full boost, and the payload builder that creates the invoice naming
  * the tenant (issue #72).
  *
+ * The invoices this service itself sent are recorded in `donation_invoices`, so
+ * a double-click resumes the pending invoice instead of mailing a second one.
+ * That table is written only after PayPal confirms the send; the webhook does
+ * not touch it, and the grant still comes only from the webhook.
+ *
  * Idempotency belongs to the schema, not to a read-then-write in this module:
  * `event_id` is the primary key and `recordIfNew` is one `INSERT ... ON
  * CONFLICT DO NOTHING`, so two deliveries of the same event cannot both see
@@ -276,4 +281,88 @@ export function donationInvoice(input: {
     ],
     primary_recipients: [{ billing_info: { email_address: input.email } }],
   };
+}
+
+/**
+ * What a signed-in donation may ask for, in whole cents. A person donating from
+ * the dashboard is choosing from this range, and the route refuses anything
+ * outside it before PayPal sees an invoice.
+ */
+export const DONATION_MIN_AMOUNT = '5.00';
+export const DONATION_MAX_AMOUNT = '500.00';
+
+/**
+ * How long a pending invoice is offered back instead of creating another one.
+ * A donor who double-clicks, or whose first request timed out after PayPal
+ * accepted it, must not receive two invoices for one intent.
+ */
+export const DONATION_RESUME_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * The amount a signed-in donation may use, or null when it is not one.
+ *
+ * The invoice's own rule first (a plain decimal, at most two fractional digits,
+ * positive), then the floor and ceiling of `DONATION_MIN_AMOUNT` and
+ * `DONATION_MAX_AMOUNT`, compared in millionths so `'4.99'` is under the floor
+ * for the reason arithmetic gives, not because a float rounded. Null rather
+ * than an exception: the caller answers HTTP, and the refusal shape is its own.
+ */
+export function donationAmountAccepted(amount: unknown): string | null {
+  if (typeof amount !== 'string' || AMOUNT_SHAPE.exec(amount) === null) return null;
+  const minor = moneyMinor({ value: amount });
+  const floor = moneyMinor({ value: DONATION_MIN_AMOUNT });
+  const ceiling = moneyMinor({ value: DONATION_MAX_AMOUNT });
+  if (minor === null || floor === null || ceiling === null) return null;
+  return minor >= floor && minor <= ceiling ? amount : null;
+}
+
+export const DONATION_INVOICE_SQL = {
+  insert: 'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at) VALUES (?, ?, ?, ?)',
+  /** The newest pending invoice this tenant sent for this amount at or after `since`. */
+  pending: `SELECT invoice_id, amount, created_at FROM donation_invoices
+     WHERE tenant_id = ? AND status = 'pending' AND amount = ? AND created_at >= ?
+     ORDER BY created_at DESC LIMIT 1`,
+} as const;
+
+export interface DonationInvoiceInput {
+  invoiceId: string;
+  tenantId: string;
+  /** The decimal string PayPal was given, unchanged. */
+  amount: string;
+  /** Epoch milliseconds, supplied by the caller. */
+  createdAt: number;
+}
+
+/** The row a resumable invoice answers with: the id to read back from PayPal. */
+export interface PendingDonationInvoice {
+  invoiceId: string;
+  amount: string;
+  createdAt: number;
+}
+
+/**
+ * The invoices this service sent, keyed by PayPal's id.
+ *
+ * `record` is called once, after the send is confirmed, and a duplicate id is a
+ * conflict rather than a second row. `pendingFor` is the resume lookup: pending,
+ * the same amount, inside the window. Nothing here marks an invoice paid; that
+ * is the webhook's later slice, so this table has exactly one writer today.
+ */
+export class DonationInvoiceRepository {
+  constructor(private readonly db: D1Database) {}
+
+  async record(invoice: DonationInvoiceInput): Promise<void> {
+    await this.db
+      .prepare(DONATION_INVOICE_SQL.insert)
+      .bind(invoice.invoiceId, invoice.tenantId, invoice.amount, invoice.createdAt)
+      .run();
+  }
+
+  async pendingFor(tenantId: string, amount: string, since: number): Promise<PendingDonationInvoice | null> {
+    const row = await this.db
+      .prepare(DONATION_INVOICE_SQL.pending)
+      .bind(tenantId, amount, since)
+      .first<{ invoice_id: string; amount: string; created_at: number }>();
+    return row === null ? null : { invoiceId: row.invoice_id, amount: row.amount, createdAt: row.created_at };
+  }
 }

@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { PRODUCT_NAME, ZOTERO_KEYS_URL } from '~/content/site';
 import type { Account, ConnectApi, StateResult, WriteScopeWarning } from '~/lib/api';
 import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/permissions';
+import { AccessTokens } from './AccessTokens';
 import { Colophon } from './Colophon';
 import { Masthead } from './Masthead';
 import { DashMark, SquiggleMark, TickMark } from './marks';
@@ -186,6 +187,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
                 onAsk={() => setDisconnect({ status: 'confirming' })}
                 onCancel={() => setDisconnect(IDLE_DISCONNECT)}
                 onConfirm={disconnect}
+                onSignedOut={(message) => setView({ phase: 'signed-out', message })}
               />
             )}
             {(view.phase === 'no-key' || view.phase === 'connected') && (
@@ -369,9 +371,11 @@ interface ConnectedProps {
   readonly onAsk: () => void;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
+  /** The session ended inside a panel: the page goes to its signed-out state and says what the server said. */
+  readonly onSignedOut: (message: string) => void;
 }
 
-function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onConfirm }: ConnectedProps) {
+function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onConfirm, onSignedOut }: ConnectedProps) {
   const working = disconnect.status === 'working';
   return (
     <>
@@ -444,6 +448,10 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
       {account.permissions !== null && account.error === null && <UsagePanel api={api} />}
 
       {account.permissions !== null && account.error === null && <NextSteps address={mcpAddress} />}
+
+      {account.permissions !== null && account.error === null && (
+        <AccessTokens api={api} address={mcpAddress} onSignedOut={onSignedOut} />
+      )}
 
       <div className="mt-10 border-t-2 border-dashed border-ink/30 pt-6">
         {disconnect.status === 'confirming' || disconnect.status === 'working' || disconnect.status === 'failed' ? (
