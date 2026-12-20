@@ -9,6 +9,12 @@
  * cases the server cannot speak in: the request never completed, or the answer was not the shape the route promises.
  */
 
+export interface WriteScopeWarning {
+  readonly code: 'write_scope';
+  readonly scope: 'user' | 'groups';
+  readonly count: number;
+}
+
 export interface Permissions {
   readonly user: {
     readonly library: boolean;
@@ -18,6 +24,10 @@ export interface Permissions {
   };
   /** Zotero's group grants by group id; `all` is its wildcard. */
   readonly groups: Readonly<Record<string, { readonly library: boolean; readonly write: boolean }>>;
+  /** Present only when the server derived it. A missing field is not "all good"; it is no claim. */
+  readonly canWrite?: boolean;
+  /** Present only when something can write. */
+  readonly warning?: WriteScopeWarning;
 }
 
 export interface Library {
@@ -72,6 +82,14 @@ function serverMessage(reply: NonNullable<Reply>): string {
   return `The server answered with status ${reply.status} and no message.`;
 }
 
+function parseWarning(raw: unknown): WriteScopeWarning | undefined {
+  if (!isRecord(raw) || raw.code !== 'write_scope') return undefined;
+  const scope = raw.scope === 'user' || raw.scope === 'groups' ? raw.scope : null;
+  if (scope === null || typeof raw.count !== 'number' || !Number.isInteger(raw.count) || raw.count < 1)
+    return undefined;
+  return { code: 'write_scope', scope, count: raw.count };
+}
+
 function parsePermissions(raw: unknown): Permissions | null {
   if (!isRecord(raw) || !isRecord(raw.user)) return null;
   const groups: Record<string, { library: boolean; write: boolean }> = {};
@@ -80,14 +98,18 @@ function parsePermissions(raw: unknown): Permissions | null {
       if (isRecord(value)) groups[id] = { library: value.library === true, write: value.write === true };
     }
   }
+  const user = {
+    library: raw.user.library === true,
+    write: raw.user.write === true,
+    files: raw.user.files === true,
+    notes: raw.user.notes === true,
+  };
+  const warning = parseWarning(raw.warning);
   return {
-    user: {
-      library: raw.user.library === true,
-      write: raw.user.write === true,
-      files: raw.user.files === true,
-      notes: raw.user.notes === true,
-    },
+    user,
     groups,
+    ...(typeof raw.canWrite === 'boolean' ? { canWrite: raw.canWrite } : {}),
+    ...(warning === undefined ? {} : { warning }),
   };
 }
 

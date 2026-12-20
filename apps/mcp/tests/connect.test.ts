@@ -443,3 +443,108 @@ describe('connect CORS: the dashboard origin only', () => {
     expect(production.headers.get('access-control-allow-origin')).toBeNull();
   });
 });
+
+describe('the write-scope warning', () => {
+  const OTHER_GROUP_ID = 24680;
+
+  function readWritePermissions(body: string): {
+    canWrite: boolean;
+    warning?: { code: string; scope: string; count: number };
+  } {
+    const parsed = JSON.parse(body) as {
+      permissions: { canWrite: boolean; warning?: { code: string; scope: string; count: number } };
+    };
+    return parsed.permissions;
+  }
+
+  it('15: a key that can write on the personal library says so, and names that scope', async () => {
+    const accountId = await account();
+    zotero.access = {
+      user: { library: true, write: true, files: false, notes: false },
+      groups: { all: { library: true, write: false } },
+    };
+
+    const response = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX);
+    expect(response.status).toBe(200);
+    const permissions = readWritePermissions(await response.text());
+
+    expect(permissions.canWrite).toBe(true);
+    expect(permissions.warning).toEqual({ code: 'write_scope', scope: 'user', count: 1 });
+  });
+
+  it('16: a read-only key carries canWrite false and no warning at all', async () => {
+    const accountId = await account();
+
+    const response = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX);
+    expect(response.status).toBe(200);
+    const permissions = readWritePermissions(await response.text());
+
+    expect(permissions.canWrite).toBe(false);
+    expect(Object.hasOwn(permissions, 'warning')).toBe(false);
+  });
+
+  it('17: a key read-only on the user but writable on one group names the groups scope and counts only writable groups', async () => {
+    const accountId = await account();
+    zotero.access = {
+      user: { library: true, write: false, files: false, notes: false },
+      groups: {
+        [GROUP_ID]: { library: true, write: true },
+        [OTHER_GROUP_ID]: { library: true, write: false },
+      },
+    };
+
+    const response = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX);
+    expect(response.status).toBe(200);
+    const permissions = readWritePermissions(await response.text());
+
+    expect(permissions.canWrite).toBe(true);
+    expect(permissions.warning).toEqual({ code: 'write_scope', scope: 'groups', count: 1 });
+  });
+
+  it('18: /connect/state repeats the accepted permissions on a fresh request, even when Zotero now reports different grants', async () => {
+    const accountId = await account();
+
+    const accepted = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX);
+    const acceptedBody = JSON.parse(await accepted.text()) as { permissions: unknown };
+    const acceptedPermissions = acceptedBody.permissions;
+
+    // A re-fetch would answer with these, and the warning would change or vanish.
+    zotero.access = {
+      user: { library: true, write: true, files: true, notes: true },
+      groups: { all: { library: true, write: true } },
+    };
+
+    const state = await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), envFor({ accountId }), CTX);
+    expect(state.status).toBe(200);
+    const stateBody = JSON.parse(await state.text()) as { permissions: unknown };
+    expect(stateBody.permissions).toEqual(acceptedPermissions);
+  });
+
+  it('19: neither response carries the key, its ciphertext or its IV', async () => {
+    const accountId = await account();
+
+    const accepted = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX);
+    const acceptedBody = await accepted.text();
+    expectNoKeyMaterial(acceptedBody);
+
+    const row = await db()
+      .prepare(
+        `SELECT c.ciphertext, c.iv
+         FROM zotero_credentials c JOIN tenants t ON t.id = c.tenant_id
+         WHERE t.account_id = ?`,
+      )
+      .bind(accountId)
+      .first<{ ciphertext: string; iv: string }>();
+    expect(row).not.toBeNull();
+    if (row === null) return;
+
+    expect(acceptedBody).not.toContain(row.ciphertext);
+    expect(acceptedBody).not.toContain(row.iv);
+
+    const state = await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), envFor({ accountId }), CTX);
+    const stateBody = await state.text();
+    expectNoKeyMaterial(stateBody);
+    expect(stateBody).not.toContain(row.ciphertext);
+    expect(stateBody).not.toContain(row.iv);
+  });
+});

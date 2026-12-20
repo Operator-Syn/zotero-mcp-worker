@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { PRODUCT_NAME, ZOTERO_KEYS_URL } from '~/content/site';
-import type { Account, ConnectApi, StateResult } from '~/lib/api';
+import type { Account, ConnectApi, StateResult, WriteScopeWarning } from '~/lib/api';
 import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/permissions';
 import { Colophon } from './Colophon';
 import { Masthead } from './Masthead';
@@ -333,6 +333,10 @@ function Connected({ account, disconnect, onAsk, onCancel, onConfirm }: Connecte
         </p>
       )}
 
+      {account.permissions?.canWrite === true && account.permissions.warning !== undefined && (
+        <WriteScopeNotice warning={account.permissions.warning} />
+      )}
+
       {account.permissions !== null && (
         <section aria-labelledby="grants-title" className="mt-8">
           <h2 id="grants-title" className="font-pen text-[2rem] leading-none text-blue-pen">
@@ -391,6 +395,42 @@ function Connected({ account, disconnect, onAsk, onCancel, onConfirm }: Connecte
         )}
       </div>
     </>
+  );
+}
+
+/** A marked-up note in the sheet, not an alert: this stays true after the paste and until the key is replaced. */
+function WriteScopeNotice({ warning }: { readonly warning: WriteScopeWarning }) {
+  const scope =
+    warning.scope === 'user'
+      ? 'your personal Zotero library'
+      : warning.count === 1
+        ? 'one group library'
+        : `${warning.count} group libraries`;
+
+  return (
+    <section
+      aria-labelledby="write-scope-title"
+      className="mt-8 border-y-2 border-dashed border-red-pen/70 bg-paper-old/50 px-4 py-5"
+    >
+      <h2 id="write-scope-title" className="font-pen text-[1.9rem] leading-none text-red-pen">
+        this key can make changes
+      </h2>
+      <p className="mt-3 max-w-xl text-[1.05rem] text-ink">
+        It can write to {scope}; anything holding a copy could edit or delete records there.
+      </p>
+      <p className="mt-2 max-w-xl text-[0.95rem] text-ink-soft">
+        For a key that cannot write, create one with <strong>Read</strong> access at{' '}
+        <a
+          href={ZOTERO_KEYS_URL}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="underline decoration-blue-pen decoration-2 underline-offset-4"
+        >
+          zotero.org/settings/keys
+        </a>{' '}
+        and connect that instead.
+      </p>
+    </section>
   );
 }
 

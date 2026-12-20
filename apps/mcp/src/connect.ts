@@ -56,6 +56,19 @@ export interface ZoteroPermissions {
   groups: Record<string, { library: boolean; write: boolean }>;
 }
 
+/** The one alarm a stored key can raise: it can write somewhere. */
+export interface WriteScopeWarning {
+  readonly code: 'write_scope';
+  readonly scope: 'user' | 'groups';
+  readonly count: number;
+}
+
+export interface PermissionsSummary extends ZoteroPermissions {
+  readonly canWrite: boolean;
+  /** Absent when nothing can write: no alarm, and no reassurance badge either. */
+  readonly warning?: WriteScopeWarning;
+}
+
 interface LibrarySummary {
   type: 'user' | 'group';
   id: string;
@@ -122,6 +135,38 @@ async function connectedAccount(request: Request, env: Env): Promise<number | nu
   if (session === null) return null;
   if (!Number.isSafeInteger(session.accountId) || session.accountId < 1) return null;
   return session.accountId;
+}
+
+/**
+ * The key's grants plus the one conclusion the page needs. The scope is named
+ * because "your personal library" and "three group libraries" are different
+ * alarms; the personal library wins when both are true.
+ */
+function summarizePermissions(permissions: ZoteroPermissions): PermissionsSummary {
+  const groups = Object.values(permissions.groups).filter((group) => group.write).length;
+  if (!permissions.user.write && groups === 0) return { ...permissions, canWrite: false };
+  if (permissions.user.write) {
+    return {
+      ...permissions,
+      canWrite: true,
+      warning: { code: 'write_scope', scope: 'user', count: 1 },
+    };
+  }
+  return {
+    ...permissions,
+    canWrite: true,
+    warning: { code: 'write_scope', scope: 'groups', count: groups },
+  };
+}
+
+/** The stored `access` object, or null when the row predates it or it cannot be read. */
+function recordedPermissions(raw: string | null): ZoteroPermissions | null {
+  if (raw === null) return null;
+  try {
+    return permissionsFrom(JSON.parse(raw));
+  } catch {
+    return null;
+  }
 }
 
 function permissionsFrom(raw: unknown): ZoteroPermissions {
@@ -285,6 +330,7 @@ async function replaceCredential(
   tenantId: string,
   zoteroUserId: string,
   plaintext: string,
+  permissions: ZoteroPermissions,
   masterKeys: MasterKeyring,
 ): Promise<void> {
   const keyVersion = Math.max(...Object.keys(masterKeys).map(Number));
@@ -301,6 +347,7 @@ async function replaceCredential(
       now,
       now,
     ),
+    env.DB.prepare(SQL.setCredentialPermissions).bind(JSON.stringify(permissions), tenantId),
   ]);
 }
 
@@ -343,9 +390,13 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
   }
 
   const tenant = await ensureTenant(env, accountId);
-  await replaceCredential(env, tenant.id, lookup.userID, key, masterKeys);
+  await replaceCredential(env, tenant.id, lookup.userID, key, lookup.permissions, masterKeys);
 
-  return json({ connected: true, zoteroUserId: lookup.userID, permissions: lookup.permissions });
+  return json({
+    connected: true,
+    zoteroUserId: lookup.userID,
+    permissions: summarizePermissions(lookup.permissions),
+  });
 }
 
 async function handleState(request: Request, env: Env): Promise<Response> {
@@ -357,8 +408,14 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   const tenant = await tenantForAccount(env.DB, accountId);
   if (tenant === null) return json({ connected: false, permissions: null, libraries: [] });
 
-  const credential = await new TenantsRepository(env.DB).getActiveCredential(tenant.id);
+  const repository = new TenantsRepository(env.DB);
+  const credential = await repository.getActiveCredential(tenant.id);
   if (credential === null) return json({ connected: false, permissions: null, libraries: [] });
+
+  // The warning is read, not re-derived from Zotero: the grants were recorded
+  // when the key was accepted, so a reload repeats the same alarm.
+  const recorded = recordedPermissions(await repository.getCredentialPermissions(tenant.id));
+  const storedSummary = recorded === null ? null : summarizePermissions(recorded);
 
   let masterKeys: MasterKeyring;
   try {
@@ -378,7 +435,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
     return json({
       connected: true,
       zoteroUserId: credential.zoteroUserId,
-      permissions: null,
+      permissions: storedSummary,
       libraries: [],
       error: 'The stored key could not be opened. Reconnect it.',
     });
@@ -390,7 +447,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
       return json({
         connected: true,
         zoteroUserId: credential.zoteroUserId,
-        permissions: null,
+        permissions: storedSummary,
         libraries: [],
         error: 'Zotero did not accept the stored key. Reconnect it.',
       });
@@ -404,7 +461,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   return json({
     connected: true,
     zoteroUserId: lookup.userID,
-    permissions: lookup.permissions,
+    permissions: storedSummary ?? summarizePermissions(lookup.permissions),
     libraries: librariesFrom(lookup.permissions, lookup.userID, lookup.username, groups),
   });
 }
