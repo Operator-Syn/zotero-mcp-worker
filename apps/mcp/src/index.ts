@@ -17,6 +17,7 @@ import {
   OAuthResourceServer,
   type OAuthResourceTokenValidation,
 } from '@cloudflare/workers-oauth-provider';
+import { handleConnect } from './connect';
 import { handleMcpPost, methodNotAllowed } from './mcp';
 import {
   authorized,
@@ -126,6 +127,14 @@ export default {
         status: 403,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+
+    // The Connect key routes are a browser surface with their own credential:
+    // the opaque session cookie, validated by the authorization Worker over
+    // `AUTH`. They are not behind the resource server (no bearer) and not behind
+    // `TENANCY_MODE`, so they are answered before either is consulted.
+    if (url.pathname.startsWith('/connect/') || url.pathname === '/connect') {
+      return handleConnect(request, env);
     }
 
     // An unrecognised mode is a misconfiguration, never a silent fallback to

@@ -1,0 +1,226 @@
+import { env, SELF } from 'cloudflare:test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
+import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
+import { encodeBase64url } from '../src/base64url';
+import AuthWorker from '../src/index';
+import { signValue } from '../src/state';
+
+/**
+ * The Connect sign-in in workerd. Google is stubbed with one `fetch` router.
+ *
+ * The key endpoints are not here: they live in `apps/mcp`, where the keyring is.
+ * These cases prove the opaque session id, its KV record and the
+ * `validateConnectSession` RPC that Worker asks.
+ */
+
+const ISSUER = 'https://auth.syn-forge.com';
+const CLIENT_ID = 'test-client.apps.googleusercontent.com';
+const STATE_SECRET = 'test-client-secret';
+
+const db = env.DB;
+const worker = new AuthWorker({} as ExecutionContext, env as unknown as Env);
+
+const keyPair = (await crypto.subtle.generateKey(
+  { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+  true,
+  ['sign', 'verify'],
+)) as CryptoKeyPair;
+const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey;
+const signingJwk = { ...publicJwk, kid: 'test-key' };
+
+let nonceForToken = '';
+
+function statements(sql: string): string[] {
+  return sql
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n')
+    .split(';')
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.length > 0);
+}
+
+async function resetSchema(): Promise<void> {
+  await db.batch([
+    db.prepare('DROP TABLE IF EXISTS usage_daily'),
+    db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
+    db.prepare('DROP TABLE IF EXISTS tenants'),
+    db.prepare('DROP TABLE IF EXISTS accounts'),
+  ]);
+  await db.batch(statements(migration0001).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0004).map((statement) => db.prepare(statement)));
+}
+
+async function accountCount(): Promise<number> {
+  const row = await db.prepare('SELECT COUNT(*) AS count FROM accounts').first<{ count: number }>();
+  return row?.count ?? 0;
+}
+
+function jsonResponse(value: unknown): Response {
+  return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+}
+
+async function googleIdToken(nonce: string): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const header = encodeBase64url(
+    new TextEncoder().encode(JSON.stringify({ alg: 'RS256', kid: 'test-key', typ: 'JWT' })),
+  );
+  const claims = encodeBase64url(
+    new TextEncoder().encode(
+      JSON.stringify({
+        iss: 'https://accounts.google.com',
+        aud: CLIENT_ID,
+        sub: 'google-subject',
+        email: 'reader@example.com',
+        email_verified: true,
+        iat: now,
+        exp: now + 3600,
+        nonce,
+      }),
+    ),
+  );
+  const signature = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    keyPair.privateKey,
+    new TextEncoder().encode(`${header}.${claims}`),
+  );
+  return `${header}.${claims}.${encodeBase64url(new Uint8Array(signature))}`;
+}
+
+function stubFetch(): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
+
+      if (url === 'https://oauth2.googleapis.com/token') {
+        expect(nonceForToken).not.toBe('');
+        return jsonResponse({
+          access_token: 'test-access',
+          token_type: 'Bearer',
+          id_token: await googleIdToken(nonceForToken),
+        });
+      }
+      if (url === 'https://www.googleapis.com/oauth2/v3/certs') return jsonResponse({ keys: [signingJwk] });
+      throw new Error(`unexpected fetch: ${url}`);
+    }),
+  );
+}
+
+function tamperSignature(value: string): string {
+  const dot = value.lastIndexOf('.');
+  const signature = value.slice(dot + 1);
+  const first = signature[0] === 'A' ? 'B' : 'A';
+  return `${value.slice(0, dot + 1)}${first}${signature.slice(1)}`;
+}
+
+function callbackUrl(state: string): string {
+  return `${ISSUER}/connect/callback?${new URLSearchParams({ code: 'test-code', state }).toString()}`;
+}
+
+async function signIn(): Promise<{ cookie: string; sessionId: string; accountId: number }> {
+  const start = await SELF.fetch(`${ISSUER}/connect/signin`, { redirect: 'manual' });
+  expect(start.status).toBe(302);
+  const location = new URL(start.headers.get('location') ?? '');
+  expect(location.origin).toBe('https://accounts.google.com');
+
+  const state = location.searchParams.get('state');
+  const nonce = location.searchParams.get('nonce');
+  expect(state).toBeTruthy();
+  expect(nonce).toBeTruthy();
+  nonceForToken = nonce ?? '';
+
+  const callback = await SELF.fetch(callbackUrl(state ?? ''), { redirect: 'manual' });
+  expect(callback.status).toBe(302);
+
+  const setCookie = callback.headers.get('set-cookie');
+  expect(setCookie).toBeTruthy();
+  expect(setCookie).toMatch(/HttpOnly/i);
+  expect(setCookie).toMatch(/Secure/i);
+  expect(setCookie).toMatch(/SameSite=Lax/i);
+  expect(setCookie).toMatch(/Path=\//i);
+  expect(setCookie).toMatch(/Domain=syn-forge\.com/i);
+  expect(setCookie).toMatch(/Max-Age=1800/i);
+
+  const cookie = (setCookie ?? '').split(';')[0] ?? '';
+  expect(cookie.startsWith('connect_session=')).toBe(true);
+  const sessionId = cookie.slice('connect_session='.length);
+  expect(sessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+  const account = await db.prepare('SELECT id FROM accounts ORDER BY id DESC LIMIT 1').first<{ id: number }>();
+  expect(account).not.toBeNull();
+
+  return { cookie, sessionId, accountId: account?.id ?? 0 };
+}
+
+beforeEach(async () => {
+  await resetSchema();
+  nonceForToken = '';
+  vi.unstubAllGlobals();
+  stubFetch();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('connect sign-in', () => {
+  it('redirects GET /connect to sign-in when there is no cookie', async () => {
+    const response = await SELF.fetch(`${ISSUER}/connect`, { redirect: 'manual' });
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get('location') ?? '', ISSUER).pathname).toBe('/connect/signin');
+  });
+
+  it('refuses a callback with a tampered state and writes no account', async () => {
+    const start = await SELF.fetch(`${ISSUER}/connect/signin`, { redirect: 'manual' });
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+
+    const response = await SELF.fetch(callbackUrl(tamperSignature(state)), { redirect: 'manual' });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('refuses a state signed for the consent purpose', async () => {
+    const state = await signValue(STATE_SECRET, 'consent', {
+      nonce: 'test-nonce',
+      exp: Math.floor(Date.now() / 1000) + 600,
+    });
+
+    const response = await SELF.fetch(callbackUrl(state), { redirect: 'manual' });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('accepts the cookie a valid sign-in sets', async () => {
+    const { cookie } = await signIn();
+    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie }, redirect: 'manual' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ signedIn: true });
+  });
+
+  it('treats a cookie whose id is altered as absent', async () => {
+    const { sessionId } = await signIn();
+    const altered = `connect_session=${sessionId[0] === 'A' ? 'B' : 'A'}${sessionId.slice(1)}`;
+
+    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie: altered }, redirect: 'manual' });
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get('location') ?? '', ISSUER).pathname).toBe('/connect/signin');
+  });
+
+  it('validateConnectSession returns the account for a live id and null after expiry', async () => {
+    const { sessionId, accountId } = await signIn();
+
+    await expect(worker.validateConnectSession(sessionId)).resolves.toEqual({ accountId });
+
+    const expiredId = 'expired-session-id-0001';
+    await env.OAUTH_KV.put(
+      `connect_session:${expiredId}`,
+      JSON.stringify({ accountId, expiresAt: Math.floor(Date.now() / 1000) - 1 }),
+    );
+    await expect(worker.validateConnectSession(expiredId)).resolves.toBeNull();
+    await expect(worker.validateConnectSession('unknown-session-id-0001')).resolves.toBeNull();
+  });
+});

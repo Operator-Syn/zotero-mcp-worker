@@ -1,0 +1,147 @@
+/**
+ * The Connect sign-in: a person signs in with Google and this Worker gives
+ * their browser an opaque session id.
+ *
+ * This Worker never sees, stores, encrypts or decrypts a Zotero key. The three
+ * key endpoints live in the MCP Worker, which holds `ZOTERO_KEYRING`; that
+ * Worker learns whose session a cookie names by calling
+ * `validateConnectSession` over the Service Binding.
+ *
+ * The session cookie carries a random id only. The account and expiry are a
+ * `connect_session:<id>` record in `OAUTH_KV`, so the value the MCP origin
+ * receives cannot be read, altered or forged into an account.
+ */
+
+import { AccountsRepository } from '@zmcp/core';
+import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
+import {
+  connectSessionAccountId,
+  connectSessionId,
+  createConnectSession,
+  sessionCookie,
+  signConnectState,
+  verifyConnectState,
+} from './session';
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function textResponse(status: number, message: string): Response {
+  return new Response(message, {
+    status,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function methodNotAllowed(allow: string): Response {
+  return new Response('Method not allowed', {
+    status: 405,
+    headers: { allow, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function redirect(location: string, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { location, 'cache-control': 'no-store', ...extraHeaders },
+  });
+}
+
+function sessionSecret(env: Env): string {
+  if (!env.GOOGLE_CLIENT_SECRET) throw new Error('GOOGLE_CLIENT_SECRET is not configured');
+  return env.GOOGLE_CLIENT_SECRET;
+}
+
+function connectCallbackUri(env: Env): string {
+  return new URL('/connect/callback', env.ISSUER).toString();
+}
+
+async function handleSignIn(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const { state, nonce } = await signConnectState(sessionSecret(env));
+  return redirect(
+    googleAuthorizeUrl({
+      clientId: env.GOOGLE_CLIENT_ID,
+      redirectUri: connectCallbackUri(env),
+      state,
+      nonce,
+    }),
+  );
+}
+
+async function handleCallback(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const url = new URL(request.url);
+  const stateParam = url.searchParams.get('state');
+  if (!stateParam) return textResponse(400, 'The sign-in callback carried no state. Start again.');
+
+  const nonce = await verifyConnectState(sessionSecret(env), stateParam);
+  if (nonce === null) return textResponse(400, 'This sign-in could not be verified. Start again.');
+
+  if (url.searchParams.has('error')) return textResponse(400, 'Sign-in was cancelled.');
+
+  const code = url.searchParams.get('code');
+  if (!code) return textResponse(400, 'The sign-in callback carried no code. Start again.');
+
+  let identity: { subject: string; email: string };
+  try {
+    const idToken = await exchangeGoogleCode({
+      code,
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+      redirectUri: connectCallbackUri(env),
+    });
+    identity = await verifyGoogleIdToken({
+      idToken,
+      clientId: env.GOOGLE_CLIENT_ID,
+      nonce,
+    });
+  } catch (error) {
+    if (error instanceof GoogleAuthError) return textResponse(400, error.message);
+    throw error;
+  }
+
+  const account = await new AccountsRepository(env.DB).upsertAccount({
+    authIssuer: GOOGLE_ISSUER,
+    authSubject: identity.subject,
+    email: identity.email,
+  });
+
+  const sessionId = await createConnectSession(env.OAUTH_KV, account.id);
+  return redirect(new URL('/connect', env.ISSUER).toString(), {
+    'set-cookie': sessionCookie(env.ISSUER, sessionId),
+    'referrer-policy': 'no-referrer',
+  });
+}
+
+/** The Connect page's own session check: no cookie, no page. */
+async function handleConnectRoot(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const sessionId = connectSessionId(request);
+  const accountId = sessionId === null ? null : await connectSessionAccountId(env.OAUTH_KV, sessionId);
+  if (accountId === null) return redirect('/connect/signin');
+
+  return json({ signedIn: true });
+}
+
+/** The sign-in half of `/connect`. The key endpoints belong to the MCP Worker. */
+export async function handleConnect(request: Request, env: Env): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  switch (pathname) {
+    case '/connect':
+      return handleConnectRoot(request, env);
+    case '/connect/signin':
+      return handleSignIn(request, env);
+    case '/connect/callback':
+      return handleCallback(request, env);
+    default:
+      return textResponse(404, 'Not found');
+  }
+}

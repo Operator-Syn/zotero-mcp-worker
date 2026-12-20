@@ -1,0 +1,443 @@
+/**
+ * The Connect key surface: the three routes that receive, read and remove a
+ * customer's own Zotero Web API key.
+ *
+ * This Worker is the only one holding `ZOTERO_KEYRING`, so it is the only one
+ * that may receive a key, encrypt one or decrypt one. `apps/auth` signs the
+ * person in and stores an opaque session id; this module reads that cookie and
+ * asks the authorization Worker over the `AUTH` binding which account it names.
+ * The cookie value itself is never trusted as an account.
+ *
+ * The key is sent to Zotero in an `Authorization` header only, is never put in
+ * a URL, is never logged, and leaves this module only as AES-GCM ciphertext.
+ * Responses carry the permissions and library names Zotero reports, never the
+ * key.
+ *
+ * These routes are not behind the OAuth resource server and not behind
+ * `TENANCY_MODE`: a person with a browser session is the credential.
+ */
+
+import { decryptKey, encryptKey, type MasterKeyring, SQL, type Tenant, TenantsRepository } from '@zmcp/core';
+import { parseKeyring } from './principal';
+
+const ZOTERO_API = 'https://api.zotero.org';
+const ZOTERO_API_VERSION = '3';
+const CONNECT_SESSION_COOKIE = 'connect_session';
+/** Zotero keys are short alphanumeric strings; anything else is not submitted. */
+const KEY_SHAPE = /^[A-Za-z0-9]{1,128}$/;
+
+/**
+ * The account's tenant is resolved by the same lookup the tenant gate uses. One
+ * account owns one tenant today; the order is deterministic rather than
+ * guessing. `@zmcp/core` has no by-account accessor, and this slice may not add
+ * one.
+ */
+const TENANT_ID_BY_ACCOUNT = `
+  SELECT id FROM tenants WHERE account_id = ? ORDER BY created_at ASC, id ASC LIMIT 1
+`;
+
+/** The authorization Worker's RPC surface for this module. */
+interface ConnectAuthBinding {
+  validateConnectSession(sessionId: string): Promise<{ accountId: number } | null>;
+}
+
+export interface ZoteroPermissions {
+  user: { library: boolean; write: boolean; files: boolean; notes: boolean };
+  groups: Record<string, { library: boolean; write: boolean }>;
+}
+
+interface LibrarySummary {
+  type: 'user' | 'group';
+  id: string;
+  name: string;
+  permissions: { library: boolean; write: boolean; files?: boolean; notes?: boolean };
+}
+
+type KeyLookup =
+  | { ok: true; userID: string; username: string; permissions: ZoteroPermissions }
+  | { ok: false; kind: 'rejected' | 'unavailable' | 'malformed' };
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function textResponse(status: number, message: string): Response {
+  return new Response(message, {
+    status,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function methodNotAllowed(allow: string): Response {
+  return new Response('Method not allowed', {
+    status: 405,
+    headers: { allow, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** The session id this request carries, or null. */
+function sessionId(request: Request): string | null {
+  const header = request.headers.get('cookie');
+  if (header === null || header === '') return null;
+  for (const part of header.split(';')) {
+    const equals = part.indexOf('=');
+    if (equals === -1) continue;
+    if (part.slice(0, equals).trim() !== CONNECT_SESSION_COOKIE) continue;
+    const value = part.slice(equals + 1).trim();
+    return value === '' ? null : value;
+  }
+  return null;
+}
+
+/**
+ * The account behind the browser session, or null. An absent cookie is `null`
+ * without asking `AUTH`; an id that Worker does not know or that has expired is
+ * also `null`, and both callers answer `401`.
+ */
+async function connectedAccount(request: Request, env: Env): Promise<number | null> {
+  const id = sessionId(request);
+  if (id === null) return null;
+
+  const binding = env.AUTH as unknown as ConnectAuthBinding;
+  const session = await binding.validateConnectSession(id);
+  if (session === null) return null;
+  if (!Number.isSafeInteger(session.accountId) || session.accountId < 1) return null;
+  return session.accountId;
+}
+
+function permissionsFrom(raw: unknown): ZoteroPermissions {
+  const access = asRecord(raw);
+  const user = asRecord(access?.user);
+  const rawGroups = asRecord(access?.groups);
+  const groups: Record<string, { library: boolean; write: boolean }> = {};
+  if (rawGroups !== null) {
+    for (const [id, value] of Object.entries(rawGroups)) {
+      const entry = asRecord(value);
+      groups[id] = { library: entry?.library === true, write: entry?.write === true };
+    }
+  }
+  return {
+    user: {
+      library: user?.library === true,
+      write: user?.write === true,
+      files: user?.files === true,
+      notes: user?.notes === true,
+    },
+    groups,
+  };
+}
+
+/**
+ * `GET /keys/current`. A key Zotero refuses is `rejected`; anything else that
+ * is not a readable key document is `unavailable` or `malformed`, and none of
+ * them stores anything. Zotero answers 401 for some refusals and 403 for
+ * others; both mean the key was not accepted.
+ */
+async function validateKey(key: string): Promise<KeyLookup> {
+  let response: Response;
+  try {
+    response = await fetch(`${ZOTERO_API}/keys/current`, {
+      method: 'GET',
+      headers: {
+        'Zotero-API-Version': ZOTERO_API_VERSION,
+        Authorization: `Bearer ${key}`,
+        Accept: 'application/json',
+      },
+    });
+  } catch {
+    return { ok: false, kind: 'unavailable' };
+  }
+  if (response.status === 401 || response.status === 403) return { ok: false, kind: 'rejected' };
+  if (!response.ok) return { ok: false, kind: 'unavailable' };
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { ok: false, kind: 'unavailable' };
+  }
+  const record = asRecord(body);
+  const rawUserID = record?.userID;
+  if (rawUserID === undefined || !/^\d+$/.test(String(rawUserID))) return { ok: false, kind: 'malformed' };
+
+  return {
+    ok: true,
+    userID: String(rawUserID),
+    username: typeof record?.username === 'string' ? record.username : '',
+    permissions: permissionsFrom(record?.access),
+  };
+}
+
+interface ZoteroGroup {
+  id: string;
+  name: string;
+}
+
+async function fetchGroups(key: string, userID: string): Promise<ZoteroGroup[] | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${ZOTERO_API}/users/${userID}/groups?limit=100`, {
+      method: 'GET',
+      headers: {
+        'Zotero-API-Version': ZOTERO_API_VERSION,
+        Authorization: `Bearer ${key}`,
+        Accept: 'application/json',
+      },
+    });
+  } catch {
+    return null;
+  }
+  if (!response.ok) return null;
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(body)) return null;
+
+  const groups: ZoteroGroup[] = [];
+  for (const row of body) {
+    const record = asRecord(row);
+    if (record === null) continue;
+    if (typeof record.id !== 'string' && typeof record.id !== 'number') continue;
+    const data = asRecord(record.data);
+    groups.push({ id: String(record.id), name: typeof data?.name === 'string' ? data.name : '' });
+  }
+  return groups;
+}
+
+function librariesFrom(
+  permissions: ZoteroPermissions,
+  userID: string,
+  username: string,
+  groups: ZoteroGroup[],
+): LibrarySummary[] {
+  const libraries: LibrarySummary[] = [];
+  if (permissions.user.library) {
+    libraries.push({
+      type: 'user',
+      id: userID,
+      name: username,
+      permissions: { ...permissions.user },
+    });
+  }
+  for (const group of groups) {
+    const groupPermissions = permissions.groups[group.id] ?? permissions.groups.all;
+    if (groupPermissions?.library !== true) continue;
+    libraries.push({
+      type: 'group',
+      id: group.id,
+      name: group.name,
+      permissions: { library: true, write: groupPermissions.write },
+    });
+  }
+  return libraries;
+}
+
+async function tenantForAccount(db: D1Database, accountId: number): Promise<Tenant | null> {
+  const row = await db.prepare(TENANT_ID_BY_ACCOUNT).bind(accountId).first<{ id: string }>();
+  if (row === null) return null;
+  return new TenantsRepository(db).getTenant(row.id);
+}
+
+async function ensureTenant(env: Env, accountId: number): Promise<Tenant> {
+  const existing = await tenantForAccount(env.DB, accountId);
+  if (existing !== null) return existing;
+
+  const repository = new TenantsRepository(env.DB);
+  try {
+    return await repository.createTenant({ id: `acct_${accountId}`, accountId });
+  } catch (error) {
+    const raced = await tenantForAccount(env.DB, accountId);
+    if (raced !== null) return raced;
+    throw error;
+  }
+}
+
+/**
+ * Replace the tenant's credential in one transaction. The table is one row per
+ * tenant, and a reconnect must not lose the old key before the new one is
+ * stored, so both statements go through D1's batch.
+ */
+async function replaceCredential(
+  env: Env,
+  tenantId: string,
+  zoteroUserId: string,
+  plaintext: string,
+  masterKeys: MasterKeyring,
+): Promise<void> {
+  const keyVersion = Math.max(...Object.keys(masterKeys).map(Number));
+  const encrypted = await encryptKey({ plaintext, tenantId, keyVersion, masterKeys });
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenantId),
+    env.DB.prepare(SQL.insertCredential).bind(
+      tenantId,
+      zoteroUserId,
+      encrypted.ciphertext,
+      encrypted.iv,
+      encrypted.keyVersion,
+      now,
+      now,
+    ),
+  ]);
+}
+
+async function handleKey(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Send a JSON object with a "key" field.' }, 400);
+  }
+  const submitted = asRecord(body)?.key;
+  if (typeof submitted !== 'string') return json({ error: 'Send a JSON object with a "key" field.' }, 400);
+
+  const key = submitted.trim();
+  if (!KEY_SHAPE.test(key)) return json({ error: 'That does not look like a Zotero API key.' }, 400);
+
+  const lookup = await validateKey(key);
+  if (!lookup.ok) {
+    if (lookup.kind === 'rejected') return json({ error: 'Zotero did not accept that key.' }, 422);
+    if (lookup.kind === 'malformed') {
+      return json({ error: 'Zotero returned an unreadable answer. Nothing was stored.' }, 502);
+    }
+    return json({ error: 'Zotero did not answer. Nothing was stored.' }, 502);
+  }
+
+  if (lookup.permissions.user.library !== true) {
+    return json({ error: 'That key has no access to your personal library.' }, 422);
+  }
+
+  let masterKeys: MasterKeyring;
+  try {
+    masterKeys = parseKeyring(env.ZOTERO_KEYRING);
+  } catch {
+    return json({ error: 'Key storage is not configured.' }, 500);
+  }
+
+  const tenant = await ensureTenant(env, accountId);
+  await replaceCredential(env, tenant.id, lookup.userID, key, masterKeys);
+
+  return json({ connected: true, zoteroUserId: lookup.userID, permissions: lookup.permissions });
+}
+
+async function handleState(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  const tenant = await tenantForAccount(env.DB, accountId);
+  if (tenant === null) return json({ connected: false, permissions: null, libraries: [] });
+
+  const credential = await new TenantsRepository(env.DB).getActiveCredential(tenant.id);
+  if (credential === null) return json({ connected: false, permissions: null, libraries: [] });
+
+  let masterKeys: MasterKeyring;
+  try {
+    masterKeys = parseKeyring(env.ZOTERO_KEYRING);
+  } catch {
+    return json({ error: 'Key storage is not configured.' }, 500);
+  }
+
+  const decrypted = await decryptKey({
+    ciphertext: credential.ciphertext,
+    iv: credential.iv,
+    tenantId: tenant.id,
+    keyVersion: credential.keyVersion,
+    masterKeys,
+  });
+  if (!decrypted.ok) {
+    return json({
+      connected: true,
+      zoteroUserId: credential.zoteroUserId,
+      permissions: null,
+      libraries: [],
+      error: 'The stored key could not be opened. Reconnect it.',
+    });
+  }
+
+  const lookup = await validateKey(decrypted.plaintext);
+  if (!lookup.ok) {
+    if (lookup.kind === 'rejected') {
+      return json({
+        connected: true,
+        zoteroUserId: credential.zoteroUserId,
+        permissions: null,
+        libraries: [],
+        error: 'Zotero did not accept the stored key. Reconnect it.',
+      });
+    }
+    return json({ error: 'Zotero did not answer. Try again.' }, 502);
+  }
+
+  const groups = await fetchGroups(decrypted.plaintext, lookup.userID);
+  if (groups === null) return json({ error: 'Zotero did not answer. Try again.' }, 502);
+
+  return json({
+    connected: true,
+    zoteroUserId: lookup.userID,
+    permissions: lookup.permissions,
+    libraries: librariesFrom(lookup.permissions, lookup.userID, lookup.username, groups),
+  });
+}
+
+/**
+ * Clear the shared session cookie. Its attributes must match the one
+ * `apps/auth/src/session.ts` sets, including the production registrable domain,
+ * or the browser keeps the old value. This Worker cannot revoke the
+ * `OAUTH_KV` record it does not own; the id expires there in thirty minutes.
+ */
+function clearedSessionCookie(request: Request): string {
+  const { hostname } = new URL(request.url);
+  const domain = hostname === 'syn-forge.com' || hostname.endsWith('.syn-forge.com') ? '; Domain=syn-forge.com' : '';
+  return `${CONNECT_SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0${domain}`;
+}
+
+async function handleDisconnect(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  const tenant = await tenantForAccount(env.DB, accountId);
+  if (tenant !== null) {
+    await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenant.id).run();
+  }
+
+  const response = json({ connected: false });
+  response.headers.set('set-cookie', clearedSessionCookie(request));
+  return response;
+}
+
+/** Every Connect route that belongs to this Worker. The caller checks the prefix. */
+export async function handleConnect(request: Request, env: Env): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  switch (pathname) {
+    case '/connect/key':
+      return handleKey(request, env);
+    case '/connect/state':
+      return handleState(request, env);
+    case '/connect/disconnect':
+      return handleDisconnect(request, env);
+    default:
+      return textResponse(404, 'Not found');
+  }
+}

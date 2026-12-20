@@ -3,8 +3,8 @@
 Eisora's authorization server. It is the only place a person signs in, and the only place Google credentials exist. It issues OAuth 2.1 access tokens for the MCP resource at `https://zotero-mcp.syn-forge.com/mcp`; the MCP Worker accepts those tokens through a Service Binding to `validateToken` and never sees a Google credential.
 
 - Production issuer: `https://auth.syn-forge.com` (the `ISSUER` var)
-- Source: `apps/auth/src/index.ts`
-- Tests: `apps/auth/tests/oauth.test.ts`, in workerd with Google stubbed
+- Source: `apps/auth/src/index.ts`, `apps/auth/src/connect.ts`, `apps/auth/src/session.ts`
+- Tests: `apps/auth/tests/oauth.test.ts` and `apps/auth/tests/connect.test.ts`, in workerd with Google and Zotero stubbed
 
 ## How a client discovers it
 
@@ -38,15 +38,67 @@ The consent page states the first two in exactly those words. A client may reque
 
 ## Storage
 
-`OAUTH_KV` holds registered clients, grants, authorization codes and hashed tokens. Losing it invalidates every client and grant at once. `DB` is the shared D1 database; this Worker writes only `accounts`, keyed by `(auth_issuer, auth_subject)` with the email refreshed on each sign-in. Migration `0004_accounts.sql` adds that email and `updated_at`; `0001`-`0003` are append-only history.
+`OAUTH_KV` holds registered clients, grants, authorization codes and hashed tokens, plus the opaque Connect sessions (`connect_session:<id>`). Losing it invalidates every client, grant and open Connect session at once. `DB` is the shared D1 database. The sign-in flow writes `accounts`, keyed by `(auth_issuer, auth_subject)` with the email refreshed on each sign-in. The MCP Worker owns the account's `tenants` row and its encrypted `zotero_credentials` row; this Worker never touches either. Migration `0004_accounts.sql` adds the email and `updated_at`; `0001`-`0003` are append-only history.
+
+## Connect: a customer attaches their own Zotero key
+
+The Connect sign-in is a browser session of its own, not the OAuth grant. A grant authenticates a client; this session authenticates one account. This Worker owns the Google sign-in and the session; the **MCP Worker** owns the three key endpoints, because it is the Worker that holds `ZOTERO_KEYRING`.
+
+| Endpoint                   | Worker | Behaviour                                                                                                                   |
+| -------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `GET /connect`             | `auth` | No live session → `302 /connect/signin`; otherwise the page's session check returns `{"signedIn":true}`                     |
+| `GET /connect/signin`      | `auth` | Redirects to Google with a ten-minute `state` signed under the `connect_session` purpose                                    |
+| `GET /connect/callback`    | `auth` | Verifies `state` and the ID token, finds or creates the account, sets the opaque session cookie, redirects to `/connect`    |
+| `POST /connect/key`        | `mcp`  | Validates `{"key":"..."}`, refuses one without personal-library access, encrypts it and attaches it to the account's tenant |
+| `GET /connect/state`       | `mcp`  | Reports whether a credential exists, the permissions Zotero reports, and the libraries it can reach                         |
+| `POST /connect/disconnect` | `mcp`  | Deletes the credential; idempotent                                                                                          |
+
+The session cookie is an **opaque random id**, not a signed account value. The account and expiry live in `OAUTH_KV` as `connect_session:<id>` → `{accountId, expiresAt}` for thirty minutes. The cookie is `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1800`, with `Domain` unset locally and `Domain=syn-forge.com` in production. The production domain is required because the key endpoints are on `zotero-mcp.syn-forge.com`, a sibling host; local `127.0.0.1:8788` and `127.0.0.1:8787` already share a cookie jar because cookies ignore ports.
+
+The MCP Worker reads that cookie and calls `validateConnectSession(sessionId)` here over the `AUTH` Service Binding. It returns `{accountId}` or `null`; an unknown, malformed or expired id is `401` there and stores nothing. Neither Worker derives an account from the cookie value itself.
+
+### Key intake
+
+`POST /connect/key` in `apps/mcp` calls `GET https://api.zotero.org/keys/current` with `Zotero-API-Version: 3` and `Authorization: Bearer <key>`. The key is never in a URL, a log line or a response body.
+
+The current endpoint returns `access`, not `permissions`:
+
+```json
+{
+  "userID": 12345,
+  "username": "Z User",
+  "access": {
+    "user": { "library": true, "write": false, "files": true, "notes": true },
+    "groups": { "all": { "library": true, "write": false } }
+  }
+}
+```
+
+The access object is validated at intake:
+
+- `access.user.library` must be `true`; a key with no personal-library access is refused with `422 {"error":"That key has no access to your personal library."}` before anything is written.
+- `write` is recorded but not granted. The tenant is created with `writes_opt_in` `0`, so the MCP gate still refuses writes; the key's own scope cannot widen what the tenant may do.
+- Zotero answering `401` or `403` becomes `422 {"error":"Zotero did not accept that key."}`. Other upstream failures are `502` and store nothing.
+- The accepted key is encrypted with `@zmcp/core`'s `encryptKey` under `ZOTERO_KEYRING`, with the tenant id as AES-GCM additional authenticated data. A reconnect replaces the row in one D1 batch.
+
+### State and libraries
+
+`GET /connect/state` in `apps/mcp` decrypts the stored key in the isolate and re-reads `GET /keys/current` and `GET /users/<userID>/groups?limit=100`. The group list is the endpoint that lists memberships; a group is reported only when `access.groups[<id>]` or `access.groups.all` grants `library`. The response carries `connected`, `zoteroUserId`, `permissions` and `libraries` (the personal library first, then reachable groups) and never the key, its ciphertext or its IV.
+
+Permissions are not persisted: `zotero_credentials` has no permissions column and this slice may not add a migration, so state reports Zotero's current answer rather than a stale copy. If the key has been revoked at zotero.org, state reports `connected: true` with `permissions: null`, an empty library list and an actionable error.
+
+### Disconnect
+
+`POST /connect/disconnect` in `apps/mcp` deletes the tenant's credential row and clears the shared session cookie with matching path and domain. A second call is still `200`. `tenants.status` has no `revoked` value, and `suspended` belongs to the payment grace ladder, so revocation is the absence of an active credential; the tenant row stays so a reconnect can attach a new key. The MCP gate's existing `403` no-key refusal is what a client sees next. The KV record itself expires in thirty minutes; this Worker cannot delete it, because the authorization Worker owns it.
 
 ## Run it locally
 
 ```bash
 bun install                                   # from the repository root
 cp apps/auth/.dev.vars.example apps/auth/.dev.vars
-# fill GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET, and point ISSUER at the local origin
+# fill GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET, and point ISSUER at the local
+# origin
 bun run --cwd apps/auth dev                   # http://127.0.0.1:8788
 ```
 
-Add `http://127.0.0.1:8788/auth/google/callback` to the Google OAuth client's authorized redirect URIs. No Cloudflare account, KV namespace or deployment is needed for the tests: `bun run --cwd apps/auth test` runs in workerd with local KV and D1 and stubs Google.
+Add both `http://127.0.0.1:8788/auth/google/callback` and `http://127.0.0.1:8788/connect/callback` to the Google OAuth client's authorized redirect URIs. No Cloudflare account, KV namespace or deployment is needed for the tests: `bun run --cwd apps/auth test` runs in workerd with local KV and D1 and stubs Google. The Zotero key and its keyring are configured on the MCP Worker, not here.
