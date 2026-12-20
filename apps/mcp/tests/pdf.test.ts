@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_INLINE_PDF_BYTES } from '../src/render';
 import { asText, findTool } from '../src/tools';
 import { clearLibraryCache, MAX_FILE_BYTES, type ZoteroAccess } from '../src/zotero';
 
@@ -103,6 +104,74 @@ describe('zotero_download_pdf', () => {
     expect(text).toContain(`Object key: ${OBJECT_KEY}`);
     expect(text).toContain("server's R2 bucket");
     expect(text).not.toContain('%PDF-1.7');
+  });
+
+  it('attaches the whole PDF as an embedded resource when inline is asked for, and still stores it', async () => {
+    stubAttachment(pdfResponse);
+
+    const blocks = (await run({ attachmentKey: ATTACHMENT, inline: true })) as unknown as Array<{
+      type: string;
+      text?: string;
+      resource?: { uri: string; mimeType: string; blob: string };
+    }>;
+
+    expect(blocks.map((block) => block.type)).toEqual(['text', 'resource']);
+    expect(blocks[0]?.text).toContain(`Object key: ${OBJECT_KEY}`);
+    expect(blocks[0]?.text).toContain('zotero_fulltext');
+    expect(blocks[1]?.resource?.mimeType).toBe('application/pdf');
+    expect(blocks[1]?.resource?.uri).toBe(`zotero://group/6767052/items/${ATTACHMENT}/rodio-2023.pdf`);
+    // The embedded bytes are the file's bytes, not a description of them.
+    expect(Uint8Array.from(atob(blocks[1]?.resource?.blob ?? ''), (char) => char.charCodeAt(0))).toEqual(PDF_BYTES);
+    expect(await bucket().head(OBJECT_KEY)).not.toBeNull();
+  });
+
+  it('attaches nothing unless inline is asked for', async () => {
+    stubAttachment(pdfResponse);
+
+    const result = await run({ attachmentKey: ATTACHMENT });
+
+    expect(typeof result).toBe('string');
+  });
+
+  it('attaches a stored copy without downloading it again', async () => {
+    stubAttachment(pdfResponse);
+    await run({ attachmentKey: ATTACHMENT });
+    stubAttachment(pdfResponse);
+
+    const blocks = (await run({ attachmentKey: ATTACHMENT, inline: true })) as unknown as Array<{
+      type: string;
+      resource?: { blob: string };
+    }>;
+
+    expect(calls.some((call) => call.url.pathname.endsWith('/file'))).toBe(false);
+    expect(blocks.map((block) => block.type)).toEqual(['text', 'resource']);
+    expect(blocks[1]?.resource?.blob).toBe(btoa(String.fromCharCode(...PDF_BYTES)));
+  });
+
+  it('stores a PDF over the inline limit and says why it is not attached, instead of embedding it', async () => {
+    const big = new Uint8Array(MAX_INLINE_PDF_BYTES + 1);
+    big.set(PDF_BYTES);
+    stubAttachment(() => new Response(big, { headers: { 'content-type': 'application/pdf' } }));
+
+    const result = await run({ attachmentKey: ATTACHMENT, inline: true });
+
+    expect(typeof result).toBe('string');
+    expect(result as string).toContain('Not attached');
+    expect(result as string).toContain('8 MB inline limit');
+    expect((await bucket().head(OBJECT_KEY))?.size).toBe(big.byteLength);
+  });
+
+  it('does not read a stored copy over the inline limit just to refuse to attach it', async () => {
+    const big = new Uint8Array(MAX_INLINE_PDF_BYTES + 1);
+    big.set(PDF_BYTES);
+    await bucket().put(OBJECT_KEY, big, { httpMetadata: { contentType: 'application/pdf' } });
+    stubAttachment(pdfResponse);
+
+    const result = await run({ attachmentKey: ATTACHMENT, inline: true });
+
+    expect(typeof result).toBe('string');
+    expect(result as string).toContain('Not attached');
+    expect(calls.some((call) => call.url.pathname.endsWith('/file'))).toBe(false);
   });
 
   it('round-trips the stored object through R2 byte for byte', async () => {

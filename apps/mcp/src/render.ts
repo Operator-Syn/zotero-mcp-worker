@@ -21,6 +21,11 @@ export const MAX_RENDER_PAGES = 5;
  * keeps one result near 5.5 MB however many pages are asked for. A page that does not fit is named, not dropped silently.
  */
 export const MAX_INLINE_BYTES = 4 * 1024 * 1024;
+/**
+ * Raw bytes of a whole PDF `zotero_download_pdf` will embed in a result (`inline`). A paper is usually 1 to 5 MB; this is
+ * above that and well under the 50 MB download cap, so a scanned book is stored and named, never embedded.
+ */
+export const MAX_INLINE_PDF_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_RENDER_DPI = 120;
 /** The renderer's own ceiling; asking for more is refused before the request is made. */
 export const MAX_RENDER_DPI = 150;
