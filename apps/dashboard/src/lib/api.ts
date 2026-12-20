@@ -1,5 +1,5 @@
 /**
- * The three Connect routes of `apps/mcp`, as the page uses them.
+ * The four Connect routes of `apps/mcp`, as the page uses them.
  *
  * Every call is `credentials: 'include'` (the session cookie is the credential) with an explicit
  * `Accept: application/json`, and none has a query string: the Zotero key travels once, in the body of one `POST`, and
@@ -64,11 +64,15 @@ export type DisconnectResult =
   | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
 
+export type SignOutResult = { readonly kind: 'signed-out' } | { readonly kind: 'failed'; readonly message: string };
+
 export interface ConnectApi {
   state(): Promise<StateResult>;
   /** The key is posted in the request body and nowhere else. */
   submitKey(key: string): Promise<SubmitResult>;
   disconnect(): Promise<DisconnectResult>;
+  /** Ends the session on the server and clears the cookie. The stored key is not touched. */
+  signOut(): Promise<SignOutResult>;
 }
 
 type Reply = { readonly status: number; readonly body: unknown } | null;
@@ -217,6 +221,20 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
       return { kind: 'disconnected' };
+    },
+
+    async signOut() {
+      const reply = await call('/connect/signout', 'POST');
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message: 'The request did not complete, so it is not known whether you were signed out. Reload to check.',
+        };
+      }
+      // A 401 means there was no session to end, which is what signing out was asking for.
+      if (reply.status === 401) return { kind: 'signed-out' };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      return { kind: 'signed-out' };
     },
   };
 }

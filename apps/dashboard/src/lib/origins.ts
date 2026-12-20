@@ -6,7 +6,7 @@
 export interface Origins {
   /** `apps/auth`: Google sign-in, which the page navigates to. */
   readonly auth: string;
-  /** `apps/mcp`: the three Connect JSON routes, which the page fetches. */
+  /** `apps/mcp`: the four Connect JSON routes, which the page fetches. */
   readonly mcp: string;
   /** This page, as the Workers know it: the `return` URL after sign-in. */
   readonly dashboard: string;

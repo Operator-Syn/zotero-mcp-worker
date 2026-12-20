@@ -44,18 +44,20 @@ The consent page states the first two in exactly those words. A client may reque
 
 The Connect sign-in is a browser session of its own, not the OAuth grant. A grant authenticates a client; this session authenticates one account. This Worker owns the Google sign-in and the session; the **MCP Worker** owns the three key endpoints, because it is the Worker that holds `ZOTERO_KEYRING`.
 
-| Endpoint                   | Worker | Behaviour                                                                                                                                                                                    |
-| -------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /connect`             | `auth` | No live session → `302 /connect/signin`; otherwise the page's session check returns `{"signedIn":true}`. Answers CORS for the dashboard origin only                                          |
-| `GET /connect/signin`      | `auth` | Redirects to Google with a ten-minute `state` signed under the `connect_session` purpose. `?return=<url>` rides in that state only if its origin is the dashboard's; otherwise it is ignored |
-| `GET /connect/callback`    | `auth` | Verifies `state` and the ID token, finds or creates the account, sets the opaque session cookie, redirects to the allow-listed `return` URL or else `/connect`                               |
-| `POST /connect/key`        | `mcp`  | Validates `{"key":"..."}`, refuses one without personal-library access, encrypts it and attaches it to the account's tenant                                                                  |
-| `GET /connect/state`       | `mcp`  | Reports whether a credential exists, the permissions Zotero reports, and the libraries it can reach                                                                                          |
-| `POST /connect/disconnect` | `mcp`  | Deletes the credential; idempotent                                                                                                                                                           |
+| Endpoint                | Worker | Behaviour                                                                                                                                                                                    |
+| ----------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /connect`          | `auth` | No live session → `302 /connect/signin`; otherwise the page's session check returns `{"signedIn":true}`. Answers CORS for the dashboard origin only                                          |
+| `GET /connect/signin`   | `auth` | Redirects to Google with a ten-minute `state` signed under the `connect_session` purpose. `?return=<url>` rides in that state only if its origin is the dashboard's; otherwise it is ignored |
+| `GET /connect/callback` | `auth` | Verifies `state` and the ID token, finds or creates the account, sets the opaque session cookie, redirects to the allow-listed `return` URL or else `/connect`                               |
+| `POST /connect/key`     | `mcp`  | Validates `{"key":"..."}`, refuses one without personal-library access, encrypts it and attaches it to the account's tenant                                                                  |
+| `GET /connect/state`    | `mcp`  | Reports whether a credential exists, the permissions Zotero reports, and the libraries it can reach                                                                                          |
+| `POST /connect/signout` | `mcp`  | Ends the session (`endConnectSession` here) and clears the cookie; keeps the credential; idempotent                                                                                          |
 
 The session cookie is an **opaque random id**, not a signed account value. The account and expiry live in `OAUTH_KV` as `connect_session:<id>` → `{accountId, expiresAt}` for thirty minutes. The cookie is `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1800`, with `Domain` unset locally and `Domain=syn-forge.com` in production. The production domain is required because the key endpoints are on `zotero-mcp.syn-forge.com`, a sibling host; local `127.0.0.1:8788` and `127.0.0.1:8787` already share a cookie jar because cookies ignore ports.
 
 The MCP Worker reads that cookie and calls `validateConnectSession(sessionId)` here over the `AUTH` Service Binding. It returns `{accountId}` or `null`; an unknown, malformed or expired id is `401` there and stores nothing. Neither Worker derives an account from the cookie value itself.
+
+`POST /connect/signout` in `apps/mcp` reads the same cookie and calls `endConnectSession(sessionId)` here, which deletes `connect_session:<id>`; only then does it clear the cookie with matching path and domain, so the id stops naming an account at once. No cookie, or a session already gone, is still `200`; if this Worker cannot be reached the answer is `502` and the cookie is kept. The stored Zotero key is not touched.
 
 ### Key intake
 

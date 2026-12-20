@@ -13,6 +13,11 @@ type FormStatus =
   | { readonly status: 'refused'; readonly message: string }
   | { readonly status: 'failed'; readonly message: string };
 
+type SignOutStatus =
+  | { readonly status: 'idle' }
+  | { readonly status: 'working' }
+  | { readonly status: 'failed'; readonly message: string };
+
 type DisconnectStatus =
   | { readonly status: 'idle' }
   | { readonly status: 'confirming' }
@@ -29,6 +34,11 @@ type View =
 
 const IDLE_FORM: FormStatus = { status: 'idle' };
 const IDLE_DISCONNECT: DisconnectStatus = { status: 'idle' };
+const IDLE_SIGN_OUT: SignOutStatus = { status: 'idle' };
+
+const SIGNED_OUT_NOTICE = 'You are signed out.';
+/** Only said to a person who had a key stored: telling anyone else it is "still stored" would be a claim about nothing. */
+const SIGNED_OUT_KEY_NOTICE = 'You are signed out. Your Zotero key is still stored; sign in again to see or remove it.';
 
 const REMOVED_NOTICE = 'Your key was removed from Eisora. It remains valid at zotero.org until you delete it there.';
 
@@ -62,6 +72,7 @@ interface ConnectPageProps {
 export function ConnectPage({ api, signInHref }: ConnectPageProps) {
   const [view, setView] = useState<View>({ phase: 'checking' });
   const [notice, setNotice] = useState<string | null>(null);
+  const [signOut, setSignOut] = useState<SignOutStatus>(IDLE_SIGN_OUT);
 
   useEffect(() => {
     let current = true;
@@ -134,6 +145,18 @@ export function ConnectPage({ api, signInHref }: ConnectPageProps) {
     }
   }
 
+  async function signOutNow() {
+    setSignOut({ status: 'working' });
+    const result = await api.signOut();
+    if (result.kind === 'failed') {
+      setSignOut({ status: 'failed', message: result.message });
+      return;
+    }
+    setSignOut(IDLE_SIGN_OUT);
+    setNotice(view.phase === 'connected' ? SIGNED_OUT_KEY_NOTICE : SIGNED_OUT_NOTICE);
+    setView({ phase: 'signed-out', message: null });
+  }
+
   return (
     <div className="flex min-h-dvh flex-col">
       <Masthead />
@@ -159,6 +182,9 @@ export function ConnectPage({ api, signInHref }: ConnectPageProps) {
                 onConfirm={disconnect}
               />
             )}
+            {(view.phase === 'no-key' || view.phase === 'connected') && (
+              <SignOut status={signOut} onSignOut={signOutNow} />
+            )}
           </div>
         </Sheet>
       </main>
@@ -179,6 +205,28 @@ function Heading({ children }: { readonly children: string }) {
       </h1>
       <SquiggleMark className="mt-3 h-4 w-44 text-red-pen" />
     </>
+  );
+}
+
+/** Leaving. It sits apart from "Disconnect Zotero key", which deletes the key; this one keeps it and ends the session. */
+function SignOut({ status, onSignOut }: { readonly status: SignOutStatus; readonly onSignOut: () => void }) {
+  const working = status.status === 'working';
+  return (
+    <div className="mt-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+      <button
+        type="button"
+        disabled={working}
+        onClick={onSignOut}
+        className="-ml-1 min-h-11 px-1 text-[1rem] text-ink-soft underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-pen disabled:opacity-60"
+      >
+        {working ? 'Signing out…' : 'Sign out'}
+      </button>
+      {status.status === 'failed' && (
+        <p role="alert" className="text-[1rem] text-red-pen">
+          {status.message}
+        </p>
+      )}
+    </div>
   );
 }
 
