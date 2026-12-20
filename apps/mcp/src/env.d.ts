@@ -29,3 +29,9 @@ declare module '*.sql?raw' {
   const content: string;
   export default content;
 }
+
+/** `wrangler.jsonc` read as text, so a test can prove no cron trigger returns. */
+declare module '*.jsonc?raw' {
+  const content: string;
+  export default content;
+}

@@ -1,0 +1,54 @@
+# Object retention: the seven-day promise
+
+The privacy policy states one claim about stored copies:
+
+> Copies of files are deleted 7 days after they were made, including after you disconnect.
+
+`RETENTION_DAYS` in `apps/mcp/src/retention.ts` is that promise stated once. Every other
+expiry derives from it. The code carries the claim in two places, and the bucket's lifecycle
+rule is the backstop behind both.
+
+## The read path
+
+`zotero_download_pdf` and `zotero_pdf_pages` read their cached object before using it
+(`readCopy` in `src/retention.ts`). The object's R2 `uploaded` timestamp decides:
+
+- Inside the window, the stored copy is served; Zotero is not asked for the bytes again.
+- At or past `uploaded + RETENTION_MS`, the object is deleted and treated as absent, so the
+  tool fetches the PDF (and re-renders the page) from Zotero. A missing object is a cache
+  miss, not an error.
+
+This makes the promise independent of the bucket's configuration: even with the lifecycle
+rule disabled, no tool serves a copy past seven days.
+
+## Disconnect
+
+`POST /connect/disconnect` deletes every object under the tenant's own prefix
+(`tenants/<tenantId>/pdfs/`) before it deletes the credential row. If the bucket delete
+fails, the credential survives and the route answers `502`: the customer keeps a working
+account and can retry, rather than being left with orphaned objects and no pointer to them.
+A repeated disconnect lists an empty prefix, deletes nothing, and still answers `200`.
+
+## The bucket backstop
+
+The bucket `zotero-mcp-pdfs` (binding `PDF_BUCKET`) carries the lifecycle rule
+`copies-expire-7-days`: enabled, all prefixes, expire after 7 days. It lives outside this
+repository, so no test can see it; `apps/mcp/tests/retention.test.ts` proves the code, and
+the rule must be inspected rather than assumed.
+
+```bash
+# Inspect: the rule's name, prefix, action and enabled state.
+bunx wrangler r2 bucket lifecycle list zotero-mcp-pdfs
+
+# Re-apply: add the rule with the same number as RETENTION_DAYS.
+bunx wrangler r2 bucket lifecycle add zotero-mcp-pdfs copies-expire-7-days --expire-days 7 --force
+```
+
+`add` appends a rule; if `copies-expire-7-days` is already present, remove it first with
+`bunx wrangler r2 bucket lifecycle remove zotero-mcp-pdfs --name copies-expire-7-days`. An
+omitted prefix means all objects, which is what `--force` confirms non-interactively.
+
+If `RETENTION_DAYS` changes, the lifecycle rule changes in the same commit: the code and the
+backstop must agree on one number. There is deliberately no cron trigger and no `scheduled()`
+handler; the read path and the lifecycle rule already cover every copy, and a timer that only
+duplicates them is machinery nobody maintains.

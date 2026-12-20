@@ -8,6 +8,7 @@
  */
 
 import { DEFAULT_RENDER_DPI, encodeBase64, MAX_RENDER_DPI, MAX_RENDER_PAGES, renderPdfPages } from './render';
+import { readCopy, tenantNamespace } from './retention';
 import {
   authorYear,
   clip,
@@ -1153,7 +1154,7 @@ function objectFilename(filename: string | null | undefined, fallback: string): 
  * provisioning script ever chose id text with a separator in it.
  */
 function objectNamespace(credential: ZoteroAccess): string {
-  return credential.mode === 'tenant' ? `tenants/${encodeURIComponent(credential.tenantId)}/pdfs` : 'pdfs';
+  return credential.mode === 'tenant' ? tenantNamespace(credential.tenantId) : 'pdfs';
 }
 
 const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
@@ -1163,8 +1164,8 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
   description:
     "Download a PDF attachment's bytes and store them in the server's own object storage (an R2 bucket), returning the object " +
     'key and byte size instead of the file itself. This changes nothing in Zotero: the library record is untouched and the copy ' +
-    "is only in the server's storage, retrievable by key. The key is deterministic, so downloading the same attachment again " +
-    'overwrites the same object. Refuses a linked (not imported) file, a non-PDF attachment, a body over 50 MB, a missing file ' +
+    "is only in the server's storage, retrievable by key. The key is deterministic: a copy still inside its retention window is " +
+    'returned rather than downloaded again, and an expired one is deleted and fetched afresh. Refuses a linked (not imported) file, a non-PDF attachment, a body over 50 MB, a missing file ' +
     '(404) and a key without file read access (403), each with its own message.',
   inputSchema: {
     type: 'object',
@@ -1223,10 +1224,21 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
       );
     }
 
-    const file = await zgetFile(credential, library, attachmentKey, signal);
     const filename = objectFilename(data.filename ?? data.title, attachmentKey);
     const objectKey = `${objectNamespace(credential)}/${library.type}-${library.id}/${attachmentKey}/${filename}`;
 
+    // The cache read carries the retention promise: a copy inside its window is
+    // served from R2, an expired one is deleted and fetched from Zotero again.
+    const cached = await readCopy(env.PDF_BUCKET, objectKey);
+    if (cached !== null) {
+      return [
+        `Stored ${filename} — ${cached.size} bytes, ${cached.httpMetadata?.contentType ?? 'application/pdf'}.`,
+        `Object key: ${objectKey}`,
+        "A copy inside its retention window is already in the server's R2 bucket, retrievable by that key; nothing in Zotero changed.",
+      ].join('\n');
+    }
+
+    const file = await zgetFile(credential, library, attachmentKey, signal);
     await env.PDF_BUCKET.put(objectKey, file.bytes, {
       httpMetadata: { contentType: file.contentType ?? 'application/pdf' },
       customMetadata: { library: `${library.type}-${library.id}`, attachmentKey },
@@ -1310,8 +1322,8 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
     "Render selected pages of a PDF attachment as PNG images and store them in the server's own object storage (an R2 bucket), " +
     'returning one line per page with the object key, stored byte size and pixel dimensions — never the image bytes themselves. ' +
     `At most ${MAX_RENDER_PAGES} pages per call (\`pages\` is "first", the default, or a comma-separated 1-based list such as "1,3,5"), ` +
-    `at ${DEFAULT_RENDER_DPI} dpi by default, ${MAX_RENDER_DPI} at most. The keys are deterministic, so rendering the same page again ` +
-    "overwrites the same object. This changes nothing in Zotero: only the server's own storage. Refuses more than " +
+    `at ${DEFAULT_RENDER_DPI} dpi by default, ${MAX_RENDER_DPI} at most. The keys are deterministic: a page inside its retention ` +
+    "window is returned from storage, and an expired one is rendered again. This changes nothing in Zotero: only the server's own storage. Refuses more than " +
     `${MAX_RENDER_PAGES} pages, a dpi over ${MAX_RENDER_DPI}, a non-PDF attachment, and each renderer failure with its own message ` +
     "(unavailable, token rejected, or the renderer's own complaint).",
   inputSchema: {
@@ -1391,12 +1403,56 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
       );
     }
 
+    const prefix = `${objectNamespace(credential)}/${library.type}-${library.id}/${attachmentKey}/pages`;
+    const requestedPages = pages === 'first' ? [1] : pages.split(',').map(Number);
+    const pageKeys = requestedPages.map((page) => `${prefix}/page-${page}.png`);
+    const cached = await Promise.all(pageKeys.map((key) => readCopy(env.PDF_BUCKET, key)));
+    const reusable = cached.filter(
+      (object): object is R2Object =>
+        object !== null &&
+        object.customMetadata?.dpi === String(dpi) &&
+        object.customMetadata.width !== undefined &&
+        object.customMetadata.height !== undefined &&
+        object.customMetadata.pageCount !== undefined,
+    );
+
+    // The same retention read as the whole file: a fresh page is served from
+    // R2, an expired one was deleted above and is rendered from Zotero again.
+    if (reusable.length === pageKeys.length && reusable[0] !== undefined) {
+      const lines = reusable.map((object, index) => {
+        const page = requestedPages[index];
+        const key = pageKeys[index];
+        return `page ${page} → ${key} — ${object.size} bytes, ${object.customMetadata?.width}x${object.customMetadata?.height} px`;
+      });
+      const pageCount = reusable[0].customMetadata?.pageCount ?? '?';
+      const summary = [
+        `Returned ${reusable.length === 1 ? '1 stored page' : `${reusable.length} stored pages`} of ${label} at ${dpi} dpi (the PDF has ${pageCount} pages).`,
+        ...lines,
+        "These PNGs are copies in the server's R2 bucket, retrievable by those keys; nothing in Zotero changed.",
+      ].join('\n');
+
+      if (!inline) return summary;
+
+      const key = pageKeys[0];
+      const body = key === undefined ? null : await env.PDF_BUCKET.get(key);
+      if (body !== null) {
+        const page = requestedPages[0];
+        return [
+          {
+            type: 'text',
+            text: `${summary}\n\nPage ${page} is attached as an image (${reusable[0].customMetadata?.width}x${reusable[0].customMetadata?.height}) so its figures and tables can be read.`,
+          },
+          { type: 'image', data: encodeBase64(new Uint8Array(await body.arrayBuffer())), mimeType: 'image/png' },
+        ];
+      }
+      // A racing delete is a miss, not an error: fall through and render.
+    }
+
     // Same reader as the download: the 50 MB cap, the PDF signature and the
     // link/404/403 cases all come from zgetFile, so there is one file path.
     const file = await zgetFile(credential, library, attachmentKey, signal);
     const rendered = await renderPdfPages(env, file.bytes, pages, dpi, signal);
 
-    const prefix = `${objectNamespace(credential)}/${library.type}-${library.id}/${attachmentKey}/pages`;
     const lines: string[] = [];
     for (const page of rendered.pages) {
       const objectKey = `${prefix}/page-${page.page}.png`;
@@ -1407,6 +1463,9 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
           attachmentKey,
           page: String(page.page),
           dpi: String(dpi),
+          width: String(page.width),
+          height: String(page.height),
+          pageCount: String(rendered.pageCount),
         },
       });
 
