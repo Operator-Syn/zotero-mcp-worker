@@ -175,9 +175,6 @@ export function Hero() {
                     <Footnote key={claim.id} claim={claim} number={index + 1} resolved={resolved.has(claim.id)} />
                   ))}
                 </ol>
-                <p className="mt-4 text-right text-[0.72rem] uppercase tracking-[0.2em] text-ink-soft">
-                  Sample references, invented for this page
-                </p>
               </footer>
             </Sheet>
           </div>
