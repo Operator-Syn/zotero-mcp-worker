@@ -2,6 +2,7 @@ import { Hero } from './Hero';
 import { HowItReads } from './HowItReads';
 import { LibraryDemo } from './LibraryDemo';
 import { Masthead } from './Masthead';
+import { PaperStack } from './PaperStack';
 import { SafetyDemo } from './SafetyDemo';
 import { Colophon, Submit } from './Submit';
 import { ToolsCited } from './ToolsCited';
@@ -16,6 +17,7 @@ export function LandingPage() {
       >
         Skip to the page
       </a>
+      <PaperStack />
       <Masthead />
       <main id="main">
         <Hero />

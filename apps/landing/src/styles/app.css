@@ -195,7 +195,9 @@
   html {
     scroll-behavior: smooth;
     scroll-padding-top: 5.5rem;
+    /* The desk lives on <html>, not <body>: a body background would paint over the paper stack's canvas at z-index -1. */
     background-color: var(--color-desk);
+    background-image: var(--grain);
     color: var(--color-ink);
     font-family: var(--font-serif);
     -webkit-text-size-adjust: 100%;
@@ -207,8 +209,6 @@
   body {
     min-height: 100dvh;
     overflow-x: clip;
-    background-color: var(--color-desk);
-    background-image: var(--grain);
     font-size: 1.0625rem;
     line-height: 1.7;
   }

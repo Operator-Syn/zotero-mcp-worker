@@ -17,6 +17,7 @@ export function Submit() {
   return (
     <section
       id="submit"
+      data-beat
       aria-labelledby="submit-title"
       className="relative mx-auto max-w-[88rem] px-5 py-16 lg:px-10 lg:py-24"
     >

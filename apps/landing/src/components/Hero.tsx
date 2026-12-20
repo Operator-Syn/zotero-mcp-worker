@@ -115,6 +115,7 @@ export function Hero() {
     <section
       ref={sectionRef}
       id="draft"
+      data-beat
       aria-labelledby="hero-title"
       className="relative mx-auto max-w-[88rem] px-5 pb-16 pt-10 lg:px-10 lg:pb-24 lg:pt-14"
     >

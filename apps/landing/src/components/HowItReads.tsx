@@ -89,7 +89,9 @@ export function HowItReads() {
                   {step.word}
                 </p>
                 <div className="min-w-0 pt-2">
-                  <h3 className="font-serif text-2xl font-bold leading-tight sm:text-[1.7rem]">{step.heading}</h3>
+                  <h3 data-beat className="font-serif text-2xl font-bold leading-tight sm:text-[1.7rem]">
+                    {step.heading}
+                  </h3>
                   <p className="mt-3 text-[1.08rem] leading-[1.75] text-ink-soft">{step.body}</p>
                 </div>
               </div>
