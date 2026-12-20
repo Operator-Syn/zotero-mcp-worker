@@ -51,6 +51,9 @@ const USAGE = () =>
     boostUntil: null,
   });
 
+/** The token panel in the connected view asks for this; the tests below are about everything else on the page. */
+const NO_TOKENS = () => Response.json({ connected: true, tokens: [], limit: 5 });
+
 interface Sent {
   readonly method: string;
   readonly path: string;
@@ -65,7 +68,11 @@ type Routes = Partial<Record<string, Handler | Handler[]>>;
 function stubApi(routes: Routes) {
   const sent: Sent[] = [];
   const queues = new Map<string, Handler[]>();
-  for (const [name, handler] of Object.entries({ 'GET /connect/usage': USAGE, ...routes })) {
+  for (const [name, handler] of Object.entries({
+    'GET /connect/usage': USAGE,
+    'GET /connect/tokens': NO_TOKENS,
+    ...routes,
+  })) {
     if (handler !== undefined) queues.set(name, Array.isArray(handler) ? [...handler] : [handler]);
   }
   const stub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -608,7 +615,11 @@ describe('6. no key in a URL', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
     await screen.findByLabelText('Zotero API key');
 
-    expect(sent.map((call) => `${call.method} ${call.path}`).filter((name) => name !== 'GET /connect/usage')).toEqual([
+    expect(
+      sent
+        .map((call) => `${call.method} ${call.path}`)
+        .filter((name) => name !== 'GET /connect/usage' && name !== 'GET /connect/tokens'),
+    ).toEqual([
       'GET /connect/state',
       'POST /connect/key',
       'GET /connect/state',

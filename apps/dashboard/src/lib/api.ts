@@ -1,5 +1,5 @@
 /**
- * The four Connect routes of `apps/mcp`, as the page uses them.
+ * The Connect routes of `apps/mcp`, as the page uses them.
  *
  * Every call is `credentials: 'include'` (the session cookie is the credential) with an explicit
  * `Accept: application/json`, and none has a query string: the Zotero key travels once, in the body of one `POST`, and
@@ -83,6 +83,44 @@ export interface Usage {
   readonly boostUntil: number | null;
 }
 
+/** One of the signed-in person's access tokens as the server lists it. It never carries the token or its hash. */
+export interface AccessToken {
+  readonly id: string;
+  readonly label: string;
+  /** An ISO instant. */
+  readonly createdAt: string;
+  /** Epoch milliseconds, accurate to within the hour, or null when it has never been used. */
+  readonly lastUsedAt: number | null;
+}
+
+/** A token just made. `token` is the only copy there will ever be: the server keeps a hash. */
+export interface CreatedAccessToken extends AccessToken {
+  readonly token: string;
+}
+
+export type TokenListResult =
+  | {
+      readonly kind: 'listed';
+      /** False when no key is connected, so none can be made. */
+      readonly connected: boolean;
+      readonly tokens: readonly AccessToken[];
+      readonly limit: number;
+    }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
+export type TokenCreateResult =
+  | { readonly kind: 'created'; readonly created: CreatedAccessToken }
+  | { readonly kind: 'refused'; readonly message: string }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
+export type TokenRevokeResult =
+  | { readonly kind: 'revoked' }
+  | { readonly kind: 'gone'; readonly message: string }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
 export interface ConnectApi {
   state(): Promise<StateResult>;
   /**
@@ -96,6 +134,12 @@ export interface ConnectApi {
   disconnect(): Promise<DisconnectResult>;
   /** Ends the session on the server and clears the cookie. The stored key is not touched. */
   signOut(): Promise<SignOutResult>;
+  /** The access tokens of the signed-in person. Never the tokens themselves: those were shown once, when made. */
+  listTokens(): Promise<TokenListResult>;
+  /** Makes one. The token is in the answer and nowhere else, and this client keeps no copy. */
+  createToken(label: string): Promise<TokenCreateResult>;
+  /** Revokes one of the person's own tokens; it stops working at once. */
+  revokeToken(id: string): Promise<TokenRevokeResult>;
 }
 
 type Reply = { readonly status: number; readonly body: unknown } | null;
@@ -170,6 +214,29 @@ function parseUsage(body: unknown): Usage | null {
   if (typeof resetAt !== 'string' || Number.isNaN(Date.parse(resetAt))) return null;
   if (boostUntil !== null && (typeof boostUntil !== 'number' || !Number.isFinite(boostUntil))) return null;
   return { limit, used, readCalls, pages, remaining, pagesRemaining, resetAt, boostUntil };
+}
+
+function parseToken(raw: unknown): AccessToken | null {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.label !== 'string') return null;
+  if (typeof raw.createdAt !== 'string' || Number.isNaN(Date.parse(raw.createdAt))) return null;
+  if (raw.lastUsedAt !== null && (typeof raw.lastUsedAt !== 'number' || !Number.isFinite(raw.lastUsedAt))) return null;
+  return { id: raw.id, label: raw.label, createdAt: raw.createdAt, lastUsedAt: raw.lastUsedAt };
+}
+
+function parseTokenList(body: unknown): TokenListResult {
+  if (!isRecord(body) || typeof body.connected !== 'boolean' || !Array.isArray(body.tokens)) {
+    return { kind: 'failed', message: UNREADABLE };
+  }
+  if (typeof body.limit !== 'number' || !Number.isInteger(body.limit) || body.limit < 1) {
+    return { kind: 'failed', message: UNREADABLE };
+  }
+  const tokens: AccessToken[] = [];
+  for (const row of body.tokens as unknown[]) {
+    const token = parseToken(row);
+    if (token === null) return { kind: 'failed', message: UNREADABLE };
+    tokens.push(token);
+  }
+  return { kind: 'listed', connected: body.connected, tokens, limit: body.limit };
 }
 
 function parseState(body: unknown): StateResult {
@@ -267,6 +334,46 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
       return { kind: 'disconnected' };
+    },
+
+    async listTokens() {
+      const reply = await call('/connect/tokens', 'GET');
+      if (reply === null) return { kind: 'failed', message: 'The server could not be reached.' };
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      return parseTokenList(reply.body);
+    },
+
+    async createToken(label) {
+      const reply = await call('/connect/tokens/create', 'POST', { label });
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message: 'The request did not complete, so it is not known whether a token was made. Reload to check.',
+        };
+      }
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status === 400 || reply.status === 422) return { kind: 'refused', message: serverMessage(reply) };
+      if (reply.status !== 201 && reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+
+      const token = parseToken(reply.body);
+      const secret = isRecord(reply.body) ? reply.body.token : undefined;
+      if (token === null || typeof secret !== 'string' || secret === '') return { kind: 'failed', message: UNREADABLE };
+      return { kind: 'created', created: { ...token, token: secret } };
+    },
+
+    async revokeToken(id) {
+      const reply = await call('/connect/tokens/revoke', 'POST', { id });
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message: 'The request did not complete, so it is not known whether the token was revoked. Reload to check.',
+        };
+      }
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status === 404) return { kind: 'gone', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      return { kind: 'revoked' };
     },
 
     async signOut() {
