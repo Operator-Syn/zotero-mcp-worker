@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMotion } from '~/hooks/usePrefersReducedMotion';
 import { environmentFrom, PENDING, readNavigatorHints, type StackView } from '~/lib/paperStack';
-import { MIN_VIEWPORT_WIDTH, whyNot3d } from '~/lib/stack';
+import { whyNot3d } from '~/lib/stack';
 import type { SceneHandle } from '~/three/scene';
 
 const IDLE_TIMEOUT_MS = 2000;
@@ -50,7 +50,6 @@ export function PaperStack() {
     let dead = false;
     let ticket = 0;
     let cancelIdle: (() => void) | null = null;
-    const wide = window.matchMedia(`(min-width: ${MIN_VIEWPORT_WIDTH}px)`);
 
     const stop = () => {
       ticket += 1;
@@ -96,9 +95,7 @@ export function PaperStack() {
 
     const evaluate = () => {
       if (dead) return;
-      const reason = whyNot3d(
-        environmentFrom(reduced, window.innerWidth, hasWebGL2(), readNavigatorHints(window.navigator)),
-      );
+      const reason = whyNot3d(environmentFrom(reduced, hasWebGL2(), readNavigatorHints(window.navigator)));
       if (reason !== null) {
         stop();
         setView({ status: 'withheld', reason });
@@ -107,10 +104,8 @@ export function PaperStack() {
       if (handle === null && !working) begin();
     };
 
-    wide.addEventListener('change', evaluate);
     evaluate();
     return () => {
-      wide.removeEventListener('change', evaluate);
       stop();
     };
   }, [reduced]);

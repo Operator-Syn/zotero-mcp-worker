@@ -38,12 +38,10 @@ describe('readNavigatorHints', () => {
 
   it('feeds whyNot3d: a missing hint never withholds, a poor one does', () => {
     const none = readNavigatorHints({});
-    expect(whyNot3d(environmentFrom(false, 1440, true, none))).toBeNull();
-    expect(whyNot3d(environmentFrom(false, 1440, true, readNavigatorHints({ deviceMemory: 2 })))).toBe('low-memory');
-    expect(whyNot3d(environmentFrom(false, 1440, true, readNavigatorHints({ hardwareConcurrency: 2 })))).toBe(
-      'few-cores',
-    );
-    expect(whyNot3d(environmentFrom(false, 1440, true, readNavigatorHints({ connection: { saveData: true } })))).toBe(
+    expect(whyNot3d(environmentFrom(false, true, none))).toBeNull();
+    expect(whyNot3d(environmentFrom(false, true, readNavigatorHints({ deviceMemory: 2 })))).toBe('low-memory');
+    expect(whyNot3d(environmentFrom(false, true, readNavigatorHints({ hardwareConcurrency: 2 })))).toBe('few-cores');
+    expect(whyNot3d(environmentFrom(false, true, readNavigatorHints({ connection: { saveData: true } })))).toBe(
       'save-data',
     );
   });
