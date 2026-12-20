@@ -3,6 +3,7 @@ import { decryptKey, type MasterKeyring, TenantsRepository } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
+import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import { runProvision } from '../scripts/provision-tenant.mjs';
 
 /**
@@ -125,13 +126,18 @@ function statements(sql: string): string[] {
 
 async function resetSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS usage_rate'),
     db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
     db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
     db.prepare('DROP TABLE IF EXISTS tenants'),
     db.prepare('DROP TABLE IF EXISTS accounts'),
   ]);
-  await db.batch([...statements(migration0001), ...statements(migration0002)].map((sql) => db.prepare(sql)));
+  await db.batch(
+    [...statements(migration0001), ...statements(migration0002), ...statements(migration0006)].map((sql) =>
+      db.prepare(sql),
+    ),
+  );
 }
 
 beforeEach(async () => {
