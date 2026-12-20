@@ -10,10 +10,12 @@ import {
   readProgress,
   rolls,
   SEAL_AT,
+  SEAL_HOLDS_TO,
   type Spring,
   sealGoal,
   springSettled,
   stepSpring,
+  tipped,
   toWorld,
 } from '~/lib/contract';
 
@@ -111,6 +113,31 @@ describe('the seal', () => {
     expect(sealGoal(SEAL_AT - 0.001)).toBe(0);
     expect(sealGoal(SEAL_AT)).toBe(1);
     expect(sealGoal(1)).toBe(1);
+  });
+
+  it('holds once tied: the reader cannot flicker it by moving a little at the foot of the page', () => {
+    expect(tipped(false, SEAL_AT - 0.01)).toBe(false);
+    expect(tipped(false, SEAL_AT)).toBe(true);
+    expect(tipped(true, SEAL_AT - 0.01)).toBe(true);
+    expect(tipped(true, SEAL_HOLDS_TO + 0.01)).toBe(true);
+    expect(tipped(true, SEAL_HOLDS_TO)).toBe(false);
+    expect(tipped(false, SEAL_HOLDS_TO - 0.1)).toBe(false);
+  });
+
+  it('leaves a real gap between tying and untying, and never ties below where it unties', () => {
+    expect(SEAL_HOLDS_TO).toBeLessThan(SEAL_AT - 0.1);
+    expect(SEAL_HOLDS_TO).toBeGreaterThan(0);
+  });
+
+  it('cannot be tipped shut and open again by scrolling a hair either side of the threshold', () => {
+    let tied = false;
+    let changes = 0;
+    for (const p of [0.9, 0.96, SEAL_AT, SEAL_AT - 0.005, SEAL_AT + 0.004, SEAL_AT - 0.002, SEAL_AT + 0.001]) {
+      const next = tipped(tied, p);
+      if (next !== tied) changes += 1;
+      tied = next;
+    }
+    expect(changes).toBe(1);
   });
 });
 
