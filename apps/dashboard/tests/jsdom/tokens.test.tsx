@@ -167,7 +167,7 @@ describe('making a token', () => {
     expect(count(sent, 'GET /connect/tokens')).toBe(1);
   });
 
-  it('copies the token and says so, and says when the browser would not', async () => {
+  it('copies the token and says so on the button itself, so nothing is added below it', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(window.navigator, 'clipboard', { value: { writeText }, configurable: true });
     const { api } = stub({ 'GET /connect/tokens': () => list([]), 'POST /connect/tokens/create': made });
@@ -175,11 +175,17 @@ describe('making a token', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Copy token' }));
 
     expect(writeText).toHaveBeenCalledWith(SECRET);
-    expect((await screen.findByText('Copied.')).getAttribute('role')).toBe('status');
+    // The confirmation is the button's own label: a paragraph appearing under it reflowed the panel.
+    const copied = await screen.findByRole('button', { name: 'Copied' });
+    expect(screen.queryByText('Copied.')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Copied to the clipboard.');
+    // The hidden copy of the longer label is what stops `Copied` being narrower than `Copy token`.
+    expect(copied.querySelector('[aria-hidden="true"]')?.textContent?.trim()).toBe('Copy token');
 
     writeText.mockRejectedValueOnce(new Error('denied'));
-    await userEvent.click(screen.getByRole('button', { name: 'Copy token' }));
+    await userEvent.click(copied);
     expect((await screen.findByText(/would not copy it/)).getAttribute('role')).toBe('alert');
+    expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy();
   });
 
   it('shows a refusal exactly as the server sent it, and makes no row', async () => {
