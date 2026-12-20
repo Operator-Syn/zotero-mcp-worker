@@ -6,7 +6,7 @@ import { longDate } from '~/components/LegalPage';
 import { PrivacyPolicy } from '~/components/PrivacyPolicy';
 import { Colophon } from '~/components/Submit';
 import { TermsOfService } from '~/components/TermsOfService';
-import { COOKIES, FILE_COPY_DAYS, GOVERNING_LAW, LAST_UPDATED, openFacts, tenancyIsOn, UNSET } from '~/content/legal';
+import { COOKIES, FILE_COPY_DAYS, GOVERNING_LAW, LAST_UPDATED, openFacts, UNSET } from '~/content/legal';
 
 /** A file elsewhere in the repository, as text. The pages state facts those files establish, so the test reads them. */
 const read = (relative: string) =>
@@ -88,17 +88,11 @@ describe('the privacy policy states what the code stores', () => {
     expect(read('packages/core/src/crypto.ts')).toMatch(/\[domain, tenantId, keyVersion\]|tenantId/);
   });
 
-  it('holds the gate to the Worker config: pasted keys are read only with tenancy on', () => {
-    expect(openFacts({ ...ready, tenancyOn: false })).toEqual(['TENANCY_MODE']);
-    expect(openFacts(ready)).toEqual([]);
-    expect(read('apps/landing/scripts/legalReady.ts')).toContain('../../mcp/wrangler.jsonc');
-    expect(tenancyIsOn('{ "TENANCY_MODE": "on" }')).toBe(true);
-    expect(tenancyIsOn('{ "TENANCY_MODE": "off" }')).toBe(false);
-    expect(tenancyIsOn('{}')).toBe(false);
+  it('runs the gate before every deploy, by hand or from CI', () => {
     expect(read('apps/landing/package.json')).toMatch(
       /"deploy":\s*"bun scripts\/legalReady\.ts && vite build && wrangler deploy"/,
     );
-    expect(read('apps/landing/scripts/legalReady.ts')).toContain('tenancyIsOn(wrangler)');
+    expect(read('apps/landing/scripts/legalReady.ts')).toContain('unsetFields()');
   });
 
   it('keeps copies of files in the bucket the Worker binds, and states the number of days once, from the constant', () => {

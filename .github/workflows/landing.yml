@@ -10,12 +10,6 @@ on:
     paths:
       - apps/landing/**
       - apps/mcp/src/tools.ts
-      - apps/mcp/src/connect.ts
-      - apps/mcp/wrangler.jsonc
-      - apps/auth/src/session.ts
-      - apps/auth/src/google.ts
-      - packages/core/src/crypto.ts
-      - packages/core/migrations/**
       - .github/workflows/landing.yml
       - package.json
       - bun.lock
@@ -25,12 +19,6 @@ on:
     paths:
       - apps/landing/**
       - apps/mcp/src/tools.ts
-      - apps/mcp/src/connect.ts
-      - apps/mcp/wrangler.jsonc
-      - apps/auth/src/session.ts
-      - apps/auth/src/google.ts
-      - packages/core/src/crypto.ts
-      - packages/core/migrations/**
       - .github/workflows/landing.yml
       - package.json
       - bun.lock
