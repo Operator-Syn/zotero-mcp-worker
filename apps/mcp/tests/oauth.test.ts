@@ -4,10 +4,12 @@ import worker from '../src/index';
 import {
   db,
   type Fixture,
+  OPERATOR_TOKEN,
   refusalText,
   resetCalls,
   resetSchema,
   seed,
+  sha256Hex,
   stubWorld,
   TEST_ENV,
   tenantA,
@@ -235,5 +237,99 @@ describe('scopes, and the tenant policy underneath them', () => {
     expect(await refusalText(response)).toBe('Write refused: writes are not enabled for this account.');
     expect(response.headers.get('www-authenticate')).toBeNull();
     expect(upstreamCalls()).toHaveLength(0);
+  });
+});
+
+/**
+ * Review r1 findings M1 and M2. Every legacy-path test in `gate.test.ts` uses a
+ * non-canonical origin, so production's origin — the canonical one — took the new
+ * routing branch with nothing exercising the fall-through. These cases sit at the
+ * canonical origin on purpose: they are the only ones that prove a hand-provisioned
+ * credential still reaches the tenant path there, and that `AUTH` is never asked.
+ */
+describe('the hand-provisioned paths at the canonical origin', () => {
+  it('10: a tenant token takes the legacy path and never asks AUTH', async () => {
+    const a = tenantA();
+    await seed(a);
+    const secret = 'tenant-a-token';
+    await new TenantsRepository(db()).createTenantToken({ tenantId: a.id, tokenHash: await sha256Hex(secret) });
+    stubReadOnlyLibrary(a);
+
+    let asked = 0;
+    const response = await worker.fetch(
+      toolRequest('zotero_search', {}, secret),
+      withAuth(() => {
+        asked += 1;
+        throw new Error('AUTH must not be consulted for a tenant token');
+      }),
+      CTX,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await toolText(response)).toContain('No items matched');
+    expect(asked).toBe(0);
+    expect(new Set(zoteroCalls().map((call) => call.key))).toEqual(new Set([a.key]));
+  });
+
+  it('11: the operator token takes the legacy path in off mode and never asks AUTH', async () => {
+    let asked = 0;
+    const env = {
+      ...TEST_ENV,
+      AUTH: {
+        validateToken: async () => {
+          asked += 1;
+          throw new Error('AUTH must not be consulted for the operator token');
+        },
+      },
+    } as unknown as Env;
+
+    const response = await worker.fetch(mcpRequest('tools/list', {}, OPERATOR_TOKEN), env, CTX);
+
+    expect(response.status).toBe(200);
+    expect(asked).toBe(0);
+  });
+
+  it('12: asks AUTH about the deployment resource, never the issuer', async () => {
+    const a = tenantA();
+    await seed(a);
+    const accountId = await accountIdOf(a.id);
+    stubReadOnlyLibrary(a);
+
+    const seen: string[] = [];
+    const response = await worker.fetch(
+      toolRequest('zotero_search', {}, token(accountId)),
+      withAuth((resource) => {
+        seen.push(resource);
+        return { props: { accountId }, audience: RESOURCE, scope: ['zotero.read'], userId: String(accountId) };
+      }),
+      CTX,
+    );
+
+    expect(response.status).toBe(200);
+    expect(seen).toEqual([RESOURCE]);
+    expect(seen).not.toContain(ISSUER);
+  });
+});
+
+describe('tenancy off', () => {
+  it('13: an OAuth-shaped bearer is not validated and does not 500', async () => {
+    let asked = 0;
+    const env = {
+      ...TEST_ENV,
+      TENANCY_MODE: 'off',
+      AUTH: {
+        validateToken: async () => {
+          asked += 1;
+          throw new Error('AUTH must not be consulted while tenancy is off');
+        },
+      },
+    } as unknown as Env;
+
+    const response = await worker.fetch(mcpRequest('tools/list', {}, '42:grantabc:secretz'), env, CTX);
+
+    // Refused by the deployment's own credential check, not by a missing keyring:
+    // routing an OAuth bearer here without a tenant to resolve would answer 500.
+    expect(response.status).toBe(401);
+    expect(asked).toBe(0);
   });
 });

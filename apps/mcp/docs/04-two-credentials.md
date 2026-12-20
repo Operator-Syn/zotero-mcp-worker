@@ -95,3 +95,22 @@ that side.
 two vars. This Worker holds no Google credential; `apps/auth` holds no Zotero
 key. Locally, `bun run --cwd apps/auth dev` listens on `127.0.0.1:8788` and the
 local service registry resolves the `AUTH` binding by Worker name.
+
+## `TENANCY_MODE=off`
+
+The two credentials are not equivalent, and only one of them needs tenancy.
+
+A request with **no** credential still reaches the resource server in every mode, because that is
+where the `401` challenge and the protected-resource metadata live; a client that cannot read them
+cannot discover the issuer, and a mode switch is no reason to make discovery impossible.
+
+A **presented OAuth bearer** reaches the resource server only when `TENANCY_MODE=on`. An OAuth token
+is validated into a tenant principal, so with tenancy off there is no tenant to resolve it into:
+routing it there would land on the tenant gate with no keyring loaded and answer `500`. With the
+mode off, an OAuth-shaped bearer falls through to the deployment's own credential check and is
+refused with the usual `401`, which is a truthful answer — the deployment does not accept that
+credential — rather than an error about a keyring the mode never loads.
+
+The hand-provisioned tenant token and the operator token are unaffected by the mode switch in this
+respect: they take the legacy path either way, and `AUTH` is never consulted for them. Tests 10, 11
+and 13 in `tests/oauth.test.ts` hold all of this at the canonical origin, where production runs.

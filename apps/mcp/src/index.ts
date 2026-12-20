@@ -168,7 +168,15 @@ export default {
     // the path below unchanged and never asks `AUTH`.
     const token = presentedToken(request);
     const canonicalOrigin = url.origin === new URL(env.MCP_RESOURCE).origin;
-    if (canonicalOrigin && (token === null || token === '' || isOAuthToken(token))) {
+    // A request with no credential belongs to the resource server in every mode:
+    // that is where the 401 challenge and the metadata live, and a client cannot
+    // discover the issuer without them. A *presented* OAuth bearer belongs there
+    // only when tenancy is on, because it is validated into a tenant principal;
+    // with `TENANCY_MODE=off` there is no tenant to resolve, so routing it here
+    // would reach the tenant gate with no keyring loaded and answer 500.
+    const discovery = canonicalOrigin && (token === null || token === '');
+    const oauthBearer = canonicalOrigin && mode === 'on' && token !== null && token !== '' && isOAuthToken(token);
+    if (discovery || oauthBearer) {
       if (mode === 'off' && !env.MCP_AUTH_TOKEN) {
         // Fail closed and loudly: an unset token must never mean "open to the world".
         return serverError(new Error('MCP_AUTH_TOKEN is not set'));
