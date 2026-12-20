@@ -48,7 +48,7 @@ export function LibraryDemo() {
 
           <Reveal className="mt-10 max-w-[19.5rem]">
             <p className="font-pen text-[1.9rem] leading-none text-ink-soft">pull one off the shelf</p>
-            <ul className="flex items-end gap-2 pt-8" aria-label="Libraries on the shelf">
+            <ul className="flex items-end gap-2 pt-10" aria-label="Libraries on the shelf">
               {LIBRARIES.map((library, index) => {
                 const isChosen = chosen?.id === library.id;
                 return (
@@ -57,7 +57,7 @@ export function LibraryDemo() {
                       type="button"
                       aria-pressed={isChosen}
                       onClick={() => setSelector(library.kind === 'user' ? 'mine' : library.name)}
-                      className={`w-full rounded-t-sm px-1 pb-3 pt-4 font-serif text-[0.95rem] font-bold shadow-[0_8px_12px_-8px_rgb(70_48_12/0.6)] transition-transform duration-300 [text-orientation:mixed] [writing-mode:vertical-rl] ${isChosen ? '-translate-y-5' : 'hover:-translate-y-2'} ${SPINE_STYLE[index % SPINE_STYLE.length] ?? ''}`}
+                      className={`w-full rounded-t-sm px-1 pb-3 pt-4 font-serif text-[0.95rem] font-bold shadow-[0_8px_12px_-8px_rgb(70_48_12/0.6)] transition-transform duration-[420ms] ease-[var(--ease-spring)] [text-orientation:mixed] [writing-mode:vertical-rl] ${isChosen ? '-translate-y-7' : 'hover:-translate-y-3'} ${SPINE_STYLE[index % SPINE_STYLE.length] ?? ''}`}
                     >
                       {library.name}
                     </button>
@@ -72,8 +72,8 @@ export function LibraryDemo() {
           </Reveal>
         </div>
 
-        <Reveal delay={140}>
-          <Sheet tilt={0.9} tape={['top-right']} className="px-6 pb-8 pt-8 sm:px-9">
+        <Reveal delay={80} from="right">
+          <Sheet tilt={0.9} lean={1.8} tape={['top-right']} className="px-6 pb-8 pt-8 sm:px-9">
             <label htmlFor={inputId} className="block font-pen text-[2rem] leading-none text-red-pen">
               what would it type?
             </label>

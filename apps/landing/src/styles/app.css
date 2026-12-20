@@ -76,14 +76,23 @@
   --color-manila-deep: #cfae63;
 
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  /* A spring that overshoots by about 14% and settles. The cubic-bezier is the fallback for engines without linear(). */
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-snap: cubic-bezier(0.2, 0.9, 0.1, 1);
 
-  --animate-ink-wipe: ink-wipe 900ms var(--ease-out-expo) both;
-  --animate-draw: draw 1200ms cubic-bezier(0.65, 0, 0.35, 1) both;
-  --animate-stamp: stamp 640ms var(--ease-out-expo) both;
-  --animate-rise: rise 900ms var(--ease-out-expo) both;
-  --animate-bob: bob 6s ease-in-out infinite;
-  --animate-flutter: flutter 9s ease-in-out infinite;
-  --animate-tally: tally 500ms var(--ease-out-expo) both;
+  /* The motion scale. Nothing on the page is slower than --dur-slow except the idle loops. */
+  --dur-tick: 140ms;
+  --dur-fast: 240ms;
+  --dur-base: 420ms;
+  --dur-slow: 560ms;
+
+  --animate-ink-wipe: ink-wipe 420ms var(--ease-snap) both;
+  --animate-draw: draw 460ms cubic-bezier(0.65, 0, 0.35, 1) both;
+  --animate-stamp: stamp 460ms var(--ease-snap) both;
+  --animate-rise: rise 420ms var(--ease-spring) both;
+  --animate-bob: bob 3.2s ease-in-out infinite;
+  --animate-flutter: flutter 4.8s ease-in-out infinite;
+  --animate-tally: tally 320ms var(--ease-spring) both;
 
   @keyframes ink-wipe {
     from {
@@ -104,13 +113,17 @@
   @keyframes stamp {
     0% {
       opacity: 0;
-      scale: 2.6;
-      rotate: -22deg;
+      scale: 3.6;
+      rotate: -30deg;
     }
-    60% {
+    52% {
       opacity: 1;
-      scale: 0.94;
-      rotate: -7deg;
+      scale: 0.86;
+      rotate: -5deg;
+    }
+    74% {
+      scale: 1.08;
+      rotate: -9.5deg;
     }
     100% {
       opacity: 0.92;
@@ -121,7 +134,7 @@
   @keyframes rise {
     from {
       opacity: 0;
-      translate: 0 26px;
+      translate: 0 44px;
     }
     to {
       opacity: 1;
@@ -134,27 +147,47 @@
       translate: 0 0;
     }
     50% {
-      translate: 0 -7px;
+      translate: 0 -11px;
     }
   }
   @keyframes flutter {
     0%,
     100% {
-      rotate: var(--flutter-from, -1deg);
+      rotate: var(--flutter-from, -1.8deg);
     }
     50% {
-      rotate: var(--flutter-to, 1.2deg);
+      rotate: var(--flutter-to, 2deg);
     }
   }
   @keyframes tally {
     from {
       opacity: 0;
-      translate: 0 -0.6em;
+      translate: 0 -1.1em;
+      scale: 1.6;
     }
     to {
       opacity: 1;
       translate: 0 0;
+      scale: 1;
     }
+  }
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --ease-spring: linear(
+      0,
+      0.18 4%,
+      0.55 10%,
+      0.9 17%,
+      1.08 23%,
+      1.14 28%,
+      1.11 34%,
+      1.04 43%,
+      0.99 55%,
+      0.995 70%,
+      1
+    );
   }
 }
 
@@ -232,6 +265,17 @@
     );
   }
 
+  /* A sheet that leans toward the pointer. --rx and --ry are set by useTilt; it returns on a spring when the pointer leaves. */
+  .tilt-3d {
+    transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+    transition: transform var(--dur-slow) var(--ease-spring);
+    will-change: transform;
+  }
+  .tilt-3d[data-tilting="true"] {
+    transition-duration: 90ms;
+    transition-timing-function: linear;
+  }
+
   /* Translucent tape holding a corner down. */
   .tape {
     position: absolute;
@@ -253,9 +297,9 @@
     -webkit-box-decoration-break: clone;
     padding-inline: 0.12em;
     transition:
-      background-size 700ms var(--ease-out-expo),
-      color 400ms ease,
-      text-decoration-color 400ms ease;
+      background-size var(--dur-base) var(--ease-snap),
+      color var(--dur-fast) ease,
+      text-decoration-color var(--dur-fast) ease;
   }
   .marker[data-resolved="true"] {
     background-size: 0% 100%;
@@ -272,13 +316,16 @@
     color: var(--color-red-pen);
     line-height: 0.95;
     transition:
-      opacity 500ms ease,
-      scale 300ms var(--ease-out-expo),
-      rotate 300ms var(--ease-out-expo);
+      opacity var(--dur-base) ease,
+      scale var(--dur-base) var(--ease-spring),
+      rotate var(--dur-base) var(--ease-spring);
   }
   .pen-note:hover:not(:disabled) {
-    scale: 1.08;
-    rotate: calc(var(--note-tilt, -3deg) * -0.4);
+    scale: 1.14;
+    rotate: calc(var(--note-tilt, -3deg) * -0.8);
+  }
+  .pen-note:active:not(:disabled) {
+    scale: 0.92;
   }
   .strike {
     background-image: linear-gradient(currentColor, currentColor);
@@ -287,7 +334,7 @@
     background-size: 0% 0.09em;
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
-    transition: background-size 560ms var(--ease-out-expo);
+    transition: background-size var(--dur-fast) var(--ease-snap);
   }
   .strike[data-struck="true"] {
     background-size: 100% 0.09em;
@@ -310,10 +357,10 @@
     background: transparent;
     rotate: var(--ring-tilt, -2deg);
     transition:
-      background-color 250ms ease,
-      color 250ms ease,
-      scale 250ms var(--ease-out-expo),
-      rotate 250ms var(--ease-out-expo);
+      background-color var(--dur-tick) ease,
+      color var(--dur-tick) ease,
+      scale var(--dur-base) var(--ease-spring),
+      rotate var(--dur-base) var(--ease-spring);
   }
   .pen-button::after {
     content: "";
@@ -324,19 +371,21 @@
     opacity: 0.55;
     rotate: 3deg;
     pointer-events: none;
-    transition: inset 300ms var(--ease-out-expo);
+    transition: inset var(--dur-base) var(--ease-spring);
   }
   .pen-button:hover:not(:disabled) {
     background-color: var(--color-red-pen);
     color: var(--color-paper);
-    scale: 1.05;
+    scale: 1.1;
     rotate: 0deg;
   }
   .pen-button:hover:not(:disabled)::after {
-    inset: -10px -13px -8px -10px;
+    inset: -12px -16px -10px -12px;
   }
   .pen-button:active:not(:disabled) {
-    scale: 0.97;
+    scale: 0.9;
+    rotate: calc(var(--ring-tilt, -2deg) * -1.5);
+    transition-duration: var(--dur-tick);
   }
   .pen-button-blue {
     color: var(--color-blue-pen);
@@ -417,8 +466,8 @@
     border: 1px solid var(--color-manila-deep);
     border-bottom: 0;
     transition:
-      padding-top 300ms var(--ease-out-expo),
-      background-color 300ms ease;
+      padding-top var(--dur-base) var(--ease-spring),
+      background-color var(--dur-fast) ease;
   }
   .folder-tab:hover,
   .folder-tab[aria-current="true"],
@@ -429,16 +478,35 @@
 
   /* Scroll reveal: hidden by default. The <noscript> block in the root document lifts it, so the page reads with JS off. */
   [data-reveal] {
+    --reveal-x: 0px;
+    --reveal-y: 64px;
+    --reveal-r: 0deg;
     opacity: 0;
-    translate: 0 30px;
+    translate: var(--reveal-x) var(--reveal-y);
+    rotate: var(--reveal-r);
+    scale: 0.93;
     transition:
-      opacity 900ms var(--ease-out-expo),
-      translate 900ms var(--ease-out-expo);
+      opacity var(--dur-fast) ease-out,
+      translate var(--dur-slow) var(--ease-spring),
+      rotate var(--dur-slow) var(--ease-spring),
+      scale var(--dur-slow) var(--ease-spring);
     transition-delay: var(--reveal-delay, 0ms);
+  }
+  [data-reveal="left"] {
+    --reveal-x: -96px;
+    --reveal-y: 24px;
+    --reveal-r: -3.5deg;
+  }
+  [data-reveal="right"] {
+    --reveal-x: 96px;
+    --reveal-y: 24px;
+    --reveal-r: 3.5deg;
   }
   [data-reveal][data-inview="true"] {
     opacity: 1;
     translate: 0 0;
+    rotate: 0deg;
+    scale: 1;
   }
 
   /* Hand-drawn strokes: SVG paths carry pathLength=1 and draw in once their sheet is in view. */
@@ -453,7 +521,7 @@
   [data-draw][data-inview="true"] ellipse,
   [data-draw][data-inview="true"] line,
   [data-draw][data-inview="true"] polyline {
-    animation: draw 1200ms cubic-bezier(0.65, 0, 0.35, 1) both;
+    animation: draw 460ms cubic-bezier(0.65, 0, 0.35, 1) both;
     animation-delay: var(--draw-delay, 0ms);
   }
 }
@@ -479,6 +547,11 @@
   [data-reveal] {
     opacity: 1;
     translate: none;
+    rotate: none;
+    scale: none;
+  }
+  .tilt-3d {
+    transform: none;
   }
   [data-draw] path,
   [data-draw] ellipse,

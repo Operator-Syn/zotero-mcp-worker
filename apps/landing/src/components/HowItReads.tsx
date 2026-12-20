@@ -76,9 +76,10 @@ export function HowItReads() {
 
       <div className="mt-14 grid gap-12 lg:grid-cols-12 lg:gap-x-10 lg:gap-y-10">
         {STEPS.map((step, index) => (
-          <Reveal key={step.id} delay={index * 120} className={step.placement}>
+          <Reveal key={step.id} delay={index * 70} from={index % 2 === 0 ? 'left' : 'right'} className={step.placement}>
             <Sheet
               tilt={step.tilt}
+              lean={2}
               tone={step.tone}
               tape={index % 2 === 0 ? ['top-left'] : ['top-right']}
               className="px-7 pb-8 pt-7 sm:px-10"

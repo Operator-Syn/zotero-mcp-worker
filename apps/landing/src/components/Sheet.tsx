@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { useTilt } from '~/hooks/useTilt';
 
 type Corner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 type Tone = 'new' | 'old' | 'ruled';
@@ -11,6 +12,8 @@ interface SheetProps {
   readonly tone?: Tone;
   /** Corners held down with tape. */
   readonly tape?: readonly Corner[];
+  /** Lean toward a mouse pointer, up to this many degrees. Leave out for a sheet that stays put. */
+  readonly lean?: number;
 }
 
 const CORNER_CLASS: Readonly<Record<Corner, string>> = {
@@ -27,9 +30,14 @@ const TONE_CLASS: Readonly<Record<Tone, string>> = {
 };
 
 /** One sheet of paper on the desk. */
-export function Sheet({ children, className = '', tilt = 0, tone = 'new', tape = [] }: SheetProps) {
+export function Sheet({ children, className = '', tilt = 0, tone = 'new', tape = [], lean = 0 }: SheetProps) {
+  const ref = useTilt<HTMLDivElement>(lean);
   return (
-    <div className={`sheet ${TONE_CLASS[tone]} ${className}`} style={{ '--tilt': `${tilt}deg` }}>
+    <div
+      ref={ref}
+      className={`sheet ${lean > 0 ? 'tilt-3d' : ''} ${TONE_CLASS[tone]} ${className}`}
+      style={{ '--tilt': `${tilt}deg` }}
+    >
       {tape.map((corner) => (
         <span key={corner} aria-hidden="true" className={`tape ${CORNER_CLASS[corner]}`} />
       ))}

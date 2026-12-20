@@ -16,7 +16,7 @@ export interface InView<T extends Element> {
  * to the flag plays again every time the reader scrolls back to it. See `watchInView` for how the edges are chosen.
  */
 export function useInView<T extends Element>(options: InViewOptions = {}): InView<T> {
-  const { rootMargin = '0px 0px -10% 0px', threshold = 0.12 } = options;
+  const { rootMargin = '0px 0px -4% 0px', threshold = 0.1 } = options;
   const ref = useRef<T>(null);
   const [inView, setInView] = useState(false);
 
