@@ -12,7 +12,7 @@ bun apps/mcp/scripts/verify.mjs https://zotero-mcp.syn-forge.com/mcp  # a full e
 
 The argument is a base URL or a URL already ending in `/mcp`; either works. With no argument it targets the local development server on port 8787, which is where it should be run while developing — a deployed Worker is production, not a test target.
 
-It needs two things: an endpoint that is actually listening, and a real Zotero key behind it. The bearer token comes from `$MCP_AUTH_TOKEN` first, and if that is unset, from the `MCP_AUTH_TOKEN` line of `apps/mcp/.dev.vars`. Nothing in the script creates or changes anything.
+It needs two things: an endpoint that is actually listening, and a real Zotero key behind it. A local endpoint runs in `TENANCY_MODE=off`, and wrangler does not load `MCP_AUTH_TOKEN` from `.dev.vars` (it is no longer in `secrets.required`), so start it with `bunx wrangler dev --var TENANCY_MODE:off --var MCP_AUTH_TOKEN:<token>`, the same token the script reads. The bearer token comes from `$MCP_AUTH_TOKEN` first, and if that is unset, from the `MCP_AUTH_TOKEN` line of `apps/mcp/.dev.vars`. Nothing in the script creates or changes anything.
 
 ## What it proves
 

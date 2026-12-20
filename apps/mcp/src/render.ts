@@ -16,6 +16,11 @@
 
 /** Hard cap per call: every page costs a slot in the single-flight queue and an R2 object. */
 export const MAX_RENDER_PAGES = 5;
+/**
+ * Raw PNG bytes `zotero_pdf_pages` will attach as images in one result (`inline`). Base64 adds a third on the wire, so this
+ * keeps one result near 5.5 MB however many pages are asked for. A page that does not fit is named, not dropped silently.
+ */
+export const MAX_INLINE_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_RENDER_DPI = 120;
 /** The renderer's own ceiling; asking for more is refused before the request is made. */
 export const MAX_RENDER_DPI = 150;
