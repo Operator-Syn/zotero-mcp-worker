@@ -7,7 +7,14 @@
  * (the optional `library` argument) and passes it explicitly to each client call.
  */
 
-import { DEFAULT_RENDER_DPI, encodeBase64, MAX_RENDER_DPI, MAX_RENDER_PAGES, renderPdfPages } from './render';
+import {
+  DEFAULT_RENDER_DPI,
+  encodeBase64,
+  MAX_INLINE_BYTES,
+  MAX_RENDER_DPI,
+  MAX_RENDER_PAGES,
+  renderPdfPages,
+} from './render';
 import { readCopy, tenantNamespace } from './retention';
 import {
   authorYear,
@@ -1262,8 +1269,9 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
 // ---------------------------------------------------------------------------
 // Page rendering. The PDF is read through the same client as the download and
 // posted to the separate renderer; the PNGs are stored under the download's
-// namespace. A tool returns keys and sizes, never image bytes: the R2 hop is
-// the whole point, since a base64 PNG would not fit a tool response.
+// namespace. A tool returns keys and sizes; image bytes ride in the result only
+// when `inline` asks for them, and then within `MAX_INLINE_BYTES`, because a
+// base64 PNG per page adds up fast. The R2 copy is the default and stays either way.
 // ---------------------------------------------------------------------------
 
 /**
@@ -1314,13 +1322,65 @@ function parseDpiArg(args: Record<string, unknown>): number {
 /** The one tool that posts to the renderer, and therefore pays the render weight. */
 export const RENDER_TOOL_NAME = 'zotero_pdf_pages';
 
+interface InlinePage {
+  page: number;
+  width: number | string;
+  height: number | string;
+  png: Uint8Array;
+}
+
+/**
+ * The `inline` answer: the summary, then each page as a caption and an image block, in the order asked for. Images are
+ * added while their raw bytes fit `MAX_INLINE_BYTES`; a page that does not fit is named with its stored key's page number
+ * and left out, so the model is told what it is missing rather than shown a shorter paper.
+ */
+function inlineResult(summary: string, pages: InlinePage[]): ToolContentBlock[] {
+  const seen = new Set<number>();
+  const attached: InlinePage[] = [];
+  const omitted: number[] = [];
+  let bytes = 0;
+  for (const entry of pages) {
+    if (seen.has(entry.page)) continue;
+    seen.add(entry.page);
+    if (bytes + entry.png.byteLength > MAX_INLINE_BYTES) {
+      omitted.push(entry.page);
+      continue;
+    }
+    bytes += entry.png.byteLength;
+    attached.push(entry);
+  }
+
+  const list = (numbers: number[]) => numbers.join(', ');
+  const notes: string[] = [];
+  if (attached.length > 0) {
+    notes.push(
+      `${attached.length === 1 ? 'Page' : 'Pages'} ${list(attached.map((entry) => entry.page))} ${attached.length === 1 ? 'is' : 'are'} attached below as ${attached.length === 1 ? 'an image' : 'images'}, so figures and tables can be read.`,
+    );
+  }
+  if (omitted.length > 0) {
+    notes.push(
+      `Not attached: ${omitted.length === 1 ? 'page' : 'pages'} ${list(omitted)}, because the images would pass the ${MAX_INLINE_BYTES / (1024 * 1024)} MB inline budget. ` +
+        `${omitted.length === 1 ? 'It is' : 'They are'} stored under the key${omitted.length === 1 ? '' : 's'} above; ask for fewer pages at a time or a lower dpi to see ${omitted.length === 1 ? 'it' : 'them'}.`,
+    );
+  }
+
+  const blocks: ToolContentBlock[] = [{ type: 'text', text: [summary, ...notes].join('\n\n') }];
+  for (const entry of attached) {
+    blocks.push(
+      { type: 'text', text: `Page ${entry.page} (${entry.width}x${entry.height}):` },
+      { type: 'image', data: encodeBase64(entry.png), mimeType: 'image/png' },
+    );
+  }
+  return blocks;
+}
+
 const pdfPages: ToolDefinition<CopyToolAnnotations> = {
   name: RENDER_TOOL_NAME,
   title: 'Render pages of a Zotero PDF as PNGs',
   annotations: { ...COPY_HINTS, title: 'Render pages of a Zotero PDF as PNGs' },
   description:
     "Render selected pages of a PDF attachment as PNG images and store them in the server's own object storage (an R2 bucket), " +
-    'returning one line per page with the object key, stored byte size and pixel dimensions — never the image bytes themselves. ' +
+    'returning one line per page with the object key, stored byte size and pixel dimensions; with `inline: true` the pages are also attached as images the model can read, held to a total size budget. ' +
     `At most ${MAX_RENDER_PAGES} pages per call (\`pages\` is "first", the default, or a comma-separated 1-based list such as "1,3,5"), ` +
     `at ${DEFAULT_RENDER_DPI} dpi by default, ${MAX_RENDER_DPI} at most. The keys are deterministic: a page inside its retention ` +
     "window is returned from storage, and an expired one is rendered again. This changes nothing in Zotero: only the server's own storage. Refuses more than " +
@@ -1347,7 +1407,8 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
       inline: {
         type: 'boolean',
         description:
-          'Return the page as an image the model can see, instead of only its object key. Takes exactly one page. Default false.',
+          `Attach the pages as images the model can see, in addition to their object keys. Up to ${MAX_RENDER_PAGES} pages; ` +
+          `the images together are held to ${MAX_INLINE_BYTES / (1024 * 1024)} MB, and a page over that is named, not attached. Default false.`,
       },
     },
     required: ['attachmentKey'],
@@ -1359,19 +1420,9 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
     const attachmentKey = requireKey(args, 'attachmentKey');
     const pages = parsePagesArg(args);
     const dpi = parseDpiArg(args);
-    // Inline answers carry the image in the result, so they take one page only.
-    // Refuse before anything is fetched, rendered or stored.
+    // Inline adds the page images to the result; the page count is already bounded by `parsePagesArg`, and the byte
+    // budget is applied in `inlineResult` once the sizes are known.
     const inline = args.inline === true;
-    if (inline) {
-      const spec = typeof args.pages === 'string' ? args.pages.trim().toLowerCase() : '';
-      const requested = spec.split(',').filter((part) => part.trim() !== '');
-      if (requested.length > 1) {
-        throw new Error(
-          `"inline" returns the page image itself, so it takes exactly one page; ${requested.length} were asked for. ` +
-            'Call once per page, or drop "inline" to store several pages and get their keys.',
-        );
-      }
-    }
     const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
 
     // The record decides whether a render is worth attempting: a bad key, a
@@ -1418,12 +1469,21 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
         : null,
     );
 
-    // Inline needs the first page's bytes; a racing delete is a miss, not an error.
-    let inlineBody: R2ObjectBody | null = null;
-    const firstKey = pageKeys[0];
-    if (inline && stored[0] !== null && stored[0] !== undefined && firstKey !== undefined) {
-      inlineBody = await env.PDF_BUCKET.get(firstKey);
-      if (inlineBody === null) stored[0] = null;
+    // Inline needs the bytes of every stored page; a racing delete is a miss, not an error.
+    const storedBytes = new Map<number, Uint8Array>();
+    if (inline) {
+      await Promise.all(
+        stored.map(async (object, index) => {
+          const key = pageKeys[index];
+          if (object === null || key === undefined) return;
+          const body = await env.PDF_BUCKET.get(key);
+          if (body === null) {
+            stored[index] = null;
+            return;
+          }
+          storedBytes.set(index, new Uint8Array(await body.arrayBuffer()));
+        }),
+      );
     }
 
     const missing = requestedPages.filter((_, index) => stored[index] === null);
@@ -1449,16 +1509,15 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
 
       if (!inline) return summary;
 
-      if (inlineBody !== null) {
-        const page = requestedPages[0];
-        return [
-          {
-            type: 'text',
-            text: `${summary}\n\nPage ${page} is attached as an image (${storedPages[0].customMetadata?.width}x${storedPages[0].customMetadata?.height}) so its figures and tables can be read.`,
-          },
-          { type: 'image', data: encodeBase64(new Uint8Array(await inlineBody.arrayBuffer())), mimeType: 'image/png' },
-        ];
-      }
+      return inlineResult(
+        summary,
+        requestedPages.map((page, index) => ({
+          page,
+          width: stored[index]?.customMetadata?.width ?? '?',
+          height: stored[index]?.customMetadata?.height ?? '?',
+          png: storedBytes.get(index) ?? new Uint8Array(),
+        })),
+      );
     }
 
     // Same reader as the download: the 50 MB cap, the PDF signature and the
@@ -1527,20 +1586,26 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
 
     if (!inline) return summary;
 
-    // One requested page in, one page out; anything else is refused above.
-    if (rendered.pages.length !== 1) {
-      throw new Error(
-        `"inline" asked for a single page but the renderer returned ${rendered.pages.length}. Nothing to show.`,
-      );
-    }
-    const only = rendered.pages[0] as (typeof rendered.pages)[number];
-    return [
-      {
-        type: 'text',
-        text: `${summary}\n\nPage ${only.page} is attached as an image (${only.width}x${only.height}) so its figures and tables can be read.`,
-      },
-      { type: 'image', data: encodeBase64(only.png), mimeType: 'image/png' },
-    ];
+    // Stored pages come from the bytes read above, new ones from the renderer, in the order they were asked for.
+    const renderedByPage = new Map(rendered.pages.map((page) => [page.page, page]));
+    return inlineResult(
+      summary,
+      requestedPages.map((page, index) => {
+        const bytes = storedBytes.get(index);
+        if (bytes !== undefined) {
+          return {
+            page,
+            width: stored[index]?.customMetadata?.width ?? '?',
+            height: stored[index]?.customMetadata?.height ?? '?',
+            png: bytes,
+          };
+        }
+        const fresh = renderedByPage.get(page);
+        if (fresh === undefined)
+          throw new Error(`The renderer did not return page ${page}, so there is no image to attach.`);
+        return { page, width: fresh.width, height: fresh.height, png: fresh.png };
+      }),
+    );
   },
 };
 

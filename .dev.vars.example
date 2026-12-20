@@ -7,7 +7,10 @@
 # library you intend to expose, because a leaked token can modify that library.
 ZOTERO_API_KEY=replace-with-zotero-web-api-key
 
-# Bearer token this Worker requires on every /mcp request.
+# Retired in production. wrangler does NOT load this from .dev.vars, because it is not in
+# secrets.required; it is read here only by scripts/verify*.mjs. For a local TENANCY_MODE=off run
+# give the Worker the same value on the command line:
+#   bunx wrangler dev --var TENANCY_MODE:off --var MCP_AUTH_TOKEN:<this value>
 # Generate with: openssl rand -hex 32
 MCP_AUTH_TOKEN=replace-with-a-long-random-token
 

@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_INLINE_BYTES } from '../src/render';
 import { asText, findTool } from '../src/tools';
 import { clearLibraryCache, type ZoteroAccess } from '../src/zotero';
 
@@ -246,7 +247,7 @@ describe('zotero_pdf_pages', () => {
 
     expect(Array.isArray(blocks)).toBe(true);
     expect(blocks[0]?.type).toBe('text');
-    expect(blocks[0]?.text).toContain('attached as an image');
+    expect(blocks[0]?.text).toContain('Page 8 is attached below as an image');
     const image = blocks.find((block) => block.type === 'image');
     expect(image?.mimeType).toBe('image/png');
     expect(image?.data).toBe(PNG_BASE64);
@@ -254,14 +255,33 @@ describe('zotero_pdf_pages', () => {
     expect(await bucket().head(`${OBJECT_PREFIX}/page-8.png`)).not.toBeNull();
   });
 
-  it('refuses inline for more than one page before anything is fetched', async () => {
+  it('attaches several pages as images, each after its caption and in the order asked for', async () => {
     stubUpstreams(() => renderedResponse([1, 3]));
 
-    const message = await rejection(run({ attachmentKey: ATTACHMENT, pages: '1,3', inline: true }));
+    const blocks = (await run({ attachmentKey: ATTACHMENT, pages: '1,3', inline: true })) as unknown as Array<{
+      type: string;
+      text?: string;
+      data?: string;
+    }>;
 
-    expect(message).toContain('exactly one page');
-    expect(calls).toHaveLength(0);
-    expect(renderCalls()).toHaveLength(0);
+    expect(blocks.map((block) => block.type)).toEqual(['text', 'text', 'image', 'text', 'image']);
+    expect(blocks[0]?.text).toContain('Pages 1, 3 are attached below as images');
+    expect(blocks[1]?.text).toBe('Page 1 (1020x1320):');
+    expect(blocks[3]?.text).toBe('Page 3 (1020x1320):');
+    expect(blocks[2]?.data).toBe(PNG_BASE64);
+    expect(blocks[4]?.data).toBe(PNG_BASE64);
+    // One render for the whole request, and every page is still stored.
+    expect(renderCalls()).toHaveLength(1);
+    expect(await bucket().head(`${OBJECT_PREFIX}/page-1.png`)).not.toBeNull();
+    expect(await bucket().head(`${OBJECT_PREFIX}/page-3.png`)).not.toBeNull();
+  });
+
+  it('attaches no image and no caption when inline is not asked for', async () => {
+    stubUpstreams(() => renderedResponse([1, 3]));
+
+    const result = await run({ attachmentKey: ATTACHMENT, pages: '1,3' });
+
+    expect(typeof result).toBe('string');
   });
 
   it('treats the default page (first) as the single page inline allows', async () => {
@@ -348,6 +368,67 @@ describe('zotero_pdf_pages page cache', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(text).toContain('(stored)');
     expect(text.match(/\(rendered\)/g)).toHaveLength(2);
+  });
+
+  it('attaches several stored pages as images with no Zotero file fetch and no render', async () => {
+    await seedPage(1, PNG_BYTES);
+    await seedPage(2, PNG_BYTES);
+    stubUpstreams(() => renderedResponse([1, 2]));
+
+    const blocks = (await run({ attachmentKey: ATTACHMENT, pages: '1,2', inline: true })) as unknown as Array<{
+      type: string;
+      data?: string;
+    }>;
+
+    expect(blocks.filter((block) => block.type === 'image').map((block) => block.data)).toEqual([
+      PNG_BASE64,
+      PNG_BASE64,
+    ]);
+    expect(renderCalls()).toHaveLength(0);
+    expect(calls.some((call) => call.url.pathname.endsWith('/file'))).toBe(false);
+  });
+
+  it('attaches a stored page and a freshly rendered one together, rendering only the missing page', async () => {
+    await seedPage(1, SENTINEL);
+    stubUpstreams(() => renderedResponse([2]));
+
+    const blocks = (await run({ attachmentKey: ATTACHMENT, pages: '1,2', inline: true })) as unknown as Array<{
+      type: string;
+      text?: string;
+      data?: string;
+    }>;
+
+    const form = renderCalls()[0]?.body as FormData;
+    expect(form.get('pages')).toBe('2');
+    const images = blocks.filter((block) => block.type === 'image');
+    expect(images).toHaveLength(2);
+    expect(images[0]?.data).toBe(btoa('sentinel, not a png'));
+    expect(images[1]?.data).toBe(PNG_BASE64);
+    expect(blocks.filter((block) => block.type === 'text').map((block) => block.text)).toContain('Page 2 (1020x1320):');
+  });
+
+  it('names a page that would pass the inline byte budget instead of attaching it or dropping it silently', async () => {
+    const big = new Uint8Array(Math.floor(MAX_INLINE_BYTES * 0.6));
+    await seedPage(1, big);
+    await seedPage(2, big);
+    await seedPage(3, PNG_BYTES);
+    stubUpstreams(() => renderedResponse([1, 2, 3]));
+
+    const blocks = (await run({ attachmentKey: ATTACHMENT, pages: '1,2,3', inline: true })) as unknown as Array<{
+      type: string;
+      text?: string;
+    }>;
+
+    // Page 1 fits, page 2 would take the total past the budget, page 3 is tiny and still fits.
+    const captions = blocks.filter((block) => block.type === 'text').map((block) => block.text ?? '');
+    expect(captions.some((text) => text.startsWith('Page 1 '))).toBe(true);
+    expect(captions.some((text) => text.startsWith('Page 2 '))).toBe(false);
+    expect(captions.some((text) => text.startsWith('Page 3 '))).toBe(true);
+    expect(blocks.filter((block) => block.type === 'image')).toHaveLength(2);
+    expect(captions[0]).toContain('Not attached: page 2');
+    expect(captions[0]).toContain('4 MB inline budget');
+    // Left out of the answer, not out of the store.
+    expect(await bucket().head(`${OBJECT_PREFIX}/page-2.png`)).not.toBeNull();
   });
 
   it('serves a full hit from the store with no Zotero file fetch and no render', async () => {
