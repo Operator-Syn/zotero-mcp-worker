@@ -30,7 +30,7 @@ Visitors arrive from a thesis or research workflow, often from an advisor's or p
 
 Twenty tools, twelve read and eight write. Read: `zotero_libraries`, `zotero_search`, `zotero_get_item`, `zotero_list_children`, `zotero_get_note`, `zotero_get_annotations`, `zotero_download_pdf`, `zotero_pdf_pages`, `zotero_citation`, `zotero_fulltext`, `zotero_collections`, `zotero_tags`. Write: `zotero_create_item`, `zotero_update_item`, `zotero_trash_item`, `zotero_restore_item`, `zotero_delete_item`, `zotero_create_collection`, `zotero_update_collection`, `zotero_delete_collection`. Every tool takes an optional `library` argument. A key's reach is the server's reach, so a customer chooses what the key can touch at zotero.org.
 
-Planned and unconfirmed: sign-in with Google, a Connect page that validates the pasted key, read-only enforcement by the service, usage caps, prepaid terms of 3, 6 or 12 months through PayPal. None of that exists yet and none of it may be presented as available.
+Built since this was written: sign-in with Google, a Connect page that validates the pasted key (`apps/dashboard`), read-only enforcement and usage caps in the service, and donations through PayPal invoicing — **not** prepaid terms; that model was replaced (M6). Existing in code is not permission to advertise it: what this page says about any of it is still a copy decision, and a sentence here may only describe behaviour that has been exercised in production.
 
 Open, not to be invented: price, launch date, tier names, numeric limits, and whether Zotero's terms permit commercial access (the question is open with Zotero; see `docs/planning/01-milestones.md`). This is not a Zotero product and implies no affiliation with Zotero.
 
