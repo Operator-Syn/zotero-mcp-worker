@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { MIN_WIDTH } from '~/lib/cabinet';
+import { MIN_HEIGHT, MIN_WIDTH } from '~/lib/cabinet';
 
 /**
  * The drawer's opening motion is a transition on `::details-content`, and that pseudo-element is the one thing the
@@ -38,15 +38,40 @@ describe('the drawer’s own motion', () => {
 });
 
 describe('the cabinet’s box', () => {
-  it('is shown from the same width the scene is allowed to start at', () => {
-    // MIN_WIDTH is in pixels and the stylesheet in rem; a page that starts the scene where the box is still hidden
-    // draws into nothing, and the other way round reserves an empty block.
-    const media = /@media \(min-width: ([\d.]+)rem\) \{\s*\.cabinet\[data-cabinet="pending"\]/.exec(css)?.[1];
-    expect(Number(media) * 16).toBe(MIN_WIDTH);
+  it('is shown from the same width and height the scene is allowed to start at', () => {
+    // MIN_WIDTH and MIN_HEIGHT are in pixels and the stylesheet in rem; a page that starts the scene where the box is still
+    // hidden draws into nothing, and the other way round reserves an empty column.
+    const match =
+      /@media \(min-width: ([\d.]+)rem\) and \(min-height: ([\d.]+)rem\) \{\s*\.cabinet\[data-cabinet="pending"\]/.exec(
+        css,
+      );
+    expect(Number(match?.[1]) * 16).toBe(MIN_WIDTH);
+    expect(Number(match?.[2]) * 16).toBe(MIN_HEIGHT);
+  });
+
+  it('is fixed beside the 44rem sheet and takes no room in the page', () => {
+    const block =
+      /\.cabinet\[data-cabinet="pending"\],\s*\.cabinet\[data-cabinet="live"\] \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(block).toContain('position: fixed;');
+    expect(block).toContain('(100vw - 44rem) / 2');
+    // Every place the box works out the gutter uses the sheet's width, so none can drift from the others.
+    const widths = [...block.matchAll(/100vw - ([\d.]+)rem/g)].map((found) => found[1]);
+    expect(widths.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(widths)).toEqual(new Set(['44']));
+    // The sheet's column in ConnectPage is `max-w-[44rem]`; a gutter computed from another width would overlap it.
+    expect(
+      readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../src/components/ConnectPage.tsx'), 'utf8'),
+    ).toContain('max-w-[44rem]');
   });
 
   it('takes no room unless it is pending or live', () => {
     expect(/\.cabinet \{\s*display: none;/.test(css)).toBe(true);
-    expect(css).not.toMatch(/\.cabinet\[data-cabinet="(?:reduced-motion|no-webgl2|narrow|load-failed|context-lost)"\]/);
+    expect(css).not.toMatch(
+      /\.cabinet\[data-cabinet="(?:reduced-motion|no-webgl2|narrow|short|load-failed|context-lost)"\]/,
+    );
+  });
+
+  it('marks the real tab that a cabinet drawer stands for', () => {
+    expect(css).toMatch(/\.drawer\[data-cabinet-hover\] > \.drawer-tab \{/);
   });
 });

@@ -55,7 +55,7 @@ describe('the three.js boundary', () => {
 
   it('has exactly one place that asks for the scene, so the chunk has one door', () => {
     const askers = outside.filter((path) => DYNAMIC_IMPORT_OF_SCENE.test(readFileSync(path, 'utf8'))).map(name);
-    expect(askers).toEqual(['components/CabinetStrip.tsx']);
+    expect(askers).toEqual(['components/Cabinet.tsx']);
   });
 });
 

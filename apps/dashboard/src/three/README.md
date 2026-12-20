@@ -1,7 +1,8 @@
 # The cabinet
 
-`cabinet.sculta` is the model of the filing cabinet drawn above the drawers of the connected view: a carcass with five
-mouths, and five drawers, each a manila front, a tray, a brass bar handle and a card holder. `cabinetScene.ts` draws it
+`cabinet.sculta` is the model of the filing cabinet drawn in the left gutter beside the connected view: a tall carcass with five
+mouths stacked in a column, and five drawers, each a manila front, a tray, a brass bar handle, a card holder and a row of
+up to six flags (one for each thing the page drawer holds). `cabinetScene.ts` draws it
 with three.js from the same numbers; it loads no model file.
 
 The numbers are the scalars at the top of the source (`count`, `drawer_w`, `pull` and the rest). They are repeated in

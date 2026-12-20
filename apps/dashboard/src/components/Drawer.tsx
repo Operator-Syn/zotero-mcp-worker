@@ -10,8 +10,12 @@ interface DrawerProps {
    * that hides its one number behind a click is a worse page than the long column it replaced.
    */
   readonly summary: ReactNode;
-  /** The few characters written on this drawer's card in the cabinet above: "38%", "2 / 5". Shorter than the summary. */
+  /** The drawer's name on its card in the cabinet beside the page: "allowance". At most ten characters. */
+  readonly label?: string;
+  /** The few characters under it on the card: "38%", "2 / 5". Shorter than the summary. */
   readonly tag?: string;
+  /** How many things the drawer holds, shown as that many flags on its cabinet drawer when it is out (at most six). */
+  readonly folders?: number;
   /** Open on the first render only. After that the person's own click decides; the page never reopens a drawer. */
   readonly defaultOpen?: boolean;
   /** Told when the person opens or closes it, so a panel can forget something it should not keep in a closed drawer. */
@@ -24,12 +28,24 @@ interface DrawerProps {
  * screen reader and still works in a browser that never ran the script. The tab is the `<summary>`, with the heading
  * inside it, which HTML allows and which keeps every panel findable by its name.
  */
-export function Drawer({ id, title, summary, tag, defaultOpen = false, onToggle, children }: DrawerProps) {
+export function Drawer({
+  id,
+  title,
+  summary,
+  label,
+  tag,
+  folders,
+  defaultOpen = false,
+  onToggle,
+  children,
+}: DrawerProps) {
   return (
     <details
       id={`drawer-${id}`}
       className="drawer"
+      data-label={label}
       data-tag={tag}
+      data-folders={folders}
       open={defaultOpen}
       onToggle={(event) => onToggle?.(event.currentTarget.open)}
     >
