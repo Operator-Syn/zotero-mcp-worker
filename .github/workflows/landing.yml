@@ -71,6 +71,11 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
+      # The privacy policy and the terms state facts the repository cannot supply (the operator, a contact, an
+      # enforced file expiry). This stays out of `check` so it does not turn every other change red; it closes the
+      # deploy instead. See apps/landing/src/content/legal.ts.
+      - name: Refuse to publish legal pages with open facts
+        run: bun run --cwd apps/landing check:legal
       - name: Build and publish the Worker
         run: bun run --cwd apps/landing deploy
         env:

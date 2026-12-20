@@ -15,7 +15,8 @@
     "lint": "biome check .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "bun run typecheck && bun run lint && bun run test"
+    "check": "bun run typecheck && bun run lint && bun run test",
+    "check:legal": "bun scripts/legalReady.ts"
   },
   "dependencies": {
     "@tanstack/react-router": "^1.171.0",

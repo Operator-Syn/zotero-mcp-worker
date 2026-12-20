@@ -83,6 +83,14 @@ export function Colophon() {
         <p className="text-[0.85rem] leading-relaxed text-ink-soft">
           {PRODUCT_NAME} is not affiliated with Zotero. Every library, reference and item in the demos is made up.
         </p>
+        <nav aria-label="Legal" className="flex gap-5 text-[0.85rem] text-ink-soft">
+          <a href="/privacy" className="underline">
+            Privacy
+          </a>
+          <a href="/terms" className="underline">
+            Terms
+          </a>
+        </nav>
         <MotionToggle />
       </div>
     </footer>
