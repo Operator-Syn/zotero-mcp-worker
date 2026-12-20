@@ -253,7 +253,8 @@ describe('the usage panel', () => {
       const { api } = stubUsage(() => Response.json(body));
       const { unmount } = render(<UsagePanel api={api} />);
       await settle();
-      const line = `${body.readCalls.toLocaleString()} request${body.readCalls === 1 ? '' : 's'} · ${body.pages} scanned page${body.pages === 1 ? '' : 's'}`;
+      const line = `${body.readCalls.toLocaleString()} request${body.readCalls === 1 ? '' : 's'}, ${body.pages} scanned page${body.pages === 1 ? '' : 's'}`;
+      expect(line).not.toMatch(/\u00b7/);
       expect(screen.getByText(line)).toBeTruthy();
       unmount();
     }

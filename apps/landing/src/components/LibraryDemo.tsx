@@ -14,7 +14,7 @@ const SPINE_STYLE: readonly string[] = [
 
 function describe(library: Library): string {
   const where = library.kind === 'user' ? `user ${library.id}` : `group ${library.id}`;
-  return `${library.name} · ${where} · ${library.permissions.join(', ')}`;
+  return `${library.name} (${where}): ${library.permissions.join(', ')}`;
 }
 
 /** Type what the assistant might type; the server answers by the rules it really uses. */
