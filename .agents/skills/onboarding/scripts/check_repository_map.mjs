@@ -55,6 +55,21 @@ const REQUIRED = [
   'apps/mcp/src/shape.ts',
   'apps/mcp/src/render.ts',
   'apps/mcp/src/env.d.ts',
+  // Authorization server
+  'apps/auth/AGENTS.md',
+  'apps/auth/package.json',
+  'apps/auth/tsconfig.json',
+  'apps/auth/wrangler.jsonc',
+  'apps/auth/vitest.config.ts',
+  'apps/auth/.dev.vars.example',
+  'apps/auth/src/index.ts',
+  'apps/auth/src/google.ts',
+  'apps/auth/src/state.ts',
+  'apps/auth/src/consent.ts',
+  'apps/auth/src/base64url.ts',
+  'apps/auth/src/env.d.ts',
+  'apps/auth/docs/README.md',
+  'apps/auth/tests/oauth.test.ts',
   // Shared package
   'packages/core/AGENTS.md',
   'packages/core/package.json',
@@ -63,11 +78,14 @@ const REQUIRED = [
   'packages/core/src/index.ts',
   'packages/core/src/crypto.ts',
   'packages/core/src/tenants.ts',
+  'packages/core/src/accounts.ts',
   'packages/core/src/reach.ts',
   'packages/core/migrations/0001_tenants.sql',
+  'packages/core/migrations/0004_accounts.sql',
   'packages/core/tests/crypto.test.ts',
   'packages/core/tests/reach.test.ts',
   'packages/core/tests/tenants.test.ts',
+  'packages/core/tests/accounts.test.ts',
   'packages/core/tests/vite-raw.d.ts',
   // Each workspace documents itself; the two with code have docs, the scaffolds
   // say why theirs are empty
@@ -243,6 +261,7 @@ for (const pattern of pkg.workspaces ?? []) {
 // [file relative to the skill, text it must still name, why it matters].
 const OWNERSHIP = [
   ['SKILL.md', 'apps/mcp/AGENTS.md', "the Worker's invariants live in the app's AGENTS.md"],
+  ['SKILL.md', 'apps/auth/AGENTS.md', "the authorization server's credential split and sign-in rules live there"],
   ['SKILL.md', 'packages/core/AGENTS.md', "the schema and AAD rules live in core's AGENTS.md"],
   ['SKILL.md', 'packages/core/vitest.config.ts', 'core pins its own test runtime and D1 binding'],
   ['SKILL.md', 'docs/planning', 'planning stays declared intent, not status'],
