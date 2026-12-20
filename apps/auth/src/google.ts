@@ -56,24 +56,35 @@ export async function exchangeGoogleCode(input: {
   clientSecret: string;
   redirectUri: string;
 }): Promise<string> {
-  const response = await fetch(TOKEN_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      code: input.code,
-      client_id: input.clientId,
-      client_secret: input.clientSecret,
-      redirect_uri: input.redirectUri,
-      grant_type: 'authorization_code',
-    }).toString(),
-  });
+  let response: Response;
+  try {
+    response = await fetch(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: input.code,
+        client_id: input.clientId,
+        client_secret: input.clientSecret,
+        redirect_uri: input.redirectUri,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+  } catch {
+    throw new GoogleAuthError('Google’s token endpoint could not be reached.');
+  }
   if (!response.ok) throw new GoogleAuthError(`Google refused the sign-in code (${response.status}).`);
 
-  const body = (await response.json()) as { id_token?: unknown };
-  if (typeof body.id_token !== 'string' || body.id_token.length === 0) {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new GoogleAuthError('Google returned an unreadable token response.');
+  }
+  const idToken = asRecord(body)?.id_token;
+  if (typeof idToken !== 'string' || idToken.length === 0) {
     throw new GoogleAuthError('Google returned no ID token.');
   }
-  return body.id_token;
+  return idToken;
 }
 
 /** A JSON object, or null; the boundary for every parsed JSON document here. */
@@ -92,10 +103,20 @@ function isRsaJwk(key: unknown): key is SigningKey {
 }
 
 async function fetchSigningKeys(): Promise<SigningKey[]> {
-  const response = await fetch(JWKS_URL);
+  let response: Response;
+  try {
+    response = await fetch(JWKS_URL);
+  } catch {
+    throw new GoogleAuthError('Google’s signing keys could not be reached.');
+  }
   if (!response.ok) throw new GoogleAuthError(`Google's signing keys are unavailable (${response.status}).`);
 
-  const body = asRecord(await response.json());
+  let body: Record<string, unknown> | null;
+  try {
+    body = asRecord(await response.json());
+  } catch {
+    throw new GoogleAuthError('Google published unreadable signing keys.');
+  }
   if (body === null || !Array.isArray(body.keys)) throw new GoogleAuthError('Google published no signing keys.');
   return body.keys.filter(isRsaJwk);
 }
@@ -140,12 +161,17 @@ export async function verifyGoogleIdToken(input: {
     throw new GoogleAuthError('The ID token signing key could not be loaded.');
   }
 
-  const verified = await crypto.subtle.verify(
-    'RSASSA-PKCS1-v1_5',
-    key,
-    decodeBase64url(signaturePart),
-    encoder.encode(`${headerPart}.${claimsPart}`),
-  );
+  let verified: boolean;
+  try {
+    verified = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      key,
+      decodeBase64url(signaturePart),
+      encoder.encode(`${headerPart}.${claimsPart}`),
+    );
+  } catch {
+    throw new GoogleAuthError('The ID token signature is malformed.');
+  }
   if (!verified) throw new GoogleAuthError('The ID token signature does not verify.');
 
   let claims: Record<string, unknown> | null;
