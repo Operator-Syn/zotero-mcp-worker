@@ -1,11 +1,10 @@
 # Move the board card for the issue a pull request names, so nobody drags cards by hand.
 #
-# `GITHUB_TOKEN` cannot reach Projects v2, so this uses a personal access token with `project` scope,
-# stored as the repository secret PROJECT_TOKEN.
+# GITHUB_TOKEN cannot reach Projects v2, so this uses a personal access token with the `project`
+# scope, stored as the repository secret PROJECT_TOKEN.
 #
 # The link is the pull request body: `Closes #12`, `Fixes #12`, `Resolves #12`. A pull request that
-# names no issue moves nothing - that is deliberate, because a card guessed from a branch name is
-# worse than a card left in Todo.
+# names no issue moves nothing - a card guessed from a branch name is worse than one left in Todo.
 name: board
 
 on:
@@ -24,14 +23,15 @@ jobs:
   move:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # A draft is not work in progress yet, and a merge already closed the issue.
+    # A draft is not work in progress yet.
     if: github.event.pull_request.draft == false
     steps:
-      - name: Move each named issue to In Progress, or to Done when the pull request merged
+      - name: Move the cards this pull request names
         env:
           GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
           MERGED: ${{ github.event.pull_request.merged }}
+          ACTION: ${{ github.event.action }}
           REPO: ${{ github.repository }}
           PROJECT: "PVT_kwHOCM5AAs4BwgtA"
           FIELD: "PVTSSF_lAHOCM5AAs4BwgtAzhucrqM"
@@ -40,28 +40,24 @@ jobs:
           OPT_TODO: "f75ad846"
         run: |
           set -euo pipefail
-
-          # Closed without merging is abandoned work, not finished work: send it back to Todo.
-          if [ "$MERGED" = "true" ]; then OPT=$OPT_DONE; else OPT=$OPT_WIP; fi
-          if [ "${{ github.event.action }}" = "closed" ] && [ "$MERGED" != "true" ]; then OPT=$OPT_TODO; fi
+          
+          if [ "$MERGED" = "true" ]; then OPT=$OPT_DONE
+          elif [ "$ACTION" = "closed" ]; then OPT=$OPT_TODO
+          else OPT=$OPT_WIP
+          fi
           echo "target status option: $OPT"
-
-          # The issues this pull request claims to close, and nothing else.
-          issues=$(gh pr view "$PR" --repo "$REPO" --json body \
-            | python3 -c 'import json,re,sys; b=json.load(sys.stdin)["body"] or ""; print(" ".join(sorted({m for m in re.findall(r"(?:clos(?:e|es|ed)|fix(?:es|ed)?|resolve[ds]?)\s*:?\s*#(\d+)", b, re.I)})))')
-          echo "issues: ${issues:-none}"
-          [ -n "$issues" ] || exit 0
-
+          
+          ISSUES=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""' \
+            | grep -oiE '(closes|fixes|resolves)[[:space:]]*:?[[:space:]]*#[0-9]+' \
+            | grep -oE '[0-9]+' | sort -u | tr '\n' ' ' || true)
+          echo "issues: ${ISSUES:-none}"
+          [ -n "$ISSUES" ] || exit 0
+          
           gh project item-list 1 --owner "${REPO%%/*}" --format json --limit 200 \
-            | python3 -c 'import json,sys
-items = json.load(sys.stdin)["items"]
-want = set(sys.argv[1].split())
-for i in items:
-    n = (i.get("content") or {}).get("number")
-    if n is not None and str(n) in want:
-        print(n, i["id"])' "$issues" \
-            | while read -r number item; do
-                echo "moving #$number -> option $OPT"
-                gh project item-edit --project-id "$PROJECT" --id "$item" \
-                  --field-id "$FIELD" --single-select-option-id "$OPT"
-              done
+            --jq '.items[] | "\(.content.number // "") \(.id)"' > items.txt
+          
+          while read -r number item; do
+            case " $ISSUES " in
+              *" $number "*) echo "moving #$number"; gh project item-edit --project-id "$PROJECT" --id "$item" --field-id "$FIELD" --single-select-option-id "$OPT" ;;
+            esac
+          done < items.txt
