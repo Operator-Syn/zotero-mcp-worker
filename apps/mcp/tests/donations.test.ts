@@ -227,7 +227,7 @@ describe('POST /paypal/webhook', () => {
     expect(missing.status).toBe(200);
 
     await expect(donationRows()).resolves.toMatchObject([
-      { event_id: 'WH-MISSING-1', tenant_id: null, outcome: 'ignored:missing_custom_id' },
+      { event_id: 'WH-MISSING-1', tenant_id: null, outcome: 'ignored:missing_tenant_reference' },
       { event_id: 'WH-UNKNOWN-1', tenant_id: null, outcome: 'refused:unknown_tenant' },
     ]);
     await expect(boostUntil()).resolves.toBeNull();

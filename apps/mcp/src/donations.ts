@@ -13,7 +13,7 @@
  *
  * Idempotency is the database's: `recordIfNew` inserts PayPal's event id before
  * the boost is extended, and a replay returns immediately. The invoice's
- * `custom_id` names the tenant, and a `PAID` event grants only when the invoice
+ * `detail.reference` names the tenant as `eisora-tenant:<id>`, and `custom_id` would too and a `PAID` event grants only when the invoice
  * is actually fully paid — PayPal fires `PAID` for partial and pending
  * payments too.
  */
@@ -203,7 +203,7 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
 
   if (eventType === PAYPAL_PAID) {
     if (namedTenant === null) {
-      await recordOutcome(donations, eventId, 'ignored:missing_custom_id');
+      await recordOutcome(donations, eventId, 'ignored:missing_tenant_reference');
     } else if (tenant === null) {
       await recordOutcome(donations, eventId, 'refused:unknown_tenant');
     } else if (resource === null || !isFullyPaid(resource)) {

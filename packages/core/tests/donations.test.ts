@@ -191,6 +191,13 @@ describe('invoice fields', () => {
     expect(invoiceTenantId({ custom_id: TENANT })).toBe(TENANT);
     expect(invoiceTenantId({ detail: { custom_id: TENANT } })).toBe(TENANT);
     expect(invoiceTenantId({ detail: { reference: TENANT } })).toBeNull();
+    // The carrier that actually survives PayPal: `custom_id` is dropped at creation.
+    expect(invoiceTenantId({ detail: { reference: `eisora-tenant:${TENANT}` } })).toBe(TENANT);
+    expect(invoiceTenantId({ detail: { memo: `eisora-tenant:${TENANT}` } })).toBe(TENANT);
+    expect(invoiceTenantId({ detail: { reference: 'eisora-tenant:' } })).toBeNull();
+    expect(invoiceTenantId({ detail: { reference: 'deal-ref' } })).toBeNull();
+    // Longer than the prefix, so a missing check would slice it into a plausible tenant.
+    expect(invoiceTenantId({ detail: { reference: 'deal-reference-for-12345' } })).toBeNull();
     expect(invoiceTenantId({ custom_id: '' })).toBeNull();
     expect(invoiceTenantId(null)).toBeNull();
   });
