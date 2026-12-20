@@ -1,9 +1,9 @@
 /**
- * Where the interest-list form posts. `null` means no list exists yet: the form validates the address, says
- * plainly that nothing was sent, and never pretends otherwise. Set this to the endpoint's URL when one exists.
- * It is a public value; this workspace binds no secret.
+ * Where the call to action goes: the dashboard, which carries the Google sign-in and brings the person back after.
+ * It must be the dashboard origin the Workers trust (`DASHBOARD_ORIGIN` in `packages/core/src/dashboard.ts`), and
+ * `tests/signin.test.tsx` holds it there. It is a public value; this workspace binds no secret.
  */
-export const INTEREST_LIST_ACTION: string | null = null;
+export const SIGN_IN_URL = 'https://dash.eisora.syn-forge.com/';
 
 /**
  * The product name and the one hostname it is served from. The name is a coinage chosen to be unique; it is not a
@@ -15,7 +15,7 @@ export const PRODUCT_HOST = 'eisora.syn-forge.com';
 /** The homepage's title and description: the tab, the search result and the share card all say these words. */
 export const SITE_TITLE = `${PRODUCT_NAME}: give your advisor the source before they ask`;
 export const SITE_DESCRIPTION =
-  'Connect your Zotero library to your AI assistant. It finds the paper, reads the record and builds the citation. Not open yet: join the interest list.';
+  'Connect your Zotero library to your AI assistant. It finds the paper, reads the record and builds the citation. Not open yet, but you can already sign in with Google.';
 
 export const SECTIONS = [
   { id: 'draft', label: 'The draft' },
