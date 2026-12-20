@@ -46,7 +46,7 @@ Run from the repository root.
 | `bun run test`                  | Vitest inside the real Workers runtime (workerd), ~1s                                                                                     |
 | `bun run lint`                  | Biome lint + format check across every workspace (`bun run lint:fix` applies fixes)                                                       |
 | `bun run typecheck`             | `tsc --noEmit` for every workspace                                                                                                        |
-| `bun run check`                 | typecheck + lint + tests + the onboarding map and link checks                                                                             |
+| `bun run check`                 | typecheck + lint + tests + the onboarding map, migration and link checks                                                                  |
 | `bun run verify`                | End-to-end MCP checks against a live endpoint (a local `TENANCY_MODE=off` run: the production host no longer accepts the shared token)    |
 | `bun run verify:write`          | Create/update/trash/restore/delete round trip; opt-in, one library at a time                                                              |
 | `bun run deploy`                | Publish the MCP Worker to Cloudflare; CI runs this on `main`, so do not run it by hand                                                    |
@@ -56,16 +56,17 @@ The rules that make those checks meaningful are in the workspace that enforces t
 
 ## Verifying a change
 
-Three levels, cheapest first. `bun run check` runs on every change and already includes the three documentation checks, so a moved path, a broken link or a stale merge conflict fails the same gate as a failing test; the end-to-end level you run depends on what you touched.
+Three levels, cheapest first. `bun run check` runs on every change and already includes the four structural checks, so a moved path, a repeated migration prefix, a broken link or a stale merge conflict fails the same gate as a failing test; the end-to-end level you run depends on what you touched.
 
-| Level                | Command                 | What it proves                                                                                                      | Needs                                                   |
-| -------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Unit and protocol    | `bun run check`         | types, lint, request path and tool shaping inside workerd, plus the onboarding map, links and conflict markers, ~3s | nothing                                                 |
-| Repository structure | `bun run check:map`     | every path the onboarding map indexes exists, and every required document or playbook is indexed and reachable      | nothing                                                 |
-| Documentation links  | `bun run check:links`   | no relative link in the tracked documentation points at a file that is not there                                    | nothing                                                 |
-| Conflict markers     | `bun run check:markers` | no tracked text file still carries `<<<<<<<`, `=======` or `>>>>>>>` from an unfinished merge                       | nothing                                                 |
-| Read-only end-to-end | `bun run verify`        | the real Zotero read integration, the 20-tool catalogue and the protocol edges                                      | a running endpoint plus a real key                      |
-| Write end-to-end     | `bun run verify:write`  | create → read back → update → trash → restore → permanent delete on a live library                                  | a running endpoint, a write-scoped key, a named library |
+| Level                | Command                    | What it proves                                                                                                      | Needs                                                   |
+| -------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| Unit and protocol    | `bun run check`            | types, lint, request path and tool shaping inside workerd, plus the onboarding map, links and conflict markers, ~3s | nothing                                                 |
+| Repository structure | `bun run check:map`        | every path the onboarding map indexes exists, and every required document or playbook is indexed and reachable      | nothing                                                 |
+| Migrations           | `bun run check:migrations` | every migration is named `NNNN_name.sql`, no two share a prefix, and each is built by at least one suite's schema   | nothing                                                 |
+| Documentation links  | `bun run check:links`      | no relative link in the tracked documentation points at a file that is not there                                    | nothing                                                 |
+| Conflict markers     | `bun run check:markers`    | no tracked text file still carries `<<<<<<<`, `=======` or `>>>>>>>` from an unfinished merge                       | nothing                                                 |
+| Read-only end-to-end | `bun run verify`           | the real Zotero read integration, the 20-tool catalogue and the protocol edges                                      | a running endpoint plus a real key                      |
+| Write end-to-end     | `bun run verify:write`     | create → read back → update → trash → restore → permanent delete on a live library                                  | a running endpoint, a write-scoped key, a named library |
 
 Every check script lives in the repository's own onboarding skill, so a fresh clone has them. Each exits non-zero on a problem: run it directly rather than through a pipe, because a pipe reports the last command's status and a missing script then reads as a pass.
 
