@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectPage } from '~/components/ConnectPage';
 import { createConnectApi } from '~/lib/api';
-import { PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
+import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
 /**
  * The three states of the page against a stubbed API: one `fetch` router that records every call. The page is rendered
@@ -67,7 +67,11 @@ function stubApi(routes: Routes) {
     return handler(call);
   });
   const view = (signInHref = SIGN_IN) => (
-    <ConnectPage api={createConnectApi(MCP, stub as unknown as typeof fetch)} signInHref={signInHref} />
+    <ConnectPage
+      api={createConnectApi(MCP, stub as unknown as typeof fetch)}
+      signInHref={signInHref}
+      mcpAddress={mcpEndpoint(PRODUCTION_ORIGINS)}
+    />
   );
   const count = (name: string) => sent.filter((call) => `${call.method} ${call.path}` === name).length;
   return { sent, view, count };
@@ -452,6 +456,65 @@ describe('5. disconnect', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
     await screen.findByRole('link', { name: 'Sign in with Google' });
     expect(screen.getByRole('status').textContent).toContain('Your key was removed from Eisora');
+  });
+});
+
+describe('5a. what to do next', () => {
+  const ADDRESS = 'https://zotero-mcp.syn-forge.com/mcp';
+
+  it('shows a connected person the address, where to add it, the sign-in and how to check', async () => {
+    const { view } = stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) });
+    render(view());
+
+    const section = within(await screen.findByRole('region', { name: 'what to do next' }));
+    expect(section.getAllByText(ADDRESS).length).toBeGreaterThan(0);
+    expect(section.getByText(`claude mcp add --transport http eisora ${ADDRESS}`, { exact: false })).toBeTruthy();
+    expect(section.getByText(/same Google account you used here/)).toBeTruthy();
+    expect(section.getByText(/which Zotero libraries it can see/)).toBeTruthy();
+  });
+
+  it('says plainly that it is not open yet, so nobody is told an assistant can use the key today', async () => {
+    const { view } = stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) });
+    render(view());
+
+    const section = within(await screen.findByRole('region', { name: 'what to do next' }));
+    expect(section.getByText(/Not open yet\./)).toBeTruthy();
+    expect(section.getByText(/cannot use it until the service opens/)).toBeTruthy();
+  });
+
+  it('is not shown before a key is stored, when signed out, or when the server cannot read the stored key', async () => {
+    const noKey = stubApi({ 'GET /connect/state': NO_KEY });
+    const first = render(noKey.view());
+    await screen.findByLabelText('Zotero API key');
+    expect(screen.queryByRole('region', { name: 'what to do next' })).toBeNull();
+    first.unmount();
+
+    const out = stubApi({ 'GET /connect/state': SIGNED_OUT });
+    const second = render(out.view());
+    await screen.findByRole('link', { name: 'Sign in with Google' });
+    expect(screen.queryByRole('region', { name: 'what to do next' })).toBeNull();
+    second.unmount();
+
+    const broken = stubApi({
+      'GET /connect/state': () =>
+        Response.json({ connected: true, zoteroUserId: '12345', error: 'The stored key can no longer be read.' }),
+    });
+    render(broken.view());
+    await screen.findByText('A Zotero key is stored');
+    expect(screen.queryByRole('region', { name: 'what to do next' })).toBeNull();
+  });
+
+  it("is not shown when the server reports a problem with the key, even though it knows the key's permissions", async () => {
+    const { view } = stubApi({
+      'GET /connect/state': () =>
+        Response.json({ ...CONNECTED, error: 'Zotero refused the stored key.', libraries: null }),
+    });
+    render(view());
+
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toBe('Zotero refused the stored key.');
+    expect(screen.getByText('what this key may do')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'what to do next' })).toBeNull();
   });
 });
 

@@ -28,6 +28,15 @@ export const LOCAL_ORIGINS: Origins = {
 /** `vite dev` talks to the local Workers; every build talks to production. */
 export const ORIGINS: Origins = import.meta.env.DEV ? LOCAL_ORIGINS : PRODUCTION_ORIGINS;
 
+/**
+ * The address a person gives an assistant: the MCP resource, which is the MCP Worker's origin plus `/mcp`.
+ * `tests/jsdom/origins.test.ts` holds it equal to `MCP_RESOURCE` in `apps/mcp/wrangler.jsonc`, the value the Worker
+ * itself advertises as its resource.
+ */
+export function mcpEndpoint(origins: Origins): string {
+  return new URL('/mcp', origins.mcp).toString();
+}
+
 /** Where "Sign in with Google" goes: the authorization Worker, told to send the person back here afterwards. */
 export function signInUrl(origins: Origins): string {
   const url = new URL('/connect/signin', origins.auth);
