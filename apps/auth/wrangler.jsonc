@@ -22,7 +22,7 @@
   // Registered clients, grants and tokens. The namespace must exist before the
   // first deploy; losing or recreating it invalidates every client and grant.
   // The all-zero id is a local placeholder and must be replaced in production.
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "5baeba36fb9a45808274a8767fae90d9" }],
   // The same database the MCP Worker uses, for the accounts table only. The
   // Connect surface writes the account row and nothing about Zotero; the MCP
   // Worker owns the tenant, the credential and the keyring.
@@ -30,7 +30,7 @@
     {
       "binding": "DB",
       "database_name": "zotero-mcp-tenants",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "d1e5100e-da30-4d3e-8be9-4cf7efd5b3b3",
       "migrations_dir": "../../packages/core/migrations"
     }
   ],

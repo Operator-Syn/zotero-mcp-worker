@@ -47,7 +47,7 @@
     {
       "binding": "DB",
       "database_name": "zotero-mcp-tenants",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "d1e5100e-da30-4d3e-8be9-4cf7efd5b3b3",
       "migrations_dir": "../../packages/core/migrations"
     }
   ],
