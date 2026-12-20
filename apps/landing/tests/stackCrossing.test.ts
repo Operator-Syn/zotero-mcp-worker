@@ -1,0 +1,175 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_LAYOUT, type Layout, SHEET_COUNT, sheetPose } from '~/lib/stack';
+
+/**
+ * No two sheets may pass through each other. The scene draws with a depth buffer, so where one sheet's surface crosses
+ * another's the picture has a hard, straight seam (a corner "cut" by a neighbour). Sheets of the same side of the page
+ * overlap on screen, and the depth of a sheet that has been read and of one still to come change at different rates,
+ * so their order swaps at some scroll position: that swap must happen where they no longer overlap.
+ *
+ * This replays `sheetPose`, the vertex curl in `shaders.ts` and the mesh transform and camera in `scene.ts` on a
+ * software depth buffer, and for every pair of sheets asks whether A is in front of B somewhere and behind it
+ * somewhere else in the region they share. Two surfaces that never touch cannot do both.
+ */
+const SHEET_WIDTH = 1.1;
+const SHEET_HEIGHT = 1.55;
+const SEGMENTS_X = 18;
+const SEGMENTS_Y = 26;
+const CAMERA_Z = 4;
+const SHEET_SCALE = 1.05;
+const CURL_PER_BEND = 2.4;
+const GRID_X = 160;
+const GRID_Y = 120;
+
+/** Cells where a pair has to disagree about which is in front, each way, before it counts as a crossing. */
+const CROSSING_CELLS = 3;
+
+const scene = readFileSync(fileURLToPath(new URL('../src/three/scene.ts', import.meta.url)), 'utf8');
+const shader = readFileSync(fileURLToPath(new URL('../src/three/shaders.ts', import.meta.url)), 'utf8');
+
+type Vec3 = readonly [number, number, number];
+interface Projected {
+  readonly ndc: readonly (readonly [number, number])[];
+  readonly depth: readonly number[];
+}
+
+function rotate([x0, y0, z0]: Vec3, rx: number, ry: number, rz: number): Vec3 {
+  let x = x0;
+  let y = y0;
+  let z = z0;
+  let c = Math.cos(rz);
+  let s = Math.sin(rz);
+  [x, y] = [c * x - s * y, s * x + c * y];
+  c = Math.cos(ry);
+  s = Math.sin(ry);
+  [x, z] = [c * x + s * z, -s * x + c * z];
+  c = Math.cos(rx);
+  s = Math.sin(rx);
+  [y, z] = [c * y - s * z, s * y + c * z];
+  return [x, y, z];
+}
+
+function project(index: number, focus: number, aspect: number, layout: Layout, scale: number): Projected {
+  const pose = sheetPose(index, focus, aspect, layout);
+  const k = pose.bend * CURL_PER_BEND;
+  const ndc: [number, number][] = [];
+  const depth: number[] = [];
+  for (let row = 0; row <= SEGMENTS_Y; row += 1) {
+    for (let column = 0; column <= SEGMENTS_X; column += 1) {
+      let x = -SHEET_WIDTH / 2 + (SHEET_WIDTH * column) / SEGMENTS_X;
+      const y = SHEET_HEIGHT / 2 - (SHEET_HEIGHT * row) / SEGMENTS_Y;
+      let z = 0;
+      if (Math.abs(k) > 1e-4) {
+        const angle = k * x;
+        x = Math.sin(angle) / k;
+        z = (1 - Math.cos(angle)) / k;
+      }
+      const turned = rotate([x * scale, y * scale, z * scale], pose.rotX, pose.rotY, pose.rotZ);
+      const distance = CAMERA_Z - (turned[2] + pose.z);
+      ndc.push([(turned[0] + pose.x) / ((distance / CAMERA_Z) * aspect), (turned[1] + pose.y) / (distance / CAMERA_Z)]);
+      depth.push(distance);
+    }
+  }
+  return { ndc, depth };
+}
+
+function depthBuffer(sheet: Projected): Float32Array {
+  const buffer = new Float32Array(GRID_X * GRID_Y).fill(Number.POSITIVE_INFINITY);
+  const at = (column: number, row: number) => row * (SEGMENTS_X + 1) + column;
+  const triangle = (a: number, b: number, c: number) => {
+    const pa = sheet.ndc[a];
+    const pb = sheet.ndc[b];
+    const pc = sheet.ndc[c];
+    if (pa === undefined || pb === undefined || pc === undefined) return;
+    const toX = (n: number) => ((n + 1) / 2) * GRID_X;
+    const toY = (n: number) => ((1 - n) / 2) * GRID_Y;
+    const [ax, ay, bx, by, cx, cy] = [toX(pa[0]), toY(pa[1]), toX(pb[0]), toY(pb[1]), toX(pc[0]), toY(pc[1])];
+    const minX = Math.max(0, Math.floor(Math.min(ax, bx, cx)));
+    const maxX = Math.min(GRID_X - 1, Math.ceil(Math.max(ax, bx, cx)));
+    const minY = Math.max(0, Math.floor(Math.min(ay, by, cy)));
+    const maxY = Math.min(GRID_Y - 1, Math.ceil(Math.max(ay, by, cy)));
+    const denominator = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+    if (Math.abs(denominator) < 1e-9) return;
+    for (let y = minY; y <= maxY; y += 1) {
+      for (let x = minX; x <= maxX; x += 1) {
+        const px = x + 0.5;
+        const py = y + 0.5;
+        const l1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denominator;
+        const l2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denominator;
+        const l3 = 1 - l1 - l2;
+        if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+        const d = l1 * (sheet.depth[a] ?? 0) + l2 * (sheet.depth[b] ?? 0) + l3 * (sheet.depth[c] ?? 0);
+        const cell = y * GRID_X + x;
+        if (d < (buffer[cell] ?? Number.POSITIVE_INFINITY)) buffer[cell] = d;
+      }
+    }
+  };
+  for (let row = 0; row < SEGMENTS_Y; row += 1) {
+    for (let column = 0; column < SEGMENTS_X; column += 1) {
+      triangle(at(column, row), at(column + 1, row), at(column, row + 1));
+      triangle(at(column + 1, row), at(column + 1, row + 1), at(column, row + 1));
+    }
+  }
+  return buffer;
+}
+
+interface Crossing {
+  readonly focus: number;
+  readonly pair: readonly [number, number];
+}
+
+function crossings(layout: Layout, aspect: number, scale: number, step: number): Crossing[] {
+  const found: Crossing[] = [];
+  for (let focus = 0; focus <= SHEET_COUNT - 1 + 1e-9; focus += step) {
+    const buffers = Array.from({ length: SHEET_COUNT }, (_, index) =>
+      depthBuffer(project(index, focus, aspect, layout, scale)),
+    );
+    for (let a = 0; a < SHEET_COUNT; a += 1) {
+      for (let b = a + 1; b < SHEET_COUNT; b += 1) {
+        let aFront = 0;
+        let bFront = 0;
+        const first = buffers[a];
+        const second = buffers[b];
+        if (first === undefined || second === undefined) continue;
+        for (let cell = 0; cell < GRID_X * GRID_Y; cell += 1) {
+          const da = first[cell] ?? Number.POSITIVE_INFINITY;
+          const db = second[cell] ?? Number.POSITIVE_INFINITY;
+          if (!Number.isFinite(da) || !Number.isFinite(db)) continue;
+          if (da < db) aFront += 1;
+          else bFront += 1;
+        }
+        if (aFront >= CROSSING_CELLS && bFront >= CROSSING_CELLS)
+          found.push({ focus: Math.round(focus * 100) / 100, pair: [a, b] });
+      }
+    }
+  }
+  return found;
+}
+
+describe('the replay uses the numbers the scene draws with', () => {
+  // The constants above are copies: this fails when the scene moves and the copy does not, so the check below can
+  // never keep passing about a scene that no longer exists.
+  it('matches scene.ts and shaders.ts', () => {
+    const number = (name: string) => Number(new RegExp(`const ${name} = ([0-9.]+);`).exec(scene)?.[1]);
+    expect(number('SHEET_WIDTH')).toBe(SHEET_WIDTH);
+    expect(number('SHEET_HEIGHT')).toBe(SHEET_HEIGHT);
+    expect(number('SEGMENTS_X')).toBe(SEGMENTS_X);
+    expect(number('SEGMENTS_Y')).toBe(SEGMENTS_Y);
+    expect(number('CAMERA_Z')).toBe(CAMERA_Z);
+    expect(number('SHEET_SCALE')).toBe(SHEET_SCALE);
+    expect(shader).toContain(`float k=uBend*${CURL_PER_BEND};`);
+  });
+});
+
+describe('no sheet passes through another', () => {
+  it.each([0.9, 1.0, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
+    expect(crossings(DEFAULT_LAYOUT, aspect, SHEET_SCALE, 0.05)).toEqual([]);
+  });
+
+  it('can see a crossing when there is one (a read sheet that drifts out too slowly)', () => {
+    const swapping: Layout = { ...DEFAULT_LAYOUT, drift: 0.5 };
+    expect(crossings(swapping, 1.6, SHEET_SCALE, 0.05).length).toBeGreaterThan(0);
+  });
+});

@@ -23,7 +23,11 @@ export interface Layout {
   readonly xFocus: number;
   /** How far a sheet still to come sits toward the middle of the page, at most. */
   readonly pull: number;
-  /** How much farther out, per sheet of distance, a sheet that has been read flies. */
+  /**
+   * How much farther out, per sheet of distance, a sheet that has been read flies. It has to be clear of the sheet two
+   * places behind it on the same side by the time their depths swap, about one sheet of scroll later, or one passes
+   * through the other: `tests/stackCrossing.test.ts` replays the scene and fails when it does.
+   */
   readonly drift: number;
   /** How much higher, per sheet of distance, a sheet that has been read rises. */
   readonly lift: number;
@@ -50,7 +54,7 @@ export interface Layout {
 export const DEFAULT_LAYOUT: Layout = {
   xFocus: 0.78,
   pull: 0.18,
-  drift: 0.5,
+  drift: 1.5,
   lift: 0.3,
   yAhead: 0.06,
   depthAhead: 0.5,
@@ -124,7 +128,9 @@ export function sheetPose(index: number, focus: number, aspect: number, layout: 
   const rotY = -side * layout.yaw * Math.min(distance, 1);
   const rotX = 0.05 * Math.min(distance, 1);
   const curl = Math.sin(Math.PI * Math.min(distance, 1)) * layout.bend;
-  const bend = offset > 0 ? curl : -curl;
+  // A sheet being read lifts at its edges toward the viewer, and one arriving bulges away from them. The other way round,
+  // the leaving sheet's edges curl back into the sheet behind it (by as much as 0.3 units, against a gap of about 0.15).
+  const bend = offset > 0 ? -curl : curl;
 
   return { x, y, z, rotX, rotY, rotZ, bend };
 }
