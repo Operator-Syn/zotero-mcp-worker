@@ -2,13 +2,14 @@
 
 Twelve weeks at roughly ten hours a week. The schedule was anchored on Monday 2026-12-22; M0
 and M1 were finished before week one began, so the remaining eight weeks are re-anchored from
-that Monday and launch moves from 2027-03-15 to **2027-02-16**. Every date below is the end of
-the week named beside it, and every milestone is gated on evidence rather than on effort
-spent.
+that Monday. The finish line is a **free beta opening 2027-02-02**, the week M4 completes, not a
+paid launch: payment is designed but not integrated (M5), so the product ships to testers first
+and sells later. Every date below is the end of the week named beside it, and every milestone is
+gated on evidence rather than on effort spent.
 
-The plan behind this is a paid service where each customer's agent reads that customer's own
-Zotero library. The repository now serves many tenants for reads and gated writes; what
-remains is the authorization server, onboarding, caps, payment and launch.
+The plan behind this is a hosted service where each customer's agent reads that customer's own
+Zotero library. The repository now serves many tenants for reads and gated writes; what remains
+is the authorization server, onboarding, caps, and — built but unconnected — payment.
 
 ## Definition of done
 
@@ -168,19 +169,30 @@ counters reset, and a stored object observed disappearing at its retention bound
 
 **Week 7, ending 2027-02-09.**
 
-Prepaid terms, not subscriptions. One payment buys 3, 6 or 12 months. The pricing decision is
+Prepaid terms, not subscriptions. One payment buys **1, 3 or 5 months**. The pricing decision is
 a **flat hosting fee**: nothing scales with API calls, request volume or library size, and no
-charge is made per Zotero request.
+charge is made per Zotero request. One month exists so a customer can try the service as a
+customer before committing; five is the longest term sold, which keeps the money small enough to
+be a hosting decision rather than a procurement one.
 
-- PayPal Orders checkout, with webhook signature verification.
-- `CHECKOUT.ORDER.COMPLETED` or `PAYMENT.CAPTURE.COMPLETED` grants the term by moving
-  `paid_until`; `PAYMENT.CAPTURE.REFUNDED` and `PAYMENT.CAPTURE.REVERSED` take it back.
-- A new append-only migration `0003` adds `paid_until` to the tenants table. `0001` is applied
-  remotely and is never edited; it already carries
+**Decided 2026-12-20: the payment provider is not integrated yet.** No PayPal business
+connection, no checkout, no webhook. What is built is everything except the money, so that
+connecting a provider later is a boundary and not a migration:
+
+- The **terms model** ships now: `paid_until` on the tenants table via a new append-only
+  migration `0003`. `0001` is applied remotely and is never edited; it already carries
   `status IN ('active','read_only','suspended')`, which the grace ladder reuses rather than
   introducing a fourth state.
-- The lifecycle cron: **15 days of grace** after `paid_until`, then suspend. That grace
-  period is the only dunning this product does, by design.
+- A **payment adapter** interface with one working implementation that is not a payment
+  provider: an operator-granted term, used by the beta and by hand for a customer who pays
+  another way. Signing a provider means writing a second implementation of that interface, not
+  touching the gate.
+- The **lifecycle cron** ships and is exercised by tests: 15 days of grace after `paid_until`,
+  then suspend. That grace period is the only dunning this product does, by design.
+- When a provider is connected, the grant is a completed capture moving `paid_until` forward and
+  a refund or reversal moving it back, with webhook signature verification on the way in. Left
+  unbuilt because a webhook endpoint nobody can test against a sandbox is a liability, not a
+  feature.
 - Decide what a lapsed tenant is told. The gate answers `401 unauthorized` for a suspended
   tenant deliberately, so that "suspended" is indistinguishable from "does not exist" and no
   token can be probed for existence — which means a paying customer whose prepay lapsed
@@ -188,13 +200,27 @@ charge is made per Zotero request.
   or a valid token is allowed to read its own billing state. A tenant's own state is not
   someone else's, so allowing the second does not weaken the check.
 
-**Evidence:** a sandbox payment granting months, a refund removing them, and a lapsed tenant
-observed passing through grace and suspending on schedule.
+**Evidence:** a term granted through the adapter and observed in the token path, the same term
+expiring through grace into suspension on a compressed clock, and a tenant told to renew before
+it does. No sandbox payment is required, because no provider is connected.
 
-## M6 — Hardening and launch
+## M6 — The free beta, and hardening under it
 
-**Week 8, ending 2027-02-16.**
+**From 2027-02-02, the day M4 finishes.**
 
+The product stops at M4 and opens a **free beta** rather than going straight to sale. No money is
+collected, because no payment provider is connected (M5), and a beta is the honest state for a
+service whose commercial permission is an unresolved risk.
+
+- A beta tenant is granted a term through the operator adapter, **long enough that the grace
+  ladder cannot fire during the beta**. A tester whose account suspends mid-trial teaches them
+  the wrong thing about the product, and a suspension caused by our own schedule would read as a
+  bug.
+- M4's caps stay enforced and are the load-bearing protection: the renderer is single-flight on
+  one host, so a beta where one tester renders in a loop is indistinguishable from an outage for
+  everyone else.
+- Admission is an operator action, one tenant at a time, with the person told what is stored
+  about them and how to have it deleted.
 - A renderer queue so one tenant cannot starve another; the renderer is single-flight on one
   host today.
 - An audit log of tenant-level actions that excludes library contents.
@@ -202,8 +228,13 @@ observed passing through grace and suspending on schedule.
 - Terms of service and a privacy policy that state what is stored — an encrypted Zotero key,
   its scopes, the account email, and how long any downloaded file survives.
 
-**Evidence:** the restore drill written down with timestamps, and a two-tenant concurrent
-render that neither starves nor interleaves.
+**Evidence:** the beta tenant granted without money and seen working in the token path, a
+two-tenant concurrent render that neither starves nor interleaves, and the restore drill written
+down with timestamps.
+
+**What opens the paid product later** is M5's provider half and nothing else: a checkout, a
+webhook, and a second implementation of the adapter. The gate, the terms model, the caps and the
+Connect page are the same code whether the tenant paid or was invited.
 
 ## Deliberately not built
 
