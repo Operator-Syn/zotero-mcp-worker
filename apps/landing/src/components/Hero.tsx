@@ -6,7 +6,7 @@ import { InterestForm } from './InterestForm';
 import { ArrowMark, BurstMark, CircleMark, CoffeeRing, PaperClip, SpiralMark, SquiggleMark, TickMark } from './marks';
 import { Sheet } from './Sheet';
 
-const AUTO_RESOLVE_MS = 1700;
+const AUTO_RESOLVE_MS = 900;
 
 interface ClaimParagraphProps {
   readonly claim: MarginClaim;
@@ -132,7 +132,12 @@ export function Hero() {
               style={{ '--tilt': '-1.8deg' }}
             />
 
-            <Sheet tilt={-0.5} tape={['top-left', 'top-right']} className="px-6 pb-9 pt-10 sm:px-10 lg:px-14 lg:pt-12">
+            <Sheet
+              tilt={-0.5}
+              lean={2.2}
+              tape={['top-left', 'top-right']}
+              className="px-6 pb-9 pt-10 sm:px-10 lg:px-14 lg:pt-12"
+            >
               <PaperClip className="absolute -top-7 right-16 h-24 w-9 rotate-[8deg]" />
               <CoffeeRing className="pointer-events-none absolute -bottom-12 -left-10 size-44 rotate-12 mix-blend-multiply" />
 
@@ -181,7 +186,7 @@ export function Hero() {
         </div>
 
         <div className="relative order-1 lg:order-2 lg:pt-6">
-          <SpiralMark className="absolute -right-2 -top-10 hidden size-16 text-blue-pen/70 lg:block" delay={600} />
+          <SpiralMark className="absolute -right-2 -top-10 hidden size-16 text-blue-pen/70 lg:block" delay={350} />
           <h1
             id="hero-title"
             className="font-serif text-[clamp(2.5rem,5.3vw,4.7rem)] font-bold leading-[0.98] tracking-tight text-ink"
@@ -191,13 +196,13 @@ export function Hero() {
               advisor
               <CircleMark
                 className="pointer-events-none absolute -inset-x-7 -inset-y-4 h-[calc(100%+2rem)] w-[calc(100%+3.5rem)] text-red-pen"
-                delay={500}
+                delay={250}
                 stretch
               />
             </span>{' '}
             the <span className="marker">source</span> before they ask.
           </h1>
-          <SquiggleMark className="mt-3 h-4 w-56 text-red-pen" delay={900} />
+          <SquiggleMark className="mt-3 h-4 w-56 text-red-pen" delay={450} />
 
           <p className="mt-6 max-w-[34rem] text-[1.2rem] leading-[1.65] text-ink-soft">
             Connect your Zotero library to your AI assistant. It finds the paper, reads the record and the full text,
@@ -211,12 +216,12 @@ export function Hero() {
           <div className="relative mt-8 max-w-[22rem]">
             <ArrowMark
               className="absolute -left-14 -top-8 hidden size-14 rotate-[-30deg] text-ink-soft/60 sm:block"
-              delay={1200}
+              delay={650}
             />
             <p className="sticky-note animate-bob px-5 py-4 text-[1.7rem] leading-[0.95]" style={{ '--tilt': '3deg' }}>
               Not open yet. No price and no launch date either.
             </p>
-            <BurstMark className="absolute -right-8 -top-6 size-10 text-red-pen" delay={1400} />
+            <BurstMark className="absolute -right-8 -top-6 size-10 text-red-pen" delay={800} />
           </div>
         </div>
       </div>

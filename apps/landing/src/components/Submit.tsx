@@ -26,7 +26,7 @@ export function Submit() {
           tape={['top-left', 'bottom-right']}
           className="px-6 pb-12 pt-12 sm:px-10 lg:px-16"
         >
-          <BurstMark className="absolute right-10 top-8 hidden size-14 text-red-pen md:block" delay={400} />
+          <BurstMark className="absolute right-10 top-8 hidden size-14 text-red-pen md:block" delay={220} />
           <div className="grid gap-12 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:gap-16">
             <div>
               <h2
@@ -49,7 +49,7 @@ export function Submit() {
                 </p>
                 <ArrowMark
                   className="pointer-events-none absolute -top-7 right-0 hidden size-12 rotate-[200deg] text-red-pen/80 sm:block"
-                  delay={300}
+                  delay={160}
                 />
                 <InterestForm variant="closing" />
               </div>
@@ -60,7 +60,7 @@ export function Submit() {
               <ul className="mt-5 space-y-4">
                 {FACTS.map((fact, index) => (
                   <li key={fact} className="flex items-start gap-3">
-                    <TickMark className="mt-1 size-7 shrink-0 text-blue-pen" delay={index * 220} />
+                    <TickMark className="mt-1 size-7 shrink-0 text-blue-pen" delay={index * 120} />
                     <p className="text-[1.05rem] text-ink">{fact}</p>
                   </li>
                 ))}

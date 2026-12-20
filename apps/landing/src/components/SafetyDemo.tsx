@@ -141,8 +141,8 @@ export function SafetyDemo() {
           <ul className="mt-9 space-y-6">
             {LEGEND.map(({ Mark, color, text }, index) => (
               <li key={text}>
-                <Reveal delay={index * 110} className="flex items-start gap-5">
-                  <Mark className={`mt-1 h-9 w-24 shrink-0 ${color}`} delay={index * 200} />
+                <Reveal delay={index * 60} from="left" className="flex items-start gap-5">
+                  <Mark className={`mt-1 h-9 w-24 shrink-0 ${color}`} delay={index * 110} />
                   <p className="text-[1.05rem] text-ink">{text}</p>
                 </Reveal>
               </li>
@@ -156,8 +156,14 @@ export function SafetyDemo() {
           </p>
         </div>
 
-        <Reveal delay={140}>
-          <Sheet tilt={-0.9} tone="old" tape={['top-left', 'bottom-right']} className="px-6 pb-8 pt-8 sm:px-9">
+        <Reveal delay={80} from="right">
+          <Sheet
+            tilt={-0.9}
+            lean={1.8}
+            tone="old"
+            tape={['top-left', 'bottom-right']}
+            className="px-6 pb-8 pt-8 sm:px-9"
+          >
             <div className="flex flex-wrap items-center justify-between gap-4">
               <h3 className="font-pen text-[2.2rem] leading-none text-blue-pen">try to break it</h3>
               <div className="flex items-center gap-3">

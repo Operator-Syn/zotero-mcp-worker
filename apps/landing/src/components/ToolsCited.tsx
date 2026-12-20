@@ -45,7 +45,13 @@ export function ToolsCited() {
       className="relative mx-auto max-w-[88rem] px-5 py-16 lg:px-10 lg:py-24"
     >
       <Reveal>
-        <Sheet tilt={0.4} tone="ruled" tape={['top-left', 'top-right']} className="px-6 pb-12 pt-12 sm:px-10 lg:px-16">
+        <Sheet
+          tilt={0.4}
+          lean={1.2}
+          tone="ruled"
+          tape={['top-left', 'top-right']}
+          className="px-6 pb-12 pt-12 sm:px-10 lg:px-16"
+        >
           <div className="flex flex-wrap items-end justify-between gap-6">
             <div>
               <h2

@@ -2,6 +2,7 @@
 import { createRootRoute, HeadContent, Scripts } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { PRODUCT_NAME } from '~/content/site';
+import { NO_SCRIPT_CSS } from '~/lib/noScript';
 import appCss from '~/styles/app.css?url';
 
 const TITLE = `${PRODUCT_NAME}: give your advisor the source before they ask`;
@@ -11,9 +12,6 @@ const DESCRIPTION =
 /** A red caret, the proofreader's "insert here", as the tab icon. */
 const FAVICON =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Crect width='44' height='44' rx='9' fill='%23f8f5ec'/%3E%3Cpath d='M7 35 L20 13 L33 35 M32 7 v12 M26 13 h12' fill='none' stroke='%23bf352b' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E";
-
-const NO_SCRIPT_CSS =
-  '[data-reveal]{opacity:1;translate:none}[data-draw] path,[data-draw] ellipse,[data-draw] line,[data-draw] polyline{stroke-dashoffset:0}';
 
 export const Route = createRootRoute({
   head: () => ({
