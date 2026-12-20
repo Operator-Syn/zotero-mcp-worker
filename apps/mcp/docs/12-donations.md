@@ -41,8 +41,8 @@ without them every delivery fails verification rather than being trusted.
 
 ## What grants
 
-`INVOICING.INVOICE.PAID` grants only when the invoice names a known tenant in
-`custom_id` **and** `isFullyPaid(invoice)` is true: `status` is `PAID`, a total
+`INVOICING.INVOICE.PAID` grants only when the invoice names a known tenant **and**
+`isFullyPaid(invoice)` is true: `status` is `PAID`, a total
 and a paid amount are present, and paid >= total, compared as integers. PayPal
 fires `PAID` for partial and pending payments too, so the status alone is not
 enough. The grant is `TenantsRepository.recordBoost` plus one audit row:
@@ -52,10 +52,17 @@ action = donation_received, field = donation, actor_kind = system,
 event_id = <PayPal event id>, amount = <money string>
 ```
 
-`custom_id` is read from the invoice or its `detail`. An unknown tenant, a
-missing `custom_id`, a partial or pending payment, and an unhandled event type
-are recorded in `donation_events` as `refused:<reason>` or `ignored:<reason>`
-and answer `200`.
+The tenant is read from `detail.reference`, or its private twin `detail.memo`, and only
+when the value starts with `eisora-tenant:` - a reference written for another purpose is
+not a tenant. **PayPal's v2 invoice has no `custom_id` field.** The create call accepts
+one and silently discards it, so an invoice named that way arrives with nothing to
+identify the tenant: this was measured against a real sandbox invoice, which came back
+`ignored:missing_tenant_reference` with the money taken. A bare `custom_id` is still
+accepted when a resource carries one, and nothing writes one today.
+
+An unknown tenant, a reference naming no tenant, a partial or pending payment, and an
+unhandled event type are recorded in `donation_events` as `refused:<reason>` or
+`ignored:<reason>` and answer `200`.
 
 `INVOICING.INVOICE.REFUNDED` writes `donation_refunded` and leaves
 `tenants.boost_until` exactly as it was. A refund reverses money, not time the
@@ -77,15 +84,15 @@ The endpoint's JSON is only `{"received": true}` on `200` and `{"error":
 "..."}` on `400`. Refusals of a verified event are not HTTP errors; their
 reason is the `donation_events.outcome`:
 
-| Outcome                     | Meaning                                            |
-| --------------------------- | -------------------------------------------------- |
-| `granted`                   | A fully paid invoice extended the boost            |
-| `refused:not_fully_paid`    | `PAID` event, but paid < total                     |
-| `refused:unknown_tenant`    | `custom_id` names no tenant                        |
-| `ignored:missing_custom_id` | No `custom_id` on the invoice                      |
-| `ignored:refund`            | Refund recorded; boost unchanged                   |
-| `ignored:unknown_tenant`    | Refund naming a tenant this database does not know |
-| `ignored:unsupported_event` | Any other event type                               |
+| Outcome                            | Meaning                                            |
+| ---------------------------------- | -------------------------------------------------- |
+| `granted`                          | A fully paid invoice extended the boost            |
+| `refused:not_fully_paid`           | `PAID` event, but paid < total                     |
+| `refused:unknown_tenant`           | The reference names no tenant                      |
+| `ignored:missing_tenant_reference` | No `eisora-tenant:` reference on the invoice       |
+| `ignored:refund`                   | Refund recorded; boost unchanged                   |
+| `ignored:unknown_tenant`           | Refund naming a tenant this database does not know |
+| `ignored:unsupported_event`        | Any other event type                               |
 
 ## Tests
 
@@ -93,7 +100,7 @@ reason is the `donation_events.outcome`:
 at global `fetch`; the configured base in tests is `api-m.paypal.test`, so a
 missed stub fails on DNS rather than reaching the real API. It covers the
 grant, the replay, bad verification, a missing header, a partial payment, an
-unknown tenant and missing `custom_id`, a refund, the audit row's contents, an
+unknown tenant and a missing tenant reference, a refund, the audit row's contents, an
 ignored event type, and that the postback carries the parsed event.
 `packages/core/tests/donations.test.ts` covers the repository and the invoice
 arithmetic, including both `payments` shapes PayPal returns.
