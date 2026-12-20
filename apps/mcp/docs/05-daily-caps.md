@@ -30,6 +30,23 @@ request and never reaches the renderer. `apps/mcp/tests/gate.test.ts` sends a
 capped read and a capped render with a `fetch` stub that throws on any call, and
 asserts zero upstream calls.
 
+## A page served from the cache
+
+`zotero_pdf_pages` stores every page it renders in R2 and serves repeats from
+there (`08-object-retention.md`), but a hit is charged exactly like a miss: the
+render weight, one of the tenant's four render slots, one place in the render
+queue. The weight is decided from the request's shape before anything upstream
+is touched, which is the only point where a `429` can be answered for free.
+
+That is the price, not an oversight. What a tenant buys is the request, not this
+server's CPU, so a warmer cache is not their discount; and a price that drops on
+a hit is a price a caller can farm by asking only for the pages that are already
+warm. Hence no refund, no reduced weight for a hit, and no top-up inside the
+handler. The consequence a client can meet: a request served entirely from R2
+still takes a queue place and can be refused `render_queue_timeout`
+(`10-render-queue.md`), because a page request is admitted as a render-class
+request either way.
+
 ## The refusal
 
 Status `429`. The body extends the Worker's existing policy shape rather than
