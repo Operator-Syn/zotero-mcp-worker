@@ -300,13 +300,14 @@ describe('the usage panel', () => {
     expect(screen.queryByText(line)).toBeNull();
   });
 
-  it('says how old the figures are, and the age moves with the clock', async () => {
+  it('counts down to the reset and says nothing about how old the figures are', async () => {
     const { api } = stubUsage(() => Response.json(usageBody()));
     render(<UsagePanel api={api} />);
     await settle();
-    expect(screen.getByText(/^Resets in 6h 12m — updated 0s ago$/)).toBeTruthy();
+    expect(screen.getByText(/^Resets in 6h 12m$/)).toBeTruthy();
     await advance(4_000);
-    expect(screen.getByText(/^Resets in 6h 11m — updated 4s ago$/)).toBeTruthy();
+    expect(screen.getByText(/^Resets in 6h 11m$/)).toBeTruthy();
+    expect(screen.queryByText(/updated .*ago/)).toBeNull();
   });
 });
 

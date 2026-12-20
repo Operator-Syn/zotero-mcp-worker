@@ -79,7 +79,7 @@ function Meter({ api }: UsagePanelProps) {
           Reading your usage&hellip;
         </p>
       ) : (
-        <Figures usage={query.data} now={now} updatedAt={query.dataUpdatedAt} />
+        <Figures usage={query.data} now={now} />
       )}
     </section>
   );
@@ -88,11 +88,10 @@ function Meter({ api }: UsagePanelProps) {
 interface FiguresProps {
   readonly usage: Usage;
   readonly now: number;
-  readonly updatedAt: number;
 }
 
 /** What the person can act on: the share used, the two kinds of spend apart, and how many scanned pages are left. */
-function Figures({ usage, now, updatedAt }: FiguresProps) {
+function Figures({ usage, now }: FiguresProps) {
   const percent = usage.limit > 0 ? Math.min(100, Math.max(0, Math.round((usage.used / usage.limit) * 100))) : 100;
   const boosted = usage.boostUntil !== null && usage.boostUntil > now;
   return (
@@ -114,9 +113,7 @@ function Figures({ usage, now, updatedAt }: FiguresProps) {
           ? `About ${usage.pagesRemaining.toLocaleString()} scanned ${usage.pagesRemaining === 1 ? 'page' : 'pages'} left today.`
           : 'No scanned pages left today.'}
       </p>
-      <p className="mt-2 text-[0.95rem] text-ink-soft">
-        {resetLine(usage.resetAt, now)} &mdash; {updatedLine(updatedAt, now)}
-      </p>
+      <p className="mt-2 text-[0.95rem] text-ink-soft">{resetLine(usage.resetAt, now)}</p>
       <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
         One request is one question to your assistant. Looking at a scanned page counts as 20 requests.
       </p>
@@ -135,12 +132,4 @@ function resetLine(resetAt: string, now: number): string {
   const reset = Date.parse(resetAt);
   const left = countdown(reset - now);
   return left === null ? `Resets at ${clockTime(reset)}` : `Resets in ${left}`;
-}
-
-/** "updated 4s ago": how old the figures on screen are, ticking with the same clock as the countdown. */
-function updatedLine(updatedAt: number, now: number): string {
-  const seconds = Math.max(0, Math.floor((now - updatedAt) / 1000));
-  if (seconds < 60) return `updated ${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? `updated ${minutes}m ago` : `updated ${Math.floor(minutes / 60)}h ago`;
 }
