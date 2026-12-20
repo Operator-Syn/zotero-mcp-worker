@@ -1,11 +1,19 @@
 import { env, runDurableObjectAlarm } from 'cloudflare:test';
-import { encryptKey, type MasterKeyring, TenantsRepository, USAGE_DAILY_CAP, USAGE_RENDER_WEIGHT } from '@zmcp/core';
+import {
+  AdmissionRepository,
+  encryptKey,
+  type MasterKeyring,
+  TenantsRepository,
+  USAGE_DAILY_CAP,
+  USAGE_RENDER_WEIGHT,
+} from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
 import migration0003 from '../../../packages/core/migrations/0003_tenant_boost.sql?raw';
 import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import migration0010 from '../../../packages/core/migrations/0010_access_tokens.sql?raw';
+import migration0013 from '../../../packages/core/migrations/0013_admissions.sql?raw';
 import worker from '../src/index';
 import { acquireRender, RENDER_SLOT_TTL_MS } from '../src/rendergate';
 import { clearLibraryCache } from '../src/zotero';
@@ -105,6 +113,7 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 async function resetSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS tenant_admissions'),
     db.prepare('DROP TABLE IF EXISTS usage_rate'),
     db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
@@ -119,6 +128,7 @@ async function resetSchema(): Promise<void> {
       ...statements(migration0002),
       ...statements(migration0010),
       ...statements(migration0006),
+      ...statements(migration0013),
     ].map((sql) => db.prepare(sql)),
   );
 }
@@ -137,6 +147,7 @@ async function seedTenant(id: string): Promise<string> {
   const repo = new TenantsRepository(db);
   const account = await repo.createAccount({ authIssuer: 'https://auth.example', authSubject: `subject-${id}` });
   await repo.createTenant({ id, accountId: account.id, status: 'active', writesOptIn: true });
+  await new AdmissionRepository(db).admit({ tenantId: id, at: Date.now(), by: 'test' });
   const token = `${id}-token`;
   await repo.createTenantToken({ tenantId: id, tokenHash: await sha256Hex(token) });
   const encrypted = await encryptKey({

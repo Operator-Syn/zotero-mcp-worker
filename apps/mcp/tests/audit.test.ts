@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { TenantsRepository } from '@zmcp/core';
+import { AdmissionRepository, TenantsRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { clearLibraryCache } from '../src/zotero';
@@ -82,6 +82,7 @@ async function newAccount(): Promise<number> {
     authIssuer: 'https://accounts.google.com',
     authSubject: 'audit-test-subject',
   });
+  await new AdmissionRepository(db()).admit({ tenantId: `acct_${created.id}`, at: Date.now(), by: 'test' });
   return created.id;
 }
 

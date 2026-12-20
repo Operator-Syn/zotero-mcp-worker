@@ -16,6 +16,12 @@
  * undecryptable rows. Only the caller's own policy refusal (read-only, no write
  * opt-in) names its reason, and that reveals nothing about another tenant.
  *
+ * Beta admission is its own refusal, `403` with `code: "not_admitted"`, and it
+ * comes before every other check that hands the tenant a capability: an
+ * unadmitted tenant must not spend budget, take a render slot or reach Zotero.
+ * It is deliberately not a `401`: the credential is real and the account is
+ * waiting, and calling that a broken login is the wrong message.
+ *
  * The interim principal is an opaque bearer token stored as SHA-256 in
  * `tenant_tokens`; M2 replaces `authorizeTenantRequest` with a JWT `iss`/`sub`
  * to account mapping and keeps the refusals as they are.
@@ -24,6 +30,7 @@
 import { insufficientScope, type OAuthResourceAuth } from '@cloudflare/workers-oauth-provider';
 import {
   ACCESS_TOKEN_USED_STEP_MS,
+  AdmissionRepository,
   consumeRate,
   consumeUsage,
   decryptKey,
@@ -136,6 +143,34 @@ export async function authorized(request: Request, env: Env): Promise<boolean> {
   const token = presentedToken(request);
   if (token === null || token === '') return false;
   return tokensMatch(token, env.MCP_AUTH_TOKEN);
+}
+
+/**
+ * The beta-admission refusal, next to the others so the shape cannot drift.
+ *
+ * `403`, never `401`: a signed-in person with a real credential reads a `401` as
+ * a broken login, while `403` with a code says the account is real and waiting.
+ * `/connect/state` is the one route that answers an unadmitted account instead
+ * of refusing it, so the dashboard can render a waiting state.
+ */
+export function notAdmitted(): Response {
+  return new Response(
+    JSON.stringify({
+      error: 'Your account is not admitted to the beta yet. We will email you when it is.',
+      code: 'not_admitted',
+    }),
+    { status: 403, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+/**
+ * The one admission check every path that hands a tenant its capability calls.
+ * `null` means admitted; a response means refuse with it. One statement, one
+ * answer, so the gate and the Connect routes cannot disagree about a tenant.
+ */
+export async function admissionRefused(env: Env, tenantId: string): Promise<Response | null> {
+  if (await new AdmissionRepository(env.DB).isAdmitted(tenantId)) return null;
+  return notAdmitted();
 }
 
 export function unauthorized(): Response {
@@ -358,6 +393,12 @@ async function continueWithTenant(
   // A suspended tenant is indistinguishable from one that does not exist: both
   // are 401 with the same body, and neither reaches the credential row.
   if (tenant.status === 'suspended') return { ok: false, response: unauthorized() };
+
+  // Admission is the operator's allow-list and it precedes everything else a
+  // tenant could spend: no budget, no render slot, no Zotero request. A refused
+  // tenant is checked here so a later `consumeUsage` can never be reached.
+  const notInBeta = await admissionRefused(env, tenant.id);
+  if (notInBeta !== null) return { ok: false, response: notInBeta };
 
   const credential = await repository.getActiveCredential(tenant.id);
   if (credential === null) return { ok: false, response: refused(403, NO_KEY) };

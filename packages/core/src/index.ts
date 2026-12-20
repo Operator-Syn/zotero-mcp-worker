@@ -4,11 +4,13 @@
  *
  * Every module here is request-time logic, not an app: crypto holds the
  * credential AAD binding, tenants owns the prepared D1 statements, audit
- * records tenant-level actions from a fixed vocabulary, and reach decides a
- * selector only against the key's reachable set.
+ * records tenant-level actions from a fixed vocabulary, admissions is the
+ * operator's beta allow-list, and reach decides a selector only against the
+ * key's reachable set.
  */
 
 export * from './accounts';
+export * from './admissions';
 export * from './audit';
 export * from './crypto';
 export * from './dashboard';

@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import {
+  AdmissionRepository,
   BOOST_MULTIPLIER,
   encryptKey,
   type MasterKeyring,
@@ -13,6 +14,7 @@ import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.
 import migration0003 from '../../../packages/core/migrations/0003_tenant_boost.sql?raw';
 import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import migration0010 from '../../../packages/core/migrations/0010_access_tokens.sql?raw';
+import migration0013 from '../../../packages/core/migrations/0013_admissions.sql?raw';
 import worker from '../src/index';
 import { authorizeTenantRequest } from '../src/principal';
 import { clearLibraryCache } from '../src/zotero';
@@ -106,6 +108,7 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 async function resetSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS tenant_admissions'),
     db.prepare('DROP TABLE IF EXISTS usage_rate'),
     db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
@@ -120,6 +123,7 @@ async function resetSchema(): Promise<void> {
       ...statements(migration0002),
       ...statements(migration0010),
       ...statements(migration0006),
+      ...statements(migration0013),
     ].map((sql) => db.prepare(sql)),
   );
 }
@@ -131,6 +135,8 @@ async function sha256Hex(value: string): Promise<string> {
 
 interface SeedOptions {
   tenantId?: string;
+  /** Default true: a fixture describes a tenant the operator already let in. */
+  admitted?: boolean;
   status?: TenantStatus;
   writesOptIn?: boolean;
   token?: string | null;
@@ -149,6 +155,9 @@ async function seedTenant(options: SeedOptions = {}): Promise<string> {
     status: options.status ?? 'active',
     writesOptIn: options.writesOptIn ?? false,
   });
+  if (options.admitted !== false) {
+    await new AdmissionRepository(db).admit({ tenantId: id, at: Date.now(), by: 'test' });
+  }
   const token = options.token === undefined ? TOKEN_A : options.token;
   if (token !== null) {
     await repo.createTenantToken({ tenantId: id, tokenHash: await sha256Hex(token) });

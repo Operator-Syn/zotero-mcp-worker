@@ -4,12 +4,13 @@ Scripts in this folder talk to a live endpoint or emit production rows. They are
 run by a human at a terminal, they are not part of the Worker, and the checks
 that exercise their behaviour live in `../tests/`.
 
-| Script                 | What it does                                                                                   | Mutates                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------- |
-| `verify.mjs`           | End-to-end read checks against a running MCP endpoint                                          | nothing                       |
-| `verify-write.mjs`     | Create/update/trash/restore/delete round trip against a live library                           | real Zotero data, opt-in      |
-| `provision-tenant.mjs` | Validates one customer Zotero key and prints the rows for a hand-provisioned pilot tenant      | nothing; it prints SQL        |
-| `donate.mjs`           | Creates and sends one PayPal donation invoice naming the tenant; `--mark-paid` is sandbox-only | real invoice; sandbox payment |
+| Script                 | What it does                                                                                   | Mutates                                  |
+| ---------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `verify.mjs`           | End-to-end read checks against a running MCP endpoint                                          | nothing                                  |
+| `verify-write.mjs`     | Create/update/trash/restore/delete round trip against a live library                           | real Zotero data, opt-in                 |
+| `provision-tenant.mjs` | Validates one customer Zotero key and prints the rows for a hand-provisioned pilot tenant      | nothing; it prints SQL                   |
+| `donate.mjs`           | Creates and sends one PayPal donation invoice naming the tenant; `--mark-paid` is sandbox-only | real invoice; sandbox payment            |
+| `admit.mjs`            | Admits one tenant to the beta by id or account email; prints the disclosure to send them       | one `tenant_admissions` row in remote D1 |
 
 ## `provision-tenant.mjs`
 
@@ -75,3 +76,36 @@ reported as its HTTP status; the response body is never read or forwarded,
 because it can confirm an account and name a library id.
 
 Exit codes: `0` success or `--help`, `2` refused, `1` unexpected failure.
+
+## `admit.mjs`
+
+Admission is the operator's allow-list (issue #30): a tenant without a row in
+`tenant_admissions` signs in and uses nothing. One invocation is one decision
+about one person — there is no `--all` and no file of tenants.
+
+```sh
+bun apps/mcp/scripts/admit.mjs --tenant alice@example.com --note "beta invite"
+bun apps/mcp/scripts/admit.mjs --tenant acct_42
+```
+
+`--tenant` takes the tenant id (`acct_<n>` for a signed-in account) or the
+address on `accounts.email`. An address is resolved through `accounts`; one that
+names several accounts, or an id that names no tenant, is refused with the
+candidates rather than guessed at. An address whose account has not connected
+yet is admitted under the id first sign-in creates (`acct_<account id>`).
+
+Unlike `provision-tenant.mjs`, this script writes: it runs
+`bunx wrangler d1 execute zotero-mcp-tenants --remote --command <sql>` from the
+process, the same command the schema document uses for a production step. That
+makes it the one script here that changes production data directly, so run it
+deliberately and one tenant at a time.
+
+It prints the tenant and its id, whether it was already admitted (a second run
+keeps the first row and the first operator), and once the paragraph to send the
+person: the key is stored encrypted, its permissions are recorded, the account
+email is kept, and copies of files are deleted seven days after they are made,
+including after disconnect.
+
+`ADMIT_BY` sets the operator label stored in `admitted_by` (default `$USER`,
+then `operator`). Exit codes: `0` success or `--help`, `2` refused, `1`
+unexpected failure.
