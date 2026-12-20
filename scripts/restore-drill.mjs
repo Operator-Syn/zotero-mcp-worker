@@ -100,12 +100,18 @@ if (existsSync(sidecar('sha256'))) {
 }
 const bookmark = existsSync(sidecar('bookmark')) ? readFileSync(sidecar('bookmark'), 'utf8').trim() : undefined;
 
-// Resolve the target: create it if it does not exist.
+// Resolve the target: a drill into a database that already holds data proves
+// nothing, so an existing target is deleted and rebuilt from the dump alone.
 const list = parseJson(wrangler(['d1', 'list', '--json']).stdout);
-const found = list.find((d) => d.name === opts.target);
+let found = list.find((d) => d.name === opts.target);
 if (found && found.uuid === PROD_ID) refuseProduction('target resolves to the production database id');
 let createdAt;
-let targetId = found?.uuid;
+let targetId;
+if (found) {
+  console.log(`target ${opts.target} exists (${found.uuid}); deleting it so the drill starts from an empty database`);
+  wrangler(['d1', 'delete', opts.target, '-y']);
+  found = undefined;
+}
 if (!found) {
   const out = wrangler(['d1', 'create', opts.target]);
   createdAt = new Date().toISOString();
@@ -121,34 +127,39 @@ wrangler(['d1', 'execute', opts.target, '--remote', `--file=${opts.dump}`, '-y']
 const importedAt = new Date().toISOString();
 console.log(`imported ${opts.dump} into ${opts.target}`);
 
-// One query per side: tagged rows, every value cast to TEXT.
-const QUERY = [
-  ...COUNT_TABLES.map(
-    (t) =>
-      `SELECT 'count' AS k, '${t}' AS a, CAST(COUNT(*) AS TEXT) AS b, '' AS c, '' AS d, '' AS e, '' AS f FROM ${t}`,
-  ),
-  `SELECT 'cred', tenant_id, zotero_user_id, ciphertext, iv, CAST(key_version AS TEXT), created_at FROM zotero_credentials`,
-  `SELECT 'gate', CAST(a.id AS TEXT), t.id, t.status,
-     CAST((SELECT COUNT(*) FROM zotero_credentials c WHERE c.tenant_id = t.id AND c.revoked_at IS NULL) AS TEXT),
-     CAST((SELECT COALESCE(SUM(u.weight), 0) FROM usage_daily u WHERE u.tenant_id = t.id) AS TEXT), ''
-     FROM accounts a JOIN tenants t ON t.account_id = a.id`,
-].join(' UNION ALL ');
+// Three queries, not one compound SELECT: D1 rejects a UNION ALL of this many
+// terms ("too many terms in compound SELECT"), and scalar subqueries in one
+// SELECT are the shape it accepts.
+const COUNT_QUERY = `SELECT ${COUNT_TABLES.map((t) => `(SELECT COUNT(*) FROM ${t}) AS ${t}`).join(', ')}`;
+const CRED_QUERY = `SELECT tenant_id, zotero_user_id, ciphertext, iv,
+  CAST(key_version AS TEXT) AS key_version, created_at
+  FROM zotero_credentials`;
+const GATE_QUERY = `SELECT CAST(a.id AS TEXT) AS account_id, t.id AS tenant_id, t.status AS status,
+  CAST((SELECT COUNT(*) FROM zotero_credentials c WHERE c.tenant_id = t.id AND c.revoked_at IS NULL) AS TEXT) AS active_credentials,
+  CAST((SELECT COALESCE(SUM(u.weight), 0) FROM usage_daily u WHERE u.tenant_id = t.id) AS TEXT) AS usage_weight
+  FROM accounts a JOIN tenants t ON t.account_id = a.id`;
+
+function rows(database, query) {
+  const out = wrangler(['d1', 'execute', database, '--remote', '--json', '--command', query]);
+  const parsed = parseJson(out.stdout);
+  const first = Array.isArray(parsed) ? parsed[0]?.results : parsed?.results;
+  if (!Array.isArray(first)) fail(`no result rows from ${database}`);
+  return first;
+}
 
 function read(database) {
-  const out = wrangler(['d1', 'execute', database, '--remote', '--json', '--command', QUERY]);
-  const rows = parseJson(out.stdout)[0]?.results;
-  if (!Array.isArray(rows)) fail(`no result rows from ${database}`);
+  const countRow = rows(database, COUNT_QUERY)[0] ?? {};
   const counts = {};
-  const creds = [];
-  const gate = [];
-  for (const r of rows) {
-    if (r.k === 'count') counts[r.a] = Number(r.b);
-    else if (r.k === 'cred') creds.push([r.a, r.b, r.c, r.d, r.e, r.f].join('|'));
-    else if (r.k === 'gate')
-      gate.push(`account=${r.a} tenant=${r.b} status=${r.c} active_credentials=${r.e} usage_weight=${r.f}`);
-  }
-  creds.sort();
-  gate.sort();
+  for (const t of COUNT_TABLES) counts[t] = Number(countRow[t] ?? 0);
+  const creds = rows(database, CRED_QUERY)
+    .map((r) => [r.tenant_id, r.zotero_user_id, r.ciphertext, r.iv, r.key_version, r.created_at].join('|'))
+    .sort();
+  const gate = rows(database, GATE_QUERY)
+    .map(
+      (r) =>
+        `account=${r.account_id} tenant=${r.tenant_id} status=${r.status} active_credentials=${r.active_credentials} usage_weight=${r.usage_weight}`,
+    )
+    .sort();
   const fingerprint = createHash('sha256').update(creds.join('\n')).digest('hex');
   return { counts, fingerprint, credentialRows: creds.length, gate };
 }

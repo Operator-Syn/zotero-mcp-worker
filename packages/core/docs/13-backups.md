@@ -71,7 +71,7 @@ What it cannot prove: opening a credential. The production `tenant_tokens` table
 
 ## First recorded drill (2026-12-20 UTC)
 
-Run by hand before the scripts were written, then codified. Evidence file: `docs/planning/evidence/m5/29-restore-drill.md`.
+Run by hand before the scripts were written, then codified. Evidence file: [`docs/planning/evidence/m5/29-restore-drill.md`](../../../docs/planning/evidence/m5/29-restore-drill.md).
 
 | Step                                             | Measured                                                                                                                                |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
