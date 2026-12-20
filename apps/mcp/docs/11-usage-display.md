@@ -7,26 +7,40 @@ The dashboard shows a signed-in person their daily allowance, what they have spe
 `GET https://zotero-mcp.syn-forge.com/connect/usage`, a fifth Connect route beside `/connect/key`, `/connect/state`, `/connect/disconnect` and `/connect/signout`. It is authenticated exactly like `/connect/state`: the `connect_session` cookie is read, `AUTH.validateConnectSession` is asked which account it names, and `null` is `401` with `{"error": "Sign in to continue."}`. The CORS policy, the foreign-`Origin` `403` and the preflight (`GET, OPTIONS`) are `handleConnect`'s and are not repeated here.
 
 ```json
-{ "limit": 10000, "used": 3140, "remaining": 6860, "resetAt": "2026-12-21T00:00:00.000Z", "boostUntil": null }
+{
+  "limit": 10000,
+  "used": 3140,
+  "readCalls": 3000,
+  "pages": 7,
+  "remaining": 6860,
+  "pagesRemaining": 343,
+  "resetAt": "2026-12-21T00:00:00.000Z",
+  "boostUntil": null
+}
 ```
 
-| Field        | Meaning                                                                                                                               |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `limit`      | `effectiveLimits(tenant.boostUntil, now).dailyCap`: 10,000 for everyone, doubled while a donation boost is live. Never a literal here |
-| `used`       | `usedToday(db, tenant.id, now)`: the read counter plus the render counter for the current usage day                                   |
-| `remaining`  | `Math.max(0, limit - used)`; never negative                                                                                           |
-| `resetAt`    | `usageReset(now).toISOString()`: the next day boundary, the same instant a refused call reports                                       |
-| `boostUntil` | The tenant's own `boost_until` in epoch milliseconds, or `null` when it has never been boosted                                        |
+| Field            | Meaning                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `limit`          | `effectiveLimits(tenant.boostUntil, now).dailyCap`: 10,000 for everyone, doubled while a donation boost is live. Never a literal here |
+| `used`           | `readCalls + renderUnits`: everything spent today, in requests                                                                        |
+| `readCalls`      | The read counter for the current usage day. A read costs 1, so this is also the number of calls                                       |
+| `pages`          | `Math.floor(renderUnits / USAGE_RENDER_WEIGHT)`: scanned pages rendered today, from the `<day>:render` counter                        |
+| `remaining`      | `Math.max(0, limit - used)`; never negative                                                                                           |
+| `pagesRemaining` | `Math.floor(remaining / USAGE_RENDER_WEIGHT)`: whole scanned pages the remainder still buys; `0` under one page's worth               |
+| `resetAt`        | `usageReset(now).toISOString()`: the next day boundary, the same instant a refused call reports                                       |
+| `boostUntil`     | The tenant's own `boost_until` in epoch milliseconds, or `null` when it has never been boosted                                        |
 
-The clock is read once per request, so the five fields describe one instant. The tenant is found by the same lookup `/connect/state` uses (`tenantForAccount`). An account that has signed in but never stored a key has no tenant, and the route answers `404` with a sentence saying so rather than inventing a zero; the dashboard only asks once a key is stored.
+The clock is read once per request, so the eight fields describe one instant. The tenant is found by the same lookup `/connect/state` uses (`tenantForAccount`). An account that has signed in but never stored a key has no tenant, and the route answers `404` with a sentence saying so rather than inventing a zero; the dashboard only asks once a key is stored.
 
-## Units
+## Units, and why the two counters are separate
 
-Every number is in read-equivalents. Any admitted call costs 1; a page render costs `USAGE_RENDER_WEIGHT` (20), because the renderer is the scarce resource. Reads are stored under the plain day key and renders under `<day>:render` (`usageCounterKey`), so `usedToday` adds the two rows, written as `day = ?2 OR day = ?2 || ':render'` rather than a `LIKE`. `limit` is therefore a count of reads, not of pages: the 10,000 base cap is 10,000 reads or 500 renders, and a boosted 20,000 is 1,000 renders. The dashboard states the 1-and-20 weights as text; `apps/dashboard/tests/jsdom/usage.test.tsx` reads `USAGE_RENDER_WEIGHT` from the core source and fails if the sentence disagrees.
+Any admitted call costs 1; a page render costs `USAGE_RENDER_WEIGHT` (20), because the renderer is the scarce resource. Reads are stored under the plain day key and renders under `<day>:render` (`usageCounterKey`), and `usageToday` returns the two apart (`{ readCalls, renderUnits }`) from one statement, with conditional sums over `day = ?2` and `day = ?2 || ':render'` rather than a `LIKE`. The Worker turns them into `used`, `pages` and the two remainders using `USAGE_RENDER_WEIGHT` from `@zmcp/core`, never a literal 20.
+
+They are separate because one total hides which kind is eating the day: a scanned page is 20 requests, so 400 units could be 400 questions or 20 pages, and the person can only act on the difference. The dashboard therefore says a share (`used / limit`), the two counters (`readCalls` requests, `pages` scanned pages) and `pagesRemaining`, which is the number that tells them whether another scan fits. It carries no footnote about units; the one sentence it keeps (one request is one question, a scanned page counts as 20) is checked against the core constant by `apps/dashboard/tests/jsdom/usage.test.tsx`, which reads `USAGE_RENDER_WEIGHT` from the core source.
 
 ## It charges nothing
 
-Reading your own meter is not a tool call. The handler never calls `consumeUsage` or `consumeRate`, and `usedToday` is a `SELECT` that inserts and increments nothing. A tab left open polling every five seconds therefore cannot spend the allowance it is displaying, and a person who has hit the cap can still see why. `tests/connect.test.ts` ("GET /connect/usage") asserts the `usage_daily` rows and the `usage_rate` bucket are identical after the call, and that a tenant with no spend gets no row.
+Reading your own meter is not a tool call. The handler never calls `consumeUsage` or `consumeRate`, and `usageToday` is a `SELECT` that inserts and increments nothing. A tab left open polling every five seconds therefore cannot spend the allowance it is displaying, and a person who has hit the cap can still see why. `tests/connect.test.ts` ("GET /connect/usage") asserts the `usage_daily` rows and the `usage_rate` bucket are identical after the call, and that a tenant with no spend gets no row.
 
 ## Why polling, not a websocket
 
@@ -34,4 +48,4 @@ The counter moves only when that person's own MCP requests arrive at the Worker,
 
 ## Where it is tested
 
-`packages/core/tests/usage.test.ts` ("usedToday") for the read; `apps/mcp/tests/connect.test.ts` ("GET /connect/usage") for the shape, `401`, the foreign-origin `403`, the echoed dashboard origin, a boosted tenant and the no-charge guarantee; `apps/dashboard/tests/jsdom/usage.test.tsx` for the panel.
+`packages/core/tests/usage.test.ts` ("usageToday") for the read; `apps/mcp/tests/connect.test.ts` ("GET /connect/usage") for the shape, `401`, the foreign-origin `403`, the echoed dashboard origin, a boosted tenant and the no-charge guarantee; `apps/dashboard/tests/jsdom/usage.test.tsx` for the panel.
