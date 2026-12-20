@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { FILE_LINK_TTL_MS, FileLinksRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import migration0011 from '../../../packages/core/migrations/0011_file_links.sql?raw';
+import migration0015 from '../../../packages/core/migrations/0015_file_links.sql?raw';
 import worker from '../src/index';
 import { MAX_INLINE_PDF_BYTES } from '../src/render';
 import { RETENTION_MS } from '../src/retention';
@@ -98,7 +98,7 @@ async function sha256Hex(value: string): Promise<string> {
 beforeEach(async () => {
   clearLibraryCache();
   await db().batch([db().prepare('DROP TABLE IF EXISTS file_links')]);
-  await db().batch(statements(migration0011).map((statement) => db().prepare(statement)));
+  await db().batch(statements(migration0015).map((statement) => db().prepare(statement)));
   for (const prefix of ['pdfs/', 'tenants/']) {
     const existing = await bucket().list({ prefix });
     for (const object of existing.objects) await bucket().delete(object.key);

@@ -11,9 +11,7 @@
  * non-zero on any:
  *
  *   1. every file is named `NNNN_name.sql`
- *   2. no two files share a prefix, except the group in ACCEPTED below, which
- *      is already applied and cannot be renumbered without a production write
- *      to `d1_migrations`
+ *   2. no two files share a prefix
  *   3. every migration is imported by at least one suite's schema builder, and
  *      every such import names a file that exists
  *
@@ -32,8 +30,11 @@
  *
  * Gaps are legal: a number is spent, not borrowed. Renaming an applied
  * migration is not: wrangler treats it as pending and replays it against
- * tables that already exist. ACCEPTED is the one door through rule 2, and it
- * is meant to close when the operator renumbers the pair.
+ * tables that already exist, so a rename also needs its `d1_migrations` row
+ * moved and a replay-safe file. The `0011` pair this checker used to wave
+ * through was renumbered to `0015_file_links.sql` under issue #97, with the
+ * operator's approval and with the row backed up first; there is no exception
+ * list any more, and a duplicate prefix is a failure for everyone.
  *
  * Runs as `bun run check:migrations`, so it is part of the repository's gate.
  * Resolution is from this file's own location, so it runs from any working
@@ -52,15 +53,6 @@ const MIGRATIONS_DIR = 'packages/core/migrations';
 
 /** Where a schema builder may live: every workspace's own tests/ directory. */
 const TEST_ROOTS = ['apps', 'packages'];
-
-/**
- * The prefixes more than one live file shares, on purpose, because every member
- * is already applied to production. A third file under the same prefix is a
- * failure, not an exception. Delete an entry in the same change that renumbers
- * its files — and do that only with the operator's approval, because it edits
- * `d1_migrations`.
- */
-const ACCEPTED = [['0011_donation_invoices.sql', '0011_file_links.sql']];
 
 const NAME = /^(\d{4})_([a-z0-9_]+)\.sql$/;
 const REFERENCE = /\/migrations\/([\w.]+\.sql)\?raw/g;
@@ -127,12 +119,10 @@ function main() {
     if (match === null) continue;
     byPrefix.set(match[1], [...(byPrefix.get(match[1]) ?? []), name]);
   }
-  const acceptedGroups = ACCEPTED.map((group) => [...group].sort().join(','));
   const duplicated = [];
   for (const [prefix, group] of byPrefix) {
     if (group.length < 2) continue;
     duplicated.push(...group);
-    if (acceptedGroups.includes([...group].sort().join(','))) continue;
     fail([
       `${MIGRATIONS_DIR}: ${group.join(' and ')} share the prefix ${prefix}, so the applied order is decided by filename, not by the number.`,
       '  Give the newer file a fresh prefix. Never rename a migration that is already applied — see 01-schema-and-migrations.md.',

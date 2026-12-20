@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { FILE_LINK_SQL, FILE_LINK_TTL_MS, FileLinksRepository } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
-import migration0011 from '../migrations/0011_file_links.sql?raw';
+import migration0015 from '../migrations/0015_file_links.sql?raw';
 
 /** The download-link record against the real schema (issue #90). Each case starts from an empty table. */
 
@@ -20,7 +20,7 @@ function statements(sql: string): string[] {
 
 beforeEach(async () => {
   await db.batch([db.prepare('DROP TABLE IF EXISTS file_links')]);
-  await db.batch(statements(migration0011).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0015).map((statement) => db.prepare(statement)));
 });
 
 const link = (over: Partial<{ tokenHash: string; tenantId: string; objectKey: string; now: number }> = {}) => ({
