@@ -78,9 +78,16 @@ describe('the package', () => {
     }
   });
 
-  it('depends on no shared data layer, and carries no three.js', () => {
+  it('depends on no shared data layer', () => {
     expect(Object.keys(manifest.dependencies)).not.toContain('@zmcp/core');
-    expect(Object.keys(manifest.dependencies)).not.toContain('three');
+  });
+
+  it('carries three.js as a client dependency only, behind the boundary test', () => {
+    // It was once "carries no three.js". The cabinet above the drawers (issue #104) needs it, so the rule became the one
+    // `apps/landing` keeps: it lives in src/three/ and the Worker never reaches it. tests/jsdom/threeBoundary.test.ts
+    // holds that, and this holds the version to the landing page's so the two cannot drift into two copies of three.
+    const landing = JSON.parse(read('../landing/package.json')) as { dependencies: Record<string, string> };
+    expect(manifest.dependencies.three).toBe(landing.dependencies.three);
   });
 
   it('imports nothing from @zmcp/core in the code it ships', () => {

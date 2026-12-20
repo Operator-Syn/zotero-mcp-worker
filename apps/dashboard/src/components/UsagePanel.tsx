@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { ConnectApi, Usage } from '~/lib/api';
+import { Drawer } from './Drawer';
 
 /** How often the meter is asked for again. The counter only moves when the person's own assistant calls arrive. */
 const POLL_MS = 5000;
@@ -63,26 +64,40 @@ function Meter({ api }: UsagePanelProps) {
     refetchOnWindowFocus: true,
   });
   const now = useNow();
+  const summary = query.isError
+    ? 'Could not read it'
+    : query.data === undefined
+      ? 'Reading…'
+      : `${percentUsed(query.data)}% used · ${resetLine(query.data.resetAt, now).toLowerCase()}`;
 
   return (
-    <section aria-labelledby="usage-title" className="mt-8">
-      <h2 id="usage-title" className="font-pen text-[2rem] leading-none text-blue-pen">
-        today&rsquo;s allowance
-      </h2>
-
-      {query.isError ? (
-        <p role="alert" className="mt-4 text-[1.05rem] text-red-pen">
-          {query.error.message}
-        </p>
-      ) : query.data === undefined ? (
-        <p role="status" className="mt-4 text-ink-soft">
-          Reading your usage&hellip;
-        </p>
-      ) : (
-        <Figures usage={query.data} now={now} />
-      )}
-    </section>
+    <Drawer
+      id="usage"
+      title="today’s allowance"
+      summary={summary}
+      tag={query.data === undefined ? '…' : `${percentUsed(query.data)}%`}
+      defaultOpen
+    >
+      <section aria-labelledby="usage-title">
+        {query.isError ? (
+          <p role="alert" className="text-[1.05rem] text-red-pen">
+            {query.error.message}
+          </p>
+        ) : query.data === undefined ? (
+          <p role="status" className="text-ink-soft">
+            Reading your usage&hellip;
+          </p>
+        ) : (
+          <Figures usage={query.data} now={now} />
+        )}
+      </section>
+    </Drawer>
   );
+}
+
+/** The share of today's allowance used, rounded and held to 0..100. */
+function percentUsed(usage: Usage): number {
+  return usage.limit > 0 ? Math.min(100, Math.max(0, Math.round((usage.used / usage.limit) * 100))) : 100;
 }
 
 interface FiguresProps {
@@ -92,11 +107,11 @@ interface FiguresProps {
 
 /** What the person can act on: the share used, the two kinds of spend apart, and how many scanned pages are left. */
 function Figures({ usage, now }: FiguresProps) {
-  const percent = usage.limit > 0 ? Math.min(100, Math.max(0, Math.round((usage.used / usage.limit) * 100))) : 100;
+  const percent = percentUsed(usage);
   const boosted = usage.boostUntil !== null && usage.boostUntil > now;
   return (
     <>
-      <p className="mt-4 text-[1.05rem] text-ink">
+      <p className="text-[1.05rem] text-ink">
         <span className="font-bold">{percent}%</span> of today&rsquo;s allowance used
       </p>
       <progress

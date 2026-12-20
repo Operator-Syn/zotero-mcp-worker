@@ -1,0 +1,48 @@
+# The filing cabinet drawn across the top of the connected view: five drawers in a row, each one standing for a real
+# drawer of the page below it. The numbers are the whole contract with src/lib/cabinet.ts (a test reads these lines),
+# so change a number here and in that file together. Units are scene units, not metres; the page scales the cabinet.
+count = 5
+drawer_w = 1.0
+drawer_h = 0.6
+drawer_d = 0.9
+front_t = 0.06
+gap = 0.06
+wall = 0.04
+pull = 0.5
+handle_w = 0.4
+handle_r = 0.022
+bevel_r = 0.03
+label_w = 0.62
+label_h = 0.22
+label_t = 0.02
+
+pitch = drawer_w + gap
+body_w = count * drawer_w + (count + 1) * gap
+body_h = drawer_h + 2 * gap
+body_d = drawer_d + front_t
+x0 = -(count - 1) * pitch / 2
+
+# The carcass: five deep mouths cut through the front, with a back wall left so a pulled drawer shows an interior.
+_mouth = box(drawer_w, body_d - wall, drawer_h)
+_mouth_at = [(x0 + i * pitch, -wall / 2, 0) for i in range(count)]
+cabinet = box(body_w, body_d, body_h)
+  | cut(_mouth, at=_mouth_at)
+  | mat("enamel", color=(0.28, 0.34, 0.31), metallic=0.35, roughness=0.55)
+
+# Everything below is drawn closed, flush in its mouth; the page slides each drawer out by `pull`.
+_front = box(drawer_w, front_t, drawer_h) | bevel(vertical, bevel_r, segs=2)
+fronts = union([_front | move(x0 + i * pitch, -body_d / 2 + front_t / 2, 0) for i in range(count)])
+  | mat("manila", color=(0.89, 0.78, 0.53), metallic=0.0, roughness=0.8)
+
+_tray = box(drawer_w - 2 * wall, drawer_d - front_t - wall, drawer_h - 2 * wall)
+  | shell(wall, open_top=true)
+trays = union([_tray | move(x0 + i * pitch, -body_d / 2 + front_t + (drawer_d - front_t - wall) / 2, 0) for i in range(count)])
+  | mat("tray", color=(0.62, 0.56, 0.42), roughness=0.9)
+
+_bar = cyl(handle_r, handle_w, axis=x)
+handles = union([_bar | move(x0 + i * pitch, -body_d / 2 - 0.03, -drawer_h * 0.28) for i in range(count)])
+  | mat("brass", color=(0.78, 0.64, 0.3), metallic=0.85, roughness=0.3)
+
+_holder = box(label_w, label_t, label_h)
+holders = union([_holder | move(x0 + i * pitch, -body_d / 2 - label_t / 2, drawer_h * 0.12) for i in range(count)])
+  | mat("card", color=(0.97, 0.95, 0.88), roughness=0.9)

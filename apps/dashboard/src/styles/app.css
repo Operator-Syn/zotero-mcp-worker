@@ -304,6 +304,128 @@
   .meter::-moz-progress-bar {
     background-color: var(--color-blue-pen);
   }
+  /*
+   * A drawer of the filing cabinet. The element is a native <details>; the tab is its <summary>. Opening is a height
+   * transition on the content box (::details-content) where the browser has it, and plain otherwise: the drawer
+   * works either way. No spring here, the one spring belongs to buttons; the reduced-motion rules below zero every
+   * duration, so this holds still for a visitor who asked for that.
+   */
+  .drawer {
+    margin-top: 0.8rem;
+    border: 2px solid var(--color-ink);
+    border-radius: 4px;
+    background-color: var(--color-paper-old);
+    interpolate-size: allow-keywords;
+  }
+  .drawer-tab {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "title summary caret";
+    align-items: center;
+    gap: 0.35rem 1rem;
+    min-height: 3.25rem;
+    padding: 0.5rem 0.9rem;
+    cursor: pointer;
+    list-style: none;
+    transition: background-color var(--dur-fast) ease;
+  }
+  .drawer-tab::-webkit-details-marker {
+    display: none;
+  }
+  .drawer-tab:hover {
+    background-color: rgb(255 229 102 / 0.28);
+  }
+  .drawer-tab:focus-visible {
+    outline: 3px solid var(--color-blue-pen);
+    outline-offset: 2px;
+  }
+  .drawer-title {
+    grid-area: title;
+    margin: 0;
+    padding: 0.1rem 0.7rem 0.2rem;
+    font-family: var(--font-pen);
+    font-size: 1.8rem;
+    line-height: 1;
+    font-weight: 400;
+    color: var(--color-blue-pen);
+    background-color: var(--color-manila);
+    border: 2px solid var(--color-ink);
+    border-radius: 6px 6px 2px 2px;
+  }
+  .drawer-summary {
+    grid-area: summary;
+    min-width: 0;
+    text-align: right;
+    font-size: 0.95rem;
+    color: var(--color-ink-soft);
+    overflow-wrap: anywhere;
+  }
+  .drawer-caret {
+    grid-area: caret;
+    width: 1.1rem;
+    height: 1.1rem;
+    color: var(--color-ink);
+    transition: rotate var(--dur-fast) var(--ease-out-expo);
+  }
+  .drawer[open] > .drawer-tab {
+    border-bottom: 2px dashed rgb(29 27 24 / 0.3);
+  }
+  .drawer[open] > .drawer-tab .drawer-caret {
+    rotate: 90deg;
+  }
+  .drawer-body {
+    padding: 1.1rem 0.9rem 1.2rem;
+  }
+  @media (max-width: 30rem) {
+    .drawer-tab {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "title caret"
+        "summary summary";
+    }
+    .drawer-title {
+      justify-self: start;
+    }
+    .drawer-summary {
+      text-align: left;
+    }
+  }
+  @supports (selector(::details-content)) {
+    .drawer::details-content {
+      block-size: 0;
+      overflow: clip;
+      transition:
+        block-size var(--dur-base) var(--ease-out-expo),
+        content-visibility var(--dur-base) allow-discrete;
+    }
+    .drawer[open]::details-content {
+      block-size: auto;
+    }
+  }
+  /*
+   * The cabinet above the drawers: a canvas the scene draws into, shown only while it is drawn. A window too narrow for
+   * it, reduced motion, a browser without WebGL2 and a refused context all leave it display:none, and the page below is
+   * the whole interface either way. Width of 40rem is src/lib/cabinet.ts MIN_WIDTH (640px), held by a test.
+   */
+  .cabinet {
+    display: none;
+  }
+  @media (min-width: 40rem) {
+    .cabinet[data-cabinet="pending"],
+    .cabinet[data-cabinet="live"] {
+      display: block;
+      aspect-ratio: 4.4 / 1;
+      margin-bottom: 0.2rem;
+    }
+    .cabinet canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .cabinet[data-pointer="drawer"] {
+      cursor: pointer;
+    }
+  }
   /* A rubber stamp striking the page. */
   .stamp {
     display: inline-block;
@@ -362,6 +484,18 @@ input:-webkit-autofill:active {
     /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
     transition-delay: 0ms !important;
   }
+}
+
+/* A drawer opens with a height transition on ::details-content, a pseudo-element the universal selectors above do not
+   reach, so the reset needs its own line or a visitor who asked for less motion still sees it. It sits between the two
+   reset blocks because tests/jsdom/theme.test.ts compares everything from the "off" block on with the system block. */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="on"]) .drawer::details-content {
+    transition-duration: 0.01ms;
+  }
+}
+html[data-motion="off"] .drawer::details-content {
+  transition-duration: 0.01ms;
 }
 
 html[data-motion="off"] {

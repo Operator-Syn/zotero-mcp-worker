@@ -1,0 +1,52 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { MIN_WIDTH } from '~/lib/cabinet';
+
+/**
+ * The drawer's opening motion is a transition on `::details-content`, and that pseudo-element is the one thing the
+ * page's shared reduced-motion reset does not reach. It is a stylesheet fact, so it is held by reading the stylesheet.
+ */
+
+// A path from the module's own location, as a string: the jsdom `URL` class is not the one `fileURLToPath` wants.
+const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../src/styles/app.css'), 'utf8');
+
+describe('the drawer’s own motion', () => {
+  it('opens with a height transition on the content box, and nothing slower than the page’s own scale', () => {
+    const rule = /\.drawer::details-content \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('block-size var(--dur-base)');
+    expect(rule).not.toMatch(/\d{4,}ms/);
+  });
+
+  it('holds still for a visitor who asked for less motion, which the universal reset cannot reach', () => {
+    // ::details-content is not matched by *, *::before or *::after, so the shared reset leaves the drawer animating.
+    // A browser measurement (the animation ran under prefers-reduced-motion) is what found this.
+    const media = css.indexOf('@media (prefers-reduced-motion: reduce) {');
+    const second = css.indexOf('@media (prefers-reduced-motion: reduce) {', media + 10);
+    const off = css.indexOf('html[data-motion="off"] {', media);
+    const system = css.indexOf('html:not([data-motion="on"]) .drawer::details-content', second);
+    const own = css.indexOf('html[data-motion="off"] .drawer::details-content');
+    expect(second).toBeGreaterThan(media);
+    expect(system).toBeGreaterThan(second);
+    expect(own).toBeGreaterThan(system);
+    // Between the two shared reset blocks, because theme.test.ts compares everything from the "off" block on.
+    expect(own).toBeLessThan(off);
+    expect(css.slice(system, own)).toContain('transition-duration: 0.01ms');
+    expect(css.slice(own, off)).toContain('transition-duration: 0.01ms');
+  });
+});
+
+describe('the cabinet’s box', () => {
+  it('is shown from the same width the scene is allowed to start at', () => {
+    // MIN_WIDTH is in pixels and the stylesheet in rem; a page that starts the scene where the box is still hidden
+    // draws into nothing, and the other way round reserves an empty block.
+    const media = /@media \(min-width: ([\d.]+)rem\) \{\s*\.cabinet\[data-cabinet="pending"\]/.exec(css)?.[1];
+    expect(Number(media) * 16).toBe(MIN_WIDTH);
+  });
+
+  it('takes no room unless it is pending or live', () => {
+    expect(/\.cabinet \{\s*display: none;/.test(css)).toBe(true);
+    expect(css).not.toMatch(/\.cabinet\[data-cabinet="(?:reduced-motion|no-webgl2|narrow|load-failed|context-lost)"\]/);
+  });
+});
