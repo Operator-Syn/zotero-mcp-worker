@@ -6,7 +6,7 @@ import { longDate } from '~/components/LegalPage';
 import { PrivacyPolicy } from '~/components/PrivacyPolicy';
 import { Colophon } from '~/components/Submit';
 import { TermsOfService } from '~/components/TermsOfService';
-import { COOKIES, FILE_COPY_DAYS, GOVERNING_LAW, LAST_UPDATED, openFacts, UNSET } from '~/content/legal';
+import { COOKIES, FILE_COPY_DAYS, GOVERNING_LAW, LAST_UPDATED, openFacts, tenancyIsOn, UNSET } from '~/content/legal';
 
 /** A file elsewhere in the repository, as text. The pages state facts those files establish, so the test reads them. */
 const read = (relative: string) =>
@@ -24,6 +24,8 @@ function textOf(markup: string): string {
 
 const privacy = textOf(renderToStaticMarkup(<PrivacyPolicy />));
 const terms = textOf(renderToStaticMarkup(<TermsOfService />));
+
+const ready = { operator: 'A. Person', contacts: ['a@example.com'], expiryEnforced: true };
 
 describe('the privacy policy states what the code stores', () => {
   const schema = readdirSync(fileURLToPath(new URL('../../../packages/core/migrations/', import.meta.url)))
@@ -66,7 +68,32 @@ describe('the privacy policy states what the code stores', () => {
     const connect = read('apps/mcp/src/connect.ts');
     expect(connect).toContain('DELETE FROM zotero_credentials');
     expect(connect).not.toMatch(/DELETE FROM (accounts|tenants|usage_daily|tenant_tokens)/);
-    expect(privacy).toMatch(/Disconnecting does not remove your Google identifier, your email, or your usage counts/);
+    expect(privacy).toMatch(/Disconnecting does not remove your Google identifier or your email/);
+  });
+
+  it('encrypts the key before it is stored, with the tenant bound in, and never writes the plaintext', () => {
+    const connect = read('apps/mcp/src/connect.ts');
+    expect(connect).toMatch(/encryptKey\(\{[^}]*plaintext[^}]*tenantId[^}]*\}\)/s);
+    const insert = connect.slice(
+      connect.indexOf('SQL.insertCredential'),
+      connect.indexOf('SQL.insertCredential') + 260,
+    );
+    expect(insert).toContain('encrypted.ciphertext');
+    expect(insert).not.toMatch(/plaintext|\bkey\b/);
+    expect(read('packages/core/src/crypto.ts')).toMatch(/\[domain, tenantId, keyVersion\]|tenantId/);
+  });
+
+  it('holds the gate to the Worker config: pasted keys are read only with tenancy on', () => {
+    expect(openFacts({ ...ready, tenancyOn: false })).toEqual(['TENANCY_MODE']);
+    expect(openFacts(ready)).toEqual([]);
+    expect(read('apps/landing/scripts/legalReady.ts')).toContain('../../mcp/wrangler.jsonc');
+    expect(tenancyIsOn('{ "TENANCY_MODE": "on" }')).toBe(true);
+    expect(tenancyIsOn('{ "TENANCY_MODE": "off" }')).toBe(false);
+    expect(tenancyIsOn('{}')).toBe(false);
+    expect(read('apps/landing/package.json')).toMatch(
+      /"deploy":\s*"bun scripts\/legalReady\.ts && vite build && wrangler deploy"/,
+    );
+    expect(read('apps/landing/scripts/legalReady.ts')).toContain('tenancyIsOn(wrangler)');
   });
 
   it('keeps copies of files in the bucket the Worker binds, and states the number of days once, from the constant', () => {
@@ -129,8 +156,6 @@ describe('both pages', () => {
 });
 
 describe('the deploy gate', () => {
-  const ready = { operator: 'A. Person', contacts: ['a@example.com'], expiryEnforced: true };
-
   it('opens only when the operator, the contact and the file expiry are all settled', () => {
     expect(openFacts(ready)).toEqual([]);
   });
@@ -161,5 +186,22 @@ describe('the deploy gate', () => {
 
   it('is not part of `check`, so work that has nothing to do with these pages is not blocked by them', () => {
     expect(read('apps/landing/package.json')).toMatch(/"check": "bun run typecheck && bun run lint && bun run test"/);
+  });
+});
+
+describe('the sentences a mutation once changed without a test noticing', () => {
+  const pinned: ReadonlyArray<readonly [string, string, string]> = [
+    ['privacy', 'asks Google for nothing beyond the id and email', 'and for nothing else'],
+    ['privacy', 'the email is not what identifies you', 'not used to decide who'],
+    ['privacy', 'tokens are unreadable', 'so we cannot read them back'],
+    ['privacy', 'no library content is kept', 'We do not keep a copy'],
+    ['privacy', 'disconnect deletes the key', 'It deletes your stored Zotero key'],
+    ['privacy', 'there is a disconnect button', 'has a disconnect button'],
+    ['terms', 'the trash is reversible', 'the trash can be undone'],
+    ['terms', 'the service is not open to everyone', 'not open to everyone yet'],
+  ];
+  it.each(pinned)('%s page keeps: %s', (page, _why, fragment) => {
+    const text = (page === 'privacy' ? privacy : terms).replace(/\s+/g, ' ');
+    expect(text).toContain(fragment);
   });
 });

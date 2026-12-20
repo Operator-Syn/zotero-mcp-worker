@@ -28,21 +28,25 @@ export function PrivacyPolicy() {
           </li>
           <li>
             <strong>Your Zotero key.</strong> You paste a Zotero API key so the service can reach your library. We keep
-            it encrypted (AES-256-GCM, with the key tied to your account record), and decrypt it only to make the
-            requests your assistant asks for. We also keep your Zotero user number, the permissions Zotero reports for
-            that key, and when we last checked it.
+            it encrypted (AES-256-GCM, bound to your connection so it cannot be opened as someone else&apos;s). We
+            decrypt it to make the requests your assistant asks for, and when you open the Connect page, to ask Zotero
+            what the key can reach and show you. That answer is not stored. We also keep your Zotero user number and the
+            time the key was added.
           </li>
           <li>
             <strong>Access tokens.</strong> The tokens that let your assistant call the service are kept only as one-way
             hashes, so we cannot read them back.
           </li>
           <li>
-            <strong>A daily usage count.</strong> One number per day for your account, used to apply limits. It holds no
-            content.
+            <strong>Your assistant&apos;s registration and its grant.</strong> To recognise your assistant when it
+            returns, the service keeps what the assistant told it about itself (its name, its redirect address and any
+            contact details it gave) and the grant you approved: your account number, the permissions you agreed to and
+            when they expire. The grant record also carries your email address, encrypted.
           </li>
           <li>
             <strong>Copies of files.</strong> When your assistant asks for a PDF or for page images, the service keeps a
-            copy in its own storage for {FILE_COPY_DAYS} days, then deletes it.
+            copy in its own storage for {FILE_COPY_DAYS} days, then deletes it. The copy is filed under the library
+            number, the attachment&apos;s key and the file&apos;s name.
           </li>
         </ul>
         <p>
@@ -72,17 +76,22 @@ export function PrivacyPolicy() {
           ))}
         </ul>
         <p>
-          This site&apos;s pages use Cloudflare Web Analytics, a small script that reports how fast a page loaded.
-          Cloudflare describes it as collecting timing measurements only and not tracking individual visitors across the
-          sites that use it. It does not record query strings.
+          This site&apos;s pages are measured with Cloudflare Web Analytics, which Cloudflare adds to the page. It
+          reports page views, visits, how long a page took to load and Core Web Vitals. Cloudflare says it does not
+          track individual visitors across the sites that use it and does not log query strings.
+        </p>
+        <p>
+          The page also keeps one setting in your browser&apos;s local storage: whether you turned its animation on or
+          off. It never leaves your browser.
         </p>
       </LegalSection>
 
       <LegalSection title="Who else handles this data">
         <ul>
           <li>
-            <strong>Cloudflare</strong> hosts the service, stores its data and keeps the request logs that any hosting
-            provider keeps, such as IP addresses.
+            <strong>Cloudflare</strong> hosts the service, stores its data and keeps the request logs and traces that a
+            hosting provider keeps, such as IP addresses. The addresses of the requests the service makes to Zotero can
+            appear in them, and those can contain search text and item identifiers.
           </li>
           <li>
             <strong>Google</strong> signs you in. Its handling of your account is covered by its own policy.
@@ -111,8 +120,8 @@ export function PrivacyPolicy() {
             disconnect.
           </li>
           <li>
-            <strong>Your account record.</strong> Disconnecting does not remove your Google identifier, your email, or
-            your usage counts. To have them deleted, write to the address above and we will delete them.
+            <strong>Your account record.</strong> Disconnecting does not remove your Google identifier or your email. To
+            have them deleted, write to the address above and we will delete them.
           </li>
         </ul>
       </LegalSection>

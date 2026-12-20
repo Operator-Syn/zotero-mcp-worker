@@ -22,7 +22,8 @@ export function TermsOfService() {
       <LegalSection title="What the service is">
         <p>
           {PRODUCT_NAME} is a server your AI assistant connects to. With a Zotero API key you provide, it searches and
-          reads your library and, only if you allow it, creates, edits, moves to the trash and deletes items. It is not
+          reads your library. Changing it (creating, editing, moving to the trash and deleting items) is switched off
+          unless it is enabled for your connection, and there is no way for you to enable it yet. The service is not
           open to everyone yet and it may change, pause or end while it is being built.
         </p>
         <p>
@@ -47,10 +48,10 @@ export function TermsOfService() {
 
       <LegalSection title="Changes made to your library">
         <p>
-          If you allow writes, your assistant can change your library, and it decides what to change from what you ask
-          it. The service refuses a permanent delete unless the request names the exact item, and moving something to
-          the trash can be undone, but neither protects you from an instruction you did not mean to give. Keep your own
-          backups of anything you cannot afford to lose.
+          Where writes are enabled for your connection, your assistant can change your library, and it decides what to
+          change from what you ask it. The service refuses a permanent delete unless the request names the exact item,
+          and moving something to the trash can be undone, but neither protects you from an instruction you did not mean
+          to give. Keep your own backups of anything you cannot afford to lose.
         </p>
       </LegalSection>
 
@@ -63,10 +64,7 @@ export function TermsOfService() {
           <li>Do not try to get around its limits, its sign-in or its permission checks, or to overload it.</li>
           <li>Do not use it to harm other people or their data.</li>
         </ul>
-        <p>
-          We may refuse, limit or suspend a connection that breaks these rules or puts the service at risk, and we will
-          disconnect and remove the stored key when we do.
-        </p>
+        <p>We may refuse, limit or suspend a connection that breaks these rules or puts the service at risk.</p>
       </LegalSection>
 
       <LegalSection title="Cost">

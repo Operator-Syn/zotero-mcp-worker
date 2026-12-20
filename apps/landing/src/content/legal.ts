@@ -66,20 +66,28 @@ interface Facts {
   readonly operator: string;
   readonly contacts: readonly string[];
   readonly expiryEnforced: boolean;
+  /** Whether the MCP Worker reads the key a person pastes. Off, it answers from the operator's own library. */
+  readonly tenancyOn?: boolean;
 }
 
 /** Which facts are still open, by constant name, for a given set of values. Pure, so a test can hand it any set. */
-export function openFacts({ operator, contacts, expiryEnforced }: Facts): string[] {
+export function openFacts({ operator, contacts, expiryEnforced, tenancyOn = true }: Facts): string[] {
   const open: string[] = [];
   if (operator === UNSET || operator.trim() === '') open.push('OPERATOR_NAME');
   if (contacts.length === 0 || contacts.some((address) => address === UNSET || address.trim() === '')) {
     open.push('CONTACT_EMAILS');
   }
   if (!expiryEnforced) open.push('FILE_EXPIRY_ENFORCED');
+  if (!tenancyOn) open.push('TENANCY_MODE');
   return open;
 }
 
 /** The fields still open in this file. Empty means the pages can go out on this count. */
+/** Whether the MCP Worker's wrangler config runs with tenancy on, which is what makes it use a pasted key. */
+export function tenancyIsOn(wranglerConfig: string): boolean {
+  return /"TENANCY_MODE"\s*:\s*"on"/.test(wranglerConfig);
+}
+
 export function unsetFields(): string[] {
   return openFacts({ operator: OPERATOR_NAME, contacts: CONTACT_EMAILS, expiryEnforced: FILE_EXPIRY_ENFORCED });
 }
