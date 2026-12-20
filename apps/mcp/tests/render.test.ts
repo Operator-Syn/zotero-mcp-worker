@@ -270,7 +270,7 @@ describe('render concurrency', () => {
   it('lets the tenant render again after an abandoned slot passes the TTL', async () => {
     const token = await seedTenant('tenant-abandoned');
     vi.useFakeTimers({ toFake: ['Date'] });
-    const acquiredAt = new Date('2026-12-20T12:00:00.000Z');
+    const acquiredAt = new Date('2099-01-01T00:00:00.000Z');
     vi.setSystemTime(acquiredAt);
     await holdFour('tenant-abandoned');
     expect(await acquireRender(tenancyEnv(), 'tenant-abandoned')).toBeNull();
