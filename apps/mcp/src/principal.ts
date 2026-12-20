@@ -30,6 +30,7 @@ import {
   TenantsRepository,
   type UsageRefused,
 } from '@zmcp/core';
+import { acquireRender, concurrencyRefused, releaseRender } from './rendergate';
 import { findTool, RENDER_TOOL_NAME } from './tools';
 import { resolveWriteConcurrency, tenantReach, type ZoteroAccess, ZoteroError } from './zotero';
 
@@ -149,12 +150,15 @@ function refused(status: number, message: string): Response {
 /**
  * The cap refusal extends the policy shape rather than inventing a second one:
  * `error` is the sentence a client displays, `resetAt` is the same instant
- * machine-readably, and `Retry-After` carries it in whole seconds.
+ * machine-readably, and `Retry-After` carries it in whole seconds. The `code`
+ * keeps it distinct from the render concurrency refusal, which lifts in
+ * seconds rather than at the next day boundary.
  */
 function capRefused(decision: UsageRefused): Response {
   return new Response(
     JSON.stringify({
       error: `Daily usage cap reached for ${decision.kind} work; it resets at ${decision.resetAt}.`,
+      code: 'daily_cap',
       resetAt: decision.resetAt,
     }),
     {
@@ -250,7 +254,14 @@ async function requestedToolCalls(request: Request): Promise<string[]> {
   return names;
 }
 
-export type GateOutcome = { ok: true; access: ZoteroAccess } | { ok: false; response: Response };
+/**
+ * `release` is present only for a request that reserved a render slot. The
+ * caller that dispatches the request must call it in a `finally`; the gate
+ * releases the slot itself on every refusal after the acquire, and never hands
+ * one out on a failed admission.
+ */
+export type GateOutcome =
+  { ok: true; access: ZoteroAccess; release?: () => Promise<void> } | { ok: false; response: Response };
 
 /** The scope one request needs: any write tool needs `zotero.write`, everything else `zotero.read`. */
 function requiredScope(toolNames: string[]): string {
@@ -316,19 +327,31 @@ async function continueWithTenant(
     if (!tenant.writesOptIn) return { ok: false, response: refused(403, NO_WRITE_OPT_IN) };
   }
 
-  // Consume the tenant's daily budget before any Zotero or renderer request:
-  // one charge per admitted request, a render charged at the render weight and
-  // everything else one read. A refusal therefore reaches neither upstream, and
-  // the tool handler never charges again. A request with no tool call (list,
-  // initialize) costs nothing.
-  if (calledTools.length > 0) {
-    const now = new Date();
-    const kind = calledTools.includes(RENDER_TOOL_NAME) ? 'render' : 'read';
-    const decision = await consumeUsage(env.DB, tenant.id, kind, now);
-    if (!decision.allowed) return { ok: false, response: capRefused(decision) };
-  }
+  // A request with no tool call (list, initialize) costs nothing and reserves
+  // nothing.
+  if (calledTools.length === 0) return { ok: true, access };
 
-  if (calledTools.length > 0) {
+  const kind = calledTools.includes(RENDER_TOOL_NAME) ? 'render' : 'read';
+
+  // The concurrency slot is reserved before the daily charge and before any
+  // upstream request. A refusal here is a queue wait, not work done, so it
+  // spends no daily budget; the two refusals are distinguishable by status and
+  // by `code`. The operator path never reaches this function and is uncapped.
+  const lease = kind === 'render' ? await acquireRender(env, tenant.id) : null;
+  if (kind === 'render' && lease === null) return { ok: false, response: concurrencyRefused() };
+
+  // From here the slot must be returned on every path that does not hand it to
+  // the dispatcher. `handedOff` is what makes that exact: a successful return
+  // transfers the release to `index.ts`, which owns the dispatch boundary.
+  let handedOff = false;
+  try {
+    // Consume the tenant's daily budget before any Zotero or renderer request:
+    // one charge per admitted request, a render charged at the render weight
+    // and everything else one read. A refusal therefore reaches neither
+    // upstream, and the tool handler never charges again.
+    const decision = await consumeUsage(env.DB, tenant.id, kind, new Date());
+    if (!decision.allowed) return { ok: false, response: capRefused(decision) };
+
     try {
       access.reach = await tenantReach(access, request.signal);
     } catch (failure) {
@@ -340,9 +363,19 @@ async function continueWithTenant(
       }
       return { ok: false, response: refused(502, UPSTREAM_DOWN) };
     }
-  }
 
-  return { ok: true, access };
+    handedOff = true;
+    if (lease === null) return { ok: true, access };
+    return { ok: true, access, release: () => releaseRender(env, tenant.id, lease) };
+  } finally {
+    if (lease !== null && !handedOff) {
+      await releaseRender(env, tenant.id, lease).catch((failure) => {
+        // The alarm is the backstop; losing the original refusal to a cleanup
+        // error would be worse than leaking the slot for 120 seconds.
+        console.error('render slot release failed; the alarm will reclaim it', failure);
+      });
+    }
+  }
 }
 
 /**

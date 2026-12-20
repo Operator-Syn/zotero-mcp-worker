@@ -36,6 +36,7 @@ inventing a second one:
 ```json
 {
   "error": "Daily usage cap reached for read work; it resets at 2026-12-21T00:00:00.000Z.",
+  "code": "daily_cap",
   "resetAt": "2026-12-21T00:00:00.000Z"
 }
 ```
@@ -43,7 +44,9 @@ inventing a second one:
 `resetAt` is the machine-readable instant, `error` is the sentence a client can
 display, and the `Retry-After` header carries the same instant in whole seconds
 (`86400` for a full day). Both come from `consumeUsage`; the Worker does not
-compute a second reset time.
+compute a second reset time. `code` is `daily_cap`, distinct from the render
+concurrency refusal's `render_concurrency`: the cap lifts at the next boundary,
+the queue lifts in seconds (`06-render-concurrency.md`).
 
 ## The tenant-only boundary
 

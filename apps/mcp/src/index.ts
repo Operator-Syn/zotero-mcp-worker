@@ -34,6 +34,12 @@ import {
 import { toolCatalog } from './tools';
 
 /**
+ * Wrangler resolves a Durable Object `class_name` against the entry module's
+ * exports, so the class lives in `rendergate.ts` and is re-exported here.
+ */
+export { RenderGate } from './rendergate';
+
+/**
  * The canonical public hostname. Everything reaching the production
  * workers.dev hostname is redirected here so there is one endpoint to point a
  * client at, one set of docs, and no second surface to keep in step.
@@ -70,6 +76,28 @@ function notFound(): Response {
 }
 
 /**
+ * A render slot reserved by the gate is held through dispatch, because the
+ * renderer call happens inside `handleMcpPost`. The release belongs in a
+ * `finally` so a thrown tool still returns the slot. A failed release is
+ * logged, not allowed to replace the response: the alarm reclaims the slot
+ * after 120 seconds, and a completed render must not become a 500.
+ */
+async function respondWithLease(
+  gate: Extract<GateOutcome, { ok: true }>,
+  respond: () => Promise<Response>,
+): Promise<Response> {
+  try {
+    return await respond();
+  } finally {
+    if (gate.release !== undefined) {
+      await gate.release().catch((failure) => {
+        console.error('render slot release failed; the alarm will reclaim it', failure);
+      });
+    }
+  }
+}
+
+/**
  * The protected resource, built per request because its identifier and issuer
  * are deployment vars. The library publishes the RFC 9728 metadata, answers an
  * unauthenticated request with the `401` challenge, validates the bearer over
@@ -102,7 +130,7 @@ async function oauthHandler(request: Request, env: Env, ctx: OAuthResourceContex
     return serverError(failure);
   }
   if (!gate.ok) return gate.response;
-  if (request.method === 'POST') return handleMcpPost(request, env, gate.access);
+  if (request.method === 'POST') return respondWithLease(gate, () => handleMcpPost(request, env, gate.access));
   return methodNotAllowed();
 }
 
@@ -204,7 +232,7 @@ export default {
         return serverError(failure);
       }
       if (!gate.ok) return gate.response;
-      if (request.method === 'POST') return handleMcpPost(request, env, gate.access);
+      if (request.method === 'POST') return respondWithLease(gate, () => handleMcpPost(request, env, gate.access));
       return methodNotAllowed();
     }
 
