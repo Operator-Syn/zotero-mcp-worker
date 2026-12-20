@@ -1407,53 +1407,70 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
     const requestedPages = pages === 'first' ? [1] : pages.split(',').map(Number);
     const pageKeys = requestedPages.map((page) => `${prefix}/page-${page}.png`);
     const cached = await Promise.all(pageKeys.map((key) => readCopy(env.PDF_BUCKET, key)));
-    const reusable = cached.filter(
-      (object): object is R2Object =>
-        object !== null &&
-        object.customMetadata?.dpi === String(dpi) &&
-        object.customMetadata.width !== undefined &&
-        object.customMetadata.height !== undefined &&
-        object.customMetadata.pageCount !== undefined,
+    // Index-aligned with pageKeys: the stored object when it can be served, else null.
+    const stored: Array<R2Object | null> = cached.map((object) =>
+      object !== null &&
+      object.customMetadata?.dpi === String(dpi) &&
+      object.customMetadata.width !== undefined &&
+      object.customMetadata.height !== undefined &&
+      object.customMetadata.pageCount !== undefined
+        ? object
+        : null,
     );
+
+    // Inline needs the first page's bytes; a racing delete is a miss, not an error.
+    let inlineBody: R2ObjectBody | null = null;
+    const firstKey = pageKeys[0];
+    if (inline && stored[0] !== null && stored[0] !== undefined && firstKey !== undefined) {
+      inlineBody = await env.PDF_BUCKET.get(firstKey);
+      if (inlineBody === null) stored[0] = null;
+    }
+
+    const missing = requestedPages.filter((_, index) => stored[index] === null);
+    const storedPages = stored.filter((object): object is R2Object => object !== null);
+    const sentence = (count: number, noun: string) => `${count === 1 ? `1 ${noun}` : `${count} ${noun}s`}`;
+    const footer =
+      "These PNGs are copies in the server's R2 bucket, retrievable by those keys; nothing in Zotero changed.";
 
     // The same retention read as the whole file: a fresh page is served from
     // R2, an expired one was deleted above and is rendered from Zotero again.
-    if (reusable.length === pageKeys.length && reusable[0] !== undefined) {
-      const lines = reusable.map((object, index) => {
+    if (missing.length === 0 && storedPages[0] !== undefined) {
+      const lines = storedPages.map((object, index) => {
         const page = requestedPages[index];
         const key = pageKeys[index];
         return `page ${page} → ${key} — ${object.size} bytes, ${object.customMetadata?.width}x${object.customMetadata?.height} px`;
       });
-      const pageCount = reusable[0].customMetadata?.pageCount ?? '?';
+      const pageCount = storedPages[0].customMetadata?.pageCount ?? '?';
       const summary = [
-        `Returned ${reusable.length === 1 ? '1 stored page' : `${reusable.length} stored pages`} of ${label} at ${dpi} dpi (the PDF has ${pageCount} pages).`,
+        `Returned ${sentence(storedPages.length, 'stored page')} of ${label} at ${dpi} dpi (the PDF has ${pageCount} pages).`,
         ...lines,
-        "These PNGs are copies in the server's R2 bucket, retrievable by those keys; nothing in Zotero changed.",
+        footer,
       ].join('\n');
 
       if (!inline) return summary;
 
-      const key = pageKeys[0];
-      const body = key === undefined ? null : await env.PDF_BUCKET.get(key);
-      if (body !== null) {
+      if (inlineBody !== null) {
         const page = requestedPages[0];
         return [
           {
             type: 'text',
-            text: `${summary}\n\nPage ${page} is attached as an image (${reusable[0].customMetadata?.width}x${reusable[0].customMetadata?.height}) so its figures and tables can be read.`,
+            text: `${summary}\n\nPage ${page} is attached as an image (${storedPages[0].customMetadata?.width}x${storedPages[0].customMetadata?.height}) so its figures and tables can be read.`,
           },
-          { type: 'image', data: encodeBase64(new Uint8Array(await body.arrayBuffer())), mimeType: 'image/png' },
+          { type: 'image', data: encodeBase64(new Uint8Array(await inlineBody.arrayBuffer())), mimeType: 'image/png' },
         ];
       }
-      // A racing delete is a miss, not an error: fall through and render.
     }
 
     // Same reader as the download: the 50 MB cap, the PDF signature and the
     // link/404/403 cases all come from zgetFile, so there is one file path.
+    // Only the pages that are not already stored go to the renderer: a page
+    // that can be served is never rendered, rewritten or charged a slot again.
+    const partial = storedPages.length > 0;
+    const spec = partial ? [...new Set(missing)].join(',') : pages;
     const file = await zgetFile(credential, library, attachmentKey, signal);
-    const rendered = await renderPdfPages(env, file.bytes, pages, dpi, signal);
+    const rendered = await renderPdfPages(env, file.bytes, spec, dpi, signal);
 
-    const lines: string[] = [];
+    const renderedLines = new Map<number, string>();
     for (const page of rendered.pages) {
       const objectKey = `${prefix}/page-${page.page}.png`;
       await env.PDF_BUCKET.put(objectKey, page.png, {
@@ -1471,19 +1488,41 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
 
       // A put is not confirmation: head() the object and report the stored
       // size, exactly as the PDF download does.
-      const stored = await env.PDF_BUCKET.head(objectKey);
-      if (stored === null) {
+      const verified = await env.PDF_BUCKET.head(objectKey);
+      if (verified === null) {
         throw new Error(`The upload reported success but ${objectKey} is not readable back — treat it as missing.`);
       }
-      lines.push(`page ${page.page} → ${objectKey} — ${stored.size} bytes, ${page.width}x${page.height} px`);
+      renderedLines.set(
+        page.page,
+        `page ${page.page} → ${objectKey} — ${verified.size} bytes, ${page.width}x${page.height} px`,
+      );
+    }
+
+    let lines: string[];
+    if (partial) {
+      lines = requestedPages.map((page, index) => {
+        const object = stored[index];
+        if (object) {
+          return `page ${page} → ${pageKeys[index]} — ${object.size} bytes, ${object.customMetadata?.width}x${object.customMetadata?.height} px (stored)`;
+        }
+        const line = renderedLines.get(page);
+        if (line === undefined) {
+          throw new Error(`The renderer did not return page ${page}, so nothing is reported for it.`);
+        }
+        return `${line} (rendered)`;
+      });
+    } else {
+      lines = [...renderedLines.values()];
     }
 
     const total = rendered.pageCount === 1 ? '1 page' : `${rendered.pageCount} pages`;
     const count = rendered.pages.length === 1 ? '1 page' : `${rendered.pages.length} pages`;
     const summary = [
-      `Rendered ${count} of ${label} at ${dpi} dpi (the PDF has ${total}).`,
+      partial
+        ? `Returned ${sentence(requestedPages.length, 'page')} of ${label} at ${dpi} dpi (the PDF has ${total}): ${storedPages.length} from the store, ${rendered.pages.length} rendered now.`
+        : `Rendered ${count} of ${label} at ${dpi} dpi (the PDF has ${total}).`,
       ...lines,
-      "These PNGs are copies in the server's R2 bucket, retrievable by those keys; nothing in Zotero changed.",
+      footer,
     ].join('\n');
 
     if (!inline) return summary;

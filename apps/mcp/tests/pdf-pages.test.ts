@@ -287,6 +287,103 @@ describe('zotero_pdf_pages', () => {
 });
 
 // ---------------------------------------------------------------------------
+// The read-through page cache: a stored page is never rendered or rewritten.
+// ---------------------------------------------------------------------------
+
+describe('zotero_pdf_pages page cache', () => {
+  const SENTINEL = new TextEncoder().encode('sentinel, not a png');
+
+  async function seedPage(page: number, body: Uint8Array = SENTINEL): Promise<void> {
+    await bucket().put(`${OBJECT_PREFIX}/page-${page}.png`, body, {
+      httpMetadata: { contentType: 'image/png' },
+      customMetadata: {
+        library: 'group-6767052',
+        attachmentKey: ATTACHMENT,
+        page: String(page),
+        dpi: '120',
+        width: '1020',
+        height: '1320',
+        pageCount: '16',
+      },
+    });
+  }
+
+  it('renders only the missing page on a partial hit and leaves the stored page alone', async () => {
+    await seedPage(1);
+    stubUpstreams(() => renderedResponse([2]));
+
+    const text = (await run({ attachmentKey: ATTACHMENT, pages: '1,2' })) as unknown as string;
+
+    const render = renderCalls();
+    expect(render).toHaveLength(1);
+    const form = render[0]?.body as FormData;
+    expect(form.get('pages')).toBe('2');
+
+    expect(text).toContain(
+      'Returned 2 pages of rodio-2023.pdf at 120 dpi (the PDF has 16 pages): 1 from the store, 1 rendered now.',
+    );
+    const first = text.indexOf(
+      `page 1 → ${OBJECT_PREFIX}/page-1.png — ${SENTINEL.byteLength} bytes, 1020x1320 px (stored)`,
+    );
+    const second = text.indexOf(
+      `page 2 → ${OBJECT_PREFIX}/page-2.png — ${PNG_BYTES.byteLength} bytes, 1020x1320 px (rendered)`,
+    );
+    expect(first).toBeGreaterThan(-1);
+    expect(second).toBeGreaterThan(first);
+
+    const kept = await bucket().get(`${OBJECT_PREFIX}/page-1.png`);
+    expect(new Uint8Array((await kept?.arrayBuffer()) ?? new ArrayBuffer(0))).toEqual(SENTINEL);
+    expect(await bucket().head(`${OBJECT_PREFIX}/page-2.png`)).not.toBeNull();
+  });
+
+  it('keeps the requested order when the stored page comes second', async () => {
+    await seedPage(3);
+    stubUpstreams(() => renderedResponse([1, 2]));
+
+    const text = (await run({ attachmentKey: ATTACHMENT, pages: '1,3,2' })) as unknown as string;
+
+    const form = renderCalls()[0]?.body as FormData;
+    expect(form.get('pages')).toBe('1,2');
+    const order = [1, 3, 2].map((page) => text.indexOf(`page ${page} →`));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(text).toContain('(stored)');
+    expect(text.match(/\(rendered\)/g)).toHaveLength(2);
+  });
+
+  it('serves a full hit from the store with no Zotero file fetch and no render', async () => {
+    await seedPage(1);
+    await seedPage(2);
+    stubUpstreams(() => renderedResponse([1, 2]));
+
+    const text = (await run({ attachmentKey: ATTACHMENT, pages: '1,2' })) as unknown as string;
+
+    expect(renderCalls()).toHaveLength(0);
+    expect(calls.some((call) => call.url.pathname.endsWith('/file'))).toBe(false);
+    expect(text).toContain('Returned 2 stored pages of rodio-2023.pdf at 120 dpi (the PDF has 16 pages).');
+    expect(text).toContain('nothing in Zotero changed');
+    expect(text).not.toContain('(stored)');
+  });
+
+  it('fails when the file cannot be fetched on a partial hit, and the stored page is unharmed', async () => {
+    await seedPage(1);
+    stubUpstreams(() => renderedResponse([2]));
+    const fetchStub = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname.endsWith('/file')) return new Response('nope', { status: 500 });
+      return fetchStub(input, init);
+    });
+
+    await rejection(run({ attachmentKey: ATTACHMENT, pages: '1,2' }));
+
+    expect(renderCalls()).toHaveLength(0);
+    expect(await bucket().head(`${OBJECT_PREFIX}/page-2.png`)).toBeNull();
+    const kept = await bucket().get(`${OBJECT_PREFIX}/page-1.png`);
+    expect(new Uint8Array((await kept?.arrayBuffer()) ?? new ArrayBuffer(0))).toEqual(SENTINEL);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The rendered-page namespace follows the download's: a tenant sees only its
 // own prefix, so two tenants sharing an attachment cannot read or replace each
 // other's pages.
