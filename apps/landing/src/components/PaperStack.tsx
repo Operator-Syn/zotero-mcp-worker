@@ -6,7 +6,7 @@ import type { SceneHandle } from '~/three/scene';
 
 const IDLE_TIMEOUT_MS = 2000;
 /** Fixed behind the page: the desk is painted by <html> (app.css), so z-index -1 sits above it and below the content. */
-const LIVE = 'pointer-events-none fixed inset-0 -z-10 [&_canvas]:block [&_canvas]:size-full';
+const LIVE = 'pointer-events-none fixed inset-0 -z-10 h-lvh [&_canvas]:block';
 
 /** The scene is a separate chunk, and the server build never sees it: this is the only place that asks for it. */
 async function loadScene(): Promise<typeof import('~/three/scene') | null> {
