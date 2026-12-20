@@ -14,6 +14,11 @@ dist/
 .env*
 !.env.example
 
+# The page renderer's shared secret (apps/render/compose.yaml reads it as an
+# env_file). Only the example is tracked.
+.render-token
+!.render-token.example
+
 # Logs
 logs
 *.log
