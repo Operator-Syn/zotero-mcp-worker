@@ -74,6 +74,29 @@ export interface TenantToken {
   createdAt: string;
 }
 
+/** The most self-service access tokens one tenant may hold at once. */
+export const ACCESS_TOKEN_LIMIT = 5;
+/** `last_used_at` moves at most this often, so a busy token is one write an hour and not one per request. */
+export const ACCESS_TOKEN_USED_STEP_MS = 60 * 60 * 1000;
+
+/** A self-service token as the dashboard lists it. Never carries the token or its hash. */
+export interface AccessToken {
+  id: string;
+  label: string;
+  createdAt: string;
+  /** Epoch milliseconds of the last use, to within `ACCESS_TOKEN_USED_STEP_MS`; null when never used. */
+  lastUsedAt: number | null;
+}
+
+export interface CreateAccessTokenInput {
+  tenantId: string;
+  /** SHA-256 of the bearer token, lowercase hex. Never the token itself. */
+  tokenHash: string;
+  id: string;
+  label: string;
+  createdAt?: string;
+}
+
 export interface CreateTenantTokenInput {
   tenantId: string;
   /** SHA-256 of the bearer token, lowercase hex. Never the token itself. */
@@ -449,8 +472,33 @@ export const SQL = {
     VALUES (?, ?, ?)
     RETURNING token_hash, tenant_id, created_at
   `,
+  insertAccessToken: `
+    INSERT INTO tenant_tokens (token_hash, tenant_id, created_at, id, label)
+    SELECT ?1, ?2, ?3, ?4, ?5
+    WHERE (SELECT COUNT(*) FROM tenant_tokens WHERE tenant_id = ?2 AND id IS NOT NULL) < ?6
+    RETURNING id, label, created_at, last_used_at
+  `,
+  listAccessTokens: `
+    SELECT id, label, created_at, last_used_at
+    FROM tenant_tokens
+    WHERE tenant_id = ? AND id IS NOT NULL
+    ORDER BY created_at, id
+  `,
+  revokeAccessToken: `
+    DELETE FROM tenant_tokens
+    WHERE tenant_id = ? AND id = ?
+  `,
+  deleteAccessTokens: `
+    DELETE FROM tenant_tokens
+    WHERE tenant_id = ? AND id IS NOT NULL
+  `,
+  touchAccessToken: `
+    UPDATE tenant_tokens
+    SET last_used_at = ?2
+    WHERE token_hash = ?1 AND id IS NOT NULL AND (last_used_at IS NULL OR last_used_at <= ?3)
+  `,
   findTenantByTokenHash: `
-    SELECT k.token_hash, t.id, t.account_id, t.status, t.writes_opt_in, t.created_at, t.boost_until
+    SELECT k.token_hash, k.id AS token_id, k.last_used_at, t.id, t.account_id, t.status, t.writes_opt_in, t.created_at, t.boost_until
     FROM tenant_tokens k
     JOIN tenants t ON t.id = k.tenant_id
     WHERE k.token_hash = ?
@@ -566,6 +614,20 @@ interface TenantTokenRow {
 
 interface TenantByTokenRow extends TenantRow {
   token_hash: string;
+  /** Null for a hand-provisioned pilot token. */
+  token_id: string | null;
+  last_used_at: number | null;
+}
+
+interface AccessTokenRow {
+  id: string;
+  label: string;
+  created_at: string;
+  last_used_at: number | null;
+}
+
+function toAccessToken(row: AccessTokenRow): AccessToken {
+  return { id: row.id, label: row.label, createdAt: row.created_at, lastUsedAt: row.last_used_at };
 }
 
 function isoNow(): string {
@@ -722,9 +784,55 @@ export class TenantsRepository {
    * tenant row is gone resolves to `null` through the join, which is the same
    * refusal as a token that was never issued.
    */
-  async findTenantByTokenHash(tokenHash: string): Promise<{ tokenHash: string; tenant: Tenant } | null> {
+  async findTenantByTokenHash(
+    tokenHash: string,
+  ): Promise<{ tokenHash: string; tenant: Tenant; selfService: boolean; lastUsedAt: number | null } | null> {
     const row = await this.db.prepare(SQL.findTenantByTokenHash).bind(tokenHash).first<TenantByTokenRow>();
-    return row === null ? null : { tokenHash: row.token_hash, tenant: toTenant(row) };
+    if (row === null) return null;
+    return {
+      tokenHash: row.token_hash,
+      tenant: toTenant(row),
+      selfService: row.token_id !== null,
+      lastUsedAt: row.last_used_at,
+    };
+  }
+
+  /**
+   * Store a self-service token if the tenant holds fewer than `ACCESS_TOKEN_LIMIT`. The count and the insert are one
+   * statement, so two simultaneous requests cannot both take the last place. `null` means the limit is reached.
+   */
+  async createAccessToken(input: CreateAccessTokenInput): Promise<AccessToken | null> {
+    const row = await this.db
+      .prepare(SQL.insertAccessToken)
+      .bind(input.tokenHash, input.tenantId, input.createdAt ?? isoNow(), input.id, input.label, ACCESS_TOKEN_LIMIT)
+      .first<AccessTokenRow>();
+    return row === null ? null : toAccessToken(row);
+  }
+
+  /** The tenant's self-service tokens, oldest first. Hand-provisioned pilot tokens are not listed. */
+  async listAccessTokens(tenantId: string): Promise<AccessToken[]> {
+    const result = await this.db.prepare(SQL.listAccessTokens).bind(tenantId).all<AccessTokenRow>();
+    return result.results.map(toAccessToken);
+  }
+
+  /** Delete one of the tenant's own tokens. `false` means there was none by that id, or it is another tenant's. */
+  async revokeAccessToken(tenantId: string, id: string): Promise<boolean> {
+    const result = await this.db.prepare(SQL.revokeAccessToken).bind(tenantId, id).run();
+    return result.meta.changes > 0;
+  }
+
+  /** Delete every self-service token of the tenant; returns how many went. Pilot tokens stay. */
+  async deleteAccessTokens(tenantId: string): Promise<number> {
+    const result = await this.db.prepare(SQL.deleteAccessTokens).bind(tenantId).run();
+    return result.meta.changes;
+  }
+
+  /** Record a use, at most once per `ACCESS_TOKEN_USED_STEP_MS`. The caller has already skipped a fresh stamp. */
+  async touchAccessToken(tokenHash: string, nowMs: number): Promise<void> {
+    await this.db
+      .prepare(SQL.touchAccessToken)
+      .bind(tokenHash, nowMs, nowMs - ACCESS_TOKEN_USED_STEP_MS)
+      .run();
   }
 
   /** Adds `weight` to the tenant's counter for one kind; returns the new total. */

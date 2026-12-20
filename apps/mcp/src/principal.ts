@@ -23,6 +23,7 @@
 
 import { insufficientScope, type OAuthResourceAuth } from '@cloudflare/workers-oauth-provider';
 import {
+  ACCESS_TOKEN_USED_STEP_MS,
   consumeRate,
   consumeUsage,
   decryptKey,
@@ -197,7 +198,7 @@ function capRefused(decision: UsageRefused): Response {
   );
 }
 
-async function sha256Hex(value: string): Promise<string> {
+export async function sha256Hex(value: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
   let hex = '';
   for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
@@ -498,7 +499,25 @@ export async function authorizeTenantRequest(request: Request, env: Env): Promis
     return { ok: false, response: unauthorized() };
   }
 
+  // A self-service token records that it was used, at most once an hour: the dashboard shows the time, so a token
+  // nobody has used for months is visible as such. A failed write must not refuse a request that was authenticated.
+  if (found.selfService) await recordTokenUse(repository, found.tokenHash, found.lastUsedAt);
+
   return continueWithTenant(found.tenant, request, env, repository, keyring);
+}
+
+async function recordTokenUse(
+  repository: TenantsRepository,
+  tokenHash: string,
+  lastUsedAt: number | null,
+): Promise<void> {
+  const now = Date.now();
+  if (lastUsedAt !== null && now - lastUsedAt < ACCESS_TOKEN_USED_STEP_MS) return;
+  try {
+    await repository.touchAccessToken(tokenHash, now);
+  } catch (failure) {
+    console.error('access token: could not record its use', failure);
+  }
 }
 
 /**

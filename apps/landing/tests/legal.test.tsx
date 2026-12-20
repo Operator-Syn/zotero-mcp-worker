@@ -99,6 +99,15 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('for ten minutes at most');
   });
 
+  it('says what an access token record holds and how many there can be, as the code does', () => {
+    expect(read('packages/core/src/tenants.ts')).toContain('ACCESS_TOKEN_LIMIT = 5');
+    expect(read('packages/core/migrations/0010_access_tokens.sql')).toContain('last_used_at');
+    expect(read('apps/mcp/src/connect.ts')).toContain('deleteAccessTokens');
+    expect(privacy).toContain('You can hold up to five.');
+    expect(privacy).toContain('disconnecting your key deletes them all');
+    expect(privacy).toContain('a one-way hash of it, the label you gave it');
+  });
+
   it('says disconnect removes the key and nothing else, and that is all disconnect does', () => {
     const connect = read('apps/mcp/src/connect.ts');
     expect(connect).toContain('DELETE FROM zotero_credentials');
