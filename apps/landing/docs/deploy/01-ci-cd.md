@@ -12,6 +12,8 @@ The landing Worker is `eisora`, served from `eisora.syn-forge.com`. It is built 
 
 `check` runs `bun run --cwd apps/landing check` (typecheck, lint, tests) and the build. The repository-wide map, link and conflict-marker checks (`bun run check:map`, `bun run check:links`, `bun run check:markers`) are not in CI, so they run only where someone runs the root `bun run check`: they scan the whole repository, and no repo-wide workflow exists yet. `deploy` runs `bun run --cwd apps/landing deploy`, which is `vite build && wrangler deploy`, then requests the live host until it answers and finds the product name in the page.
 
+The `deploy` job also runs `bun run --cwd apps/landing check:legal` before it publishes. That script fails while a fact the privacy policy and the terms state is one the repository cannot supply: the operator's name, a contact address, or a file expiry that nothing enforces (`unsetFields` in `src/content/legal.ts`). It is not part of `check`, so the pages can merge and be tested while the deploy stays closed, and no unrelated change is turned red by it. While it fails, every push to `main` that touches the landing page fails the `deploy` job on purpose and nothing is published. Fill the operator, then set `FILE_EXPIRY_ENFORCED` to `true` in the commit that records the R2 lifecycle rule on `zotero-mcp-pdfs` was applied.
+
 The workflow pins every action to a full commit SHA, never uses `pull_request_target`, keeps the Cloudflare credentials out of `check`, and deploys only from `main` after `check`. `tests/deploy.test.ts` fails if any of those is undone.
 
 ## Setup, and what was done on 2026-12-20

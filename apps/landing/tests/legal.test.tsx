@@ -1,12 +1,12 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Colophon } from '~/components/Submit';
 import { longDate } from '~/components/LegalPage';
 import { PrivacyPolicy } from '~/components/PrivacyPolicy';
+import { Colophon } from '~/components/Submit';
 import { TermsOfService } from '~/components/TermsOfService';
-import { COOKIES, FILE_COPY_DAYS, GOVERNING_LAW, LAST_UPDATED, UNSET, openFacts } from '~/content/legal';
+import { COOKIES, FILE_COPY_DAYS, GOVERNING_LAW, LAST_UPDATED, openFacts, UNSET } from '~/content/legal';
 
 /** A file elsewhere in the repository, as text. The pages state facts those files establish, so the test reads them. */
 const read = (relative: string) =>
