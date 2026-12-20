@@ -561,6 +561,17 @@ input:-webkit-autofill:active {
   animation: stack-in var(--dur-base) var(--ease-out-expo) both;
 }
 
+/* The contents scroll on the privacy and terms pages: real paper, held between two rollers that the 3D scene draws over
+   its ends. The padding keeps every link clear of the fattest roller (CLEARANCE_PX in src/lib/contract.ts). */
+.contents-scroll {
+  padding-block: 36px;
+  background:
+    linear-gradient(90deg, rgb(120 92 44 / 0.16), transparent 7%, transparent 93%, rgb(120 92 44 / 0.16)),
+    linear-gradient(180deg, rgb(120 92 44 / 0.22), transparent 14%, transparent 86%, rgb(120 92 44 / 0.22)),
+    linear-gradient(180deg, #f3eddc, #eae2cc);
+  box-shadow: 0 10px 22px -10px rgb(60 44 20 / 0.5);
+}
+
 /* Motion is on by default. Under a system request for less it is off until the visitor turns it back on
    (html[data-motion="on"], set by the toggle); a visitor's own "off" (html[data-motion="off"]) applies the same rules
    whatever the system says. The two blocks must stay identical; tests/motion.test.ts compares them. */
