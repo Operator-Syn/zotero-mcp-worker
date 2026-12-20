@@ -66,33 +66,51 @@ the isolation guarantee to a customer, and file the result under `docs/planning/
 **Weeks 1–2, ending 2027-01-05.**
 
 The Worker stops accepting a static bearer token and starts accepting tokens from an
-authorization server it runs itself.
+authorization server the repository deploys itself.
 
-**Provider decision, 2026-12-20:** the authorization server runs on Workers as
-`@cloudflare/workers-oauth-provider` (MIT, v1, built for remote MCP servers), not as
-`node-oidc-provider` on a VPS. That removes a VPS, a Postgres instance and a TLS certificate
-from a one-person operation. It also changes the design: the library's resource server accepts
-a token and validates it over a **Service Binding** to the authorization server, rather than
-verifying a JWT against a JWKS. M0's evidence was measured against the old provider, so it is
-re-run for this one before any application code is written — the same discipline M0 exists
-for, applied to a changed decision.
+**Measured, not assumed.** `docs/planning/evidence/m0/m0-workers-report.md` re-ran M0's five
+questions against `@cloudflare/workers-oauth-provider@1.5.0` after the 2026-12-20 decision to
+run on Workers rather than `node-oidc-provider` on a VPS. All five pass: discovery with PKCE
+`S256` only, dynamic registration issuing a public client, `resource` genuinely enforced through
+`validateToken` (a token for another resource returns `null`), opaque rather than JWTs, and KV
+storage that survives a restart. Production CPU headroom is the one thing it could not measure.
 
-- Protected Resource Metadata published at `/.well-known/oauth-protected-resource` naming the
-  authorization server, so a client that gets a `401` knows where to authenticate.
-- The MCP endpoint wrapped so a request's token is validated over the service binding, and the
-  subject it yields resolves to a tenant row. A verified token with no tenant is `401`, never
-  a new tenant.
-- `401` with a `WWW-Authenticate` challenge naming the metadata URL for a missing or bad
-  token; `403` with a scope challenge for a token that is valid but insufficient.
-- The tenant bearer-token path stays, unchanged, for hand-provisioned pilot users. Removing it
-  belongs to M3, once a customer can obtain a token from the authorization server; deleting the
-  only working credential would mean rewriting the isolation suite's assertions to make a slice
-  pass, which is how a suite stops meaning anything.
-- Google sign-in at the authorization server's `/authorize`, end to end.
+Three facts from that report bind this milestone:
 
-**Evidence:** a request with no token, a request with a token minted for another resource, and
-a successful request, all captured under `docs/planning/evidence/m2/`; plus
-`docs/planning/evidence/m0/` re-measured for this provider, with a verdict that can say no.
+- Tokens are **opaque**, so the resource server validates them over a **Service Binding** to the
+  authorization server. There is no JWKS and no JWT verification anywhere in this design.
+- The protected-resource metadata is served **only** at the path-suffixed
+  `/.well-known/oauth-protected-resource/mcp`. The bare path 404s, and the `401` names the
+  suffixed URL, so a client discovers it without guessing.
+- One Worker _can_ hold both roles. This plan splits them anyway.
+
+**Why two Workers.** The Google client secret would otherwise live in the same deploy as the
+Zotero keyring and the twenty tools that decrypt customer keys — two sensitive secrets sharing
+one blast radius. Splitting means the auth Worker holds Google, the MCP Worker holds Zotero, and
+neither can read the other's secret. The second reason is permanence: an issuer URL is baked
+into every token and every client's discovery cache, so giving it its own hostname now avoids
+either serving two issuers forever or invalidating every session later.
+
+**Slice m2-auth-server — a new workspace, `apps/auth`.** The provider with a KV namespace bound
+as `OAUTH_KV`, dynamic client registration, discovery at its own hostname (proposal:
+`auth.syn-forge.com`; the `syn-forge.com` wildcard already covers it, so no DNS change), and a
+real Google sign-in at `/authorize` with a consent step that shows what is being granted. Written
+and tested to the same standard as every other workspace: its own `AGENTS.md`, `tests/`, `docs/`,
+indexed in the onboarding map in the same commit. A `/authorize` that is a stub, or that trusts
+callers behind a variable, is an authentication bypass with extra steps and must not exist even
+temporarily.
+
+**Slice m2-resource-server.** The MCP Worker wrapped as the resource server: tokens validated
+over a Service Binding to `apps/auth`, the subject resolved to a tenant row (a verified token
+with no tenant is `401`, never a new tenant), `401` naming the metadata URL for a missing or bad
+token, `403` with a scope challenge for a valid token that lacks the scope. The tenant
+bearer-token path stays unchanged for hand-provisioned pilot users; removing it belongs to M3,
+because deleting the only working credential would mean rewriting the isolation suite's
+assertions to make a slice pass, which is how a suite stops meaning anything.
+
+**Evidence:** a request with no token, one with a token minted for another resource, and a
+successful request, captured under `docs/planning/evidence/m2/`; a tenant resolved from a token;
+and the auth Worker's discovery document as served.
 
 ## M3 — Connect Zotero
 
