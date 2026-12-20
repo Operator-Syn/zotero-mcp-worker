@@ -107,6 +107,16 @@ paced. Only `TENANCY_MODE=on` paths reach `consumeRate`.
   calls, no daily budget spent, the render weight, and the uncapped operator
   path.
 
+## A boosted tenant
+
+A tenant with a donation boost gets double the bucket: a burst of **240** that
+refills at **2 per second**. `continueWithTenant` passes
+`limits.rateBurst` and `limits.rateRefillPerSecond` from
+`effectiveLimits(tenant.boostUntil, now)` into `consumeRate`; the numbers come
+from `BOOST_MULTIPLIER`, not a second literal. A bucket row holds a balance, not
+a capacity, so the next request after a boost starts or ends simply clamps to
+the new burst. See `packages/core/docs/05-boost.md`.
+
 ## When this should move
 
 D1 is a single SQLite primary and every request already writes the daily

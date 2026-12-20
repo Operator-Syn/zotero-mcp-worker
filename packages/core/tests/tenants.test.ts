@@ -10,6 +10,7 @@ import {
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migrationSql from '../migrations/0001_tenants.sql?raw';
+import boostMigrationSql from '../migrations/0003_tenant_boost.sql?raw';
 
 /**
  * Slice m1-schema: the D1 migration plus the repository for accounts, tenants,
@@ -31,8 +32,8 @@ const keyring: MasterKeyring = {
 };
 
 /** The migration statements, comments removed, in file order. */
-function migrationStatements(): string[] {
-  return migrationSql
+function migrationStatements(sql: string = migrationSql): string[] {
+  return sql
     .split('\n')
     .filter((line) => !line.trim().startsWith('--'))
     .join('\n')
@@ -52,7 +53,9 @@ async function dropSchema(): Promise<void> {
 }
 
 async function applySchema(): Promise<void> {
-  await db.batch(migrationStatements().map((statement) => db.prepare(statement)));
+  await db.batch(
+    [...migrationStatements(), ...migrationStatements(boostMigrationSql)].map((statement) => db.prepare(statement)),
+  );
 }
 
 function repository(): TenantsRepository {

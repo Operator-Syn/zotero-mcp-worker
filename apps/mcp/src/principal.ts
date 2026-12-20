@@ -26,6 +26,7 @@ import {
   consumeRate,
   consumeUsage,
   decryptKey,
+  effectiveLimits,
   type MasterKeyring,
   type RateRefused,
   type Tenant,
@@ -429,14 +430,17 @@ async function continueWithTenant(
     // a retry against it must not cost the tenant twenty tokens each time — so
     // the slot answers first and this answers second. The refusal returns from
     // inside the `try` so the `finally` releases any slot already taken.
-    const pace = await consumeRate(env.DB, tenant.id, kind, new Date());
+    // One clock reading for both checks, and the boost is decided against it.
+    const now = new Date();
+    const limits = effectiveLimits(tenant.boostUntil, now);
+    const pace = await consumeRate(env.DB, tenant.id, kind, now, limits.rateBurst, limits.rateRefillPerSecond);
     if (!pace.allowed) return { ok: false, response: rateRefused(pace) };
 
     // Consume the tenant's daily budget before any Zotero or renderer request:
     // one charge per admitted request, a render charged at the render weight
     // and everything else one read. A refusal therefore reaches neither
     // upstream, and the tool handler never charges again.
-    const decision = await consumeUsage(env.DB, tenant.id, kind, new Date());
+    const decision = await consumeUsage(env.DB, tenant.id, kind, now, limits);
     if (!decision.allowed) return { ok: false, response: capRefused(decision) };
 
     try {

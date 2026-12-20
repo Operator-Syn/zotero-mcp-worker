@@ -1,8 +1,16 @@
 import { env } from 'cloudflare:test';
-import { encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository, USAGE_DAILY_CAP } from '@zmcp/core';
+import {
+  BOOST_MULTIPLIER,
+  encryptKey,
+  type MasterKeyring,
+  type TenantStatus,
+  TenantsRepository,
+  USAGE_DAILY_CAP,
+} from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
+import migration0003 from '../../../packages/core/migrations/0003_tenant_boost.sql?raw';
 import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import worker from '../src/index';
 import { authorizeTenantRequest } from '../src/principal';
@@ -105,9 +113,12 @@ async function resetSchema(): Promise<void> {
     db.prepare('DROP TABLE IF EXISTS accounts'),
   ]);
   await db.batch(
-    [...statements(migration0001), ...statements(migration0002), ...statements(migration0006)].map((sql) =>
-      db.prepare(sql),
-    ),
+    [
+      ...statements(migration0001),
+      ...statements(migration0003),
+      ...statements(migration0002),
+      ...statements(migration0006),
+    ].map((sql) => db.prepare(sql)),
   );
 }
 
@@ -517,6 +528,46 @@ describe('daily caps', () => {
  * Issue #7: the bucket that asks how fast a tenant may spend, checked before
  * the daily charge so a burst stops without spending a day's budget.
  */
+describe('the donation boost at the gate', () => {
+  it('admits a boosted tenant past the base cap and refuses it at the doubled one; an unboosted tenant stops at the base', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date('2026-12-20T00:00:00.000Z');
+    vi.setSystemTime(now);
+    const repo = new TenantsRepository(db);
+    const doubled = USAGE_DAILY_CAP * BOOST_MULTIPLIER;
+
+    await seedTenant({ credential: 'plain' });
+    await repo.recordBoost(TENANT_A, now);
+    // Past the old ceiling, one read short of the doubled one.
+    await repo.incrementUsage(TENANT_A, doubled - 1, now);
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json([]);
+      if (call.url.pathname === `/users/${OWN}/items/top`)
+        return Response.json([], { headers: { 'Total-Results': '0' } });
+      throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+    });
+
+    const admitted = await run(toolCall('zotero_search', {}));
+    expect(admitted.status).toBe(200);
+    expect(await repo.getUsage(TENANT_A, now)).toBe(doubled);
+
+    const refused = await run(toolCall('zotero_search', {}));
+    expect(refused.status).toBe(429);
+    const body = (await refused.json()) as { code?: string; resetAt?: string };
+    expect(body.code).toBe('daily_cap');
+    expect(body.resetAt).toBe('2026-12-21T00:00:00.000Z');
+    expect(await repo.getUsage(TENANT_A, now)).toBe(doubled);
+
+    // The same position without a donation: refused at the base cap.
+    await seedTenant({ tenantId: 'tenant-b', token: 'tenant-b-token', credential: 'plain' });
+    await repo.incrementUsage('tenant-b', USAGE_DAILY_CAP, now);
+    const base = await run(toolCall('zotero_search', {}, 'tenant-b-token'));
+    expect(base.status).toBe(429);
+    expect(((await base.json()) as { code?: string }).code).toBe('daily_cap');
+  });
+});
+
 describe('rate limits', () => {
   /** A bucket already spent, at `now` — the shortcut `incrementUsage` gives the cap tests. */
   async function drainBucket(tenantId: string, now: Date): Promise<void> {

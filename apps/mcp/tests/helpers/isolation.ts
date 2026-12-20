@@ -3,6 +3,7 @@ import { encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository } 
 import { vi } from 'vitest';
 import migration0001 from '../../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
+import migration0003 from '../../../../packages/core/migrations/0003_tenant_boost.sql?raw';
 import migration0005 from '../../../../packages/core/migrations/0005_credential_permissions.sql?raw';
 import migration0006 from '../../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import migration0007 from '../../../../packages/core/migrations/0007_audit_events.sql?raw';
@@ -139,6 +140,7 @@ export async function resetSchema(): Promise<void> {
   const schema = [
     ...statements(migration0001),
     ...statements(migration0002),
+    ...statements(migration0003),
     ...statements(migration0005),
     ...statements(migration0006),
     ...statements(migration0007),
