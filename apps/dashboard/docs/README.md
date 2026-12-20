@@ -10,6 +10,8 @@ The dashboard is Eisora's user-facing app. Today it is one page, **Connect**, at
 | Signed in, none | `200` with `connected: false`      | A password field for the key, where to create one, "read-only is enough", "stored encrypted", and a submit button |
 | Connected       | `200` with `connected: true`       | What Zotero says the key may do, the libraries it reaches, and "Disconnect Zotero key" behind a confirmation      |
 
+When a key is stored and the server can read it, the connected view ends with "what to do next": the MCP address to give an assistant (`https://zotero-mcp.syn-forge.com/mcp`, in a select-all block), where to add it in Claude and Claude Code, that a Google sign-in follows and must use the same account, and a question that checks the assistant can see the libraries listed above. It opens by saying the service is not open yet, because an assistant cannot use a customer's key while production tenancy is off. It is not shown before a key exists, when signed out, or when the server reports a problem with the key.
+
 Whenever the person is signed in (with a key stored or without), a "Sign out" button sits under the page. It calls `POST /connect/signout`, which ends the session on the server and leaves the stored key alone, then shows the signed-out page with a one-line notice. A failure is shown in the server's words and the person stays signed in. It is a different button from "Disconnect Zotero key", which deletes the key.
 
 A refusal (`400`, `422`) keeps the form and shows the server's message unchanged; a failure that stored nothing (`5xx`) does the same. A `401` at submit or disconnect returns the page to sign-in with the server's message.
