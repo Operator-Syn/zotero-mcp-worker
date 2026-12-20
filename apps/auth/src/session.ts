@@ -204,11 +204,6 @@ export function sessionCookie(issuer: string, value: string): string {
   return `${CONNECT_SESSION_COOKIE}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${CONNECT_SESSION_TTL_SECONDS}${cookieDomain(issuer)}`;
 }
 
-/** The session id this request carries, or null. Not an account id; not trusted by itself. */
-export function connectSessionId(request: Request): string | null {
-  return readCookie(request.headers.get('cookie'), CONNECT_SESSION_COOKIE);
-}
-
 function randomToken(bytes: number): string {
   return encodeBase64url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
