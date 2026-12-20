@@ -525,6 +525,27 @@
     animation-delay: var(--draw-delay, 0ms);
   }
 }
+/*
+ * Autofill. Chrome paints a saved value on a pale blue (#e8f0fe) that it sets with !important, over the transparent
+ * paper fields, and an author rule cannot out-shout it. What an author rule can do is delay the colour change for
+ * longer than a page lives, so the field keeps the paper behind it, and keep the text in ink. This sits outside every
+ * @layer on purpose: Tailwind's `transition-colors` is in the utilities layer, which would beat a base-layer rule and
+ * put the 150ms fade back. The standard :autofill rule covers browsers that accept it; it is separate because one
+ * unknown pseudo-class in a selector list voids the whole rule.
+ */
+input:autofill {
+  background-color: transparent;
+  -webkit-text-fill-color: var(--color-ink);
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-text-fill-color: var(--color-ink);
+  caret-color: var(--color-ink);
+  transition: background-color 5000s ease-in-out 0s;
+}
 
 /* The paper stack arrives on its first frame instead of popping in. The canvas only exists when motion is wanted, and
    both live states name the same rule, so going from running to idle does not replay it. */
