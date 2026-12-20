@@ -49,16 +49,17 @@ The rules that make those checks meaningful are in the workspace that enforces t
 
 ## Verifying a change
 
-Three levels, cheapest first. `bun run check` runs on every change and already includes the two documentation checks, so a moved path or a broken link fails the same gate as a failing test; the end-to-end level you run depends on what you touched.
+Three levels, cheapest first. `bun run check` runs on every change and already includes the three documentation checks, so a moved path, a broken link or a stale merge conflict fails the same gate as a failing test; the end-to-end level you run depends on what you touched.
 
-| Level                | Command                | What it proves                                                                                                 | Needs                                                   |
-| -------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Unit and protocol    | `bun run check`        | types, lint, request path and tool shaping inside workerd, plus the onboarding map and links, ~3s              | nothing                                                 |
-| Repository structure | `bun run check:map`    | every path the onboarding map indexes exists, and every required document or playbook is indexed and reachable | nothing                                                 |
-| Documentation links  | `bun run check:links`  | no relative link in the tracked documentation points at a file that is not there                               | nothing                                                 |
-| Read-only end-to-end | `bun run verify`       | the real Zotero read integration, the 20-tool catalogue and the protocol edges                                 | a running endpoint plus a real key                      |
-| Write end-to-end     | `bun run verify:write` | create → read back → update → trash → restore → permanent delete on a live library                             | a running endpoint, a write-scoped key, a named library |
+| Level                | Command                 | What it proves                                                                                                      | Needs                                                   |
+| -------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| Unit and protocol    | `bun run check`         | types, lint, request path and tool shaping inside workerd, plus the onboarding map, links and conflict markers, ~3s | nothing                                                 |
+| Repository structure | `bun run check:map`     | every path the onboarding map indexes exists, and every required document or playbook is indexed and reachable      | nothing                                                 |
+| Documentation links  | `bun run check:links`   | no relative link in the tracked documentation points at a file that is not there                                    | nothing                                                 |
+| Conflict markers     | `bun run check:markers` | no tracked text file still carries `<<<<<<<`, `=======` or `>>>>>>>` from an unfinished merge                       | nothing                                                 |
+| Read-only end-to-end | `bun run verify`        | the real Zotero read integration, the 20-tool catalogue and the protocol edges                                      | a running endpoint plus a real key                      |
+| Write end-to-end     | `bun run verify:write`  | create → read back → update → trash → restore → permanent delete on a live library                                  | a running endpoint, a write-scoped key, a named library |
 
-Both scripts live in the repository's own onboarding skill, so a fresh clone has them. Each exits non-zero on a problem: run it directly rather than through a pipe, because a pipe reports the last command's status and a missing script then reads as a pass.
+Every check script lives in the repository's own onboarding skill, so a fresh clone has them. Each exits non-zero on a problem: run it directly rather than through a pipe, because a pipe reports the last command's status and a missing script then reads as a pass.
 
 A green `check` says nothing about upstream behaviour; a green `verify` says nothing about writes; neither replaces the other. The write check mutates real data, so it refuses to start unless it is told `--allow-write` and which library it is writing to; see `apps/mcp/AGENTS.md`.
