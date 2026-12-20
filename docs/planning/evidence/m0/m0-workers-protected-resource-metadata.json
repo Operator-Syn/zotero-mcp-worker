@@ -1,0 +1,12 @@
+{
+  "resource": "http://127.0.0.1:10214/mcp",
+  "authorization_servers": [
+    "http://127.0.0.1:10213"
+  ],
+  "scopes_supported": [
+    "zotero.read"
+  ],
+  "bearer_methods_supported": [
+    "header"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "m0-auth",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "m0local" }]
+}

@@ -1,0 +1,7 @@
+{
+  "name": "m0-auth-cimd",
+  "main": "src/cimd.ts",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "m0local" }]
+}

@@ -1,0 +1,128 @@
+{
+  "measured_at": "2026-12-20T02:14:29Z",
+  "method": "the resource Worker route /__rpc/validate calls env.AUTH_SERVER.validateToken(resource, token) over the Service Binding, exactly as OAuthResourceServer does; OAuthResourceServer then enforces audience and expiry on what it returns",
+  "service_binding_validateToken": {
+    "rpc-validate:valid": {
+      "step": "rpc-validate:valid",
+      "resource": "http://127.0.0.1:10214/mcp",
+      "status": 200,
+      "result": {
+        "props": {
+          "userId": "harness-user",
+          "harness": "m0-workers"
+        },
+        "audience": "http://127.0.0.1:10214/mcp",
+        "expiresAt": 1797732633,
+        "scope": [
+          "zotero.read"
+        ],
+        "userId": "harness-user",
+        "clientId": "L8AJZiqMXtujuBlh"
+      }
+    },
+    "rpc-validate:wrong-resource": {
+      "step": "rpc-validate:wrong-resource",
+      "resource": "http://127.0.0.1:10214/mcp",
+      "status": 200,
+      "result": null
+    },
+    "rpc-validate:valid-for-other": {
+      "step": "rpc-validate:valid-for-other",
+      "resource": "http://127.0.0.1:10214/other",
+      "status": 200,
+      "result": {
+        "props": {
+          "userId": "harness-user",
+          "harness": "m0-workers"
+        },
+        "audience": "http://127.0.0.1:10214/other",
+        "expiresAt": 1797732633,
+        "scope": [
+          "zotero.read"
+        ],
+        "userId": "harness-user",
+        "clientId": "L8AJZiqMXtujuBlh"
+      }
+    },
+    "rpc-validate:unknown": {
+      "step": "rpc-validate:unknown",
+      "resource": "http://127.0.0.1:10214/mcp",
+      "status": 200,
+      "result": null
+    },
+    "rpc-validate:tampered": {
+      "step": "rpc-validate:tampered",
+      "resource": "http://127.0.0.1:10214/mcp",
+      "status": 200,
+      "result": null
+    },
+    "rpc-validate:expired": {
+      "step": "rpc-validate:expired",
+      "resource": "http://127.0.0.1:10214/mcp",
+      "status": 200,
+      "result": null
+    }
+  },
+  "resource_server_http": {
+    "resource-call:no-token": {
+      "step": "resource-call:no-token",
+      "path": "/mcp",
+      "status": 401,
+      "www_authenticate": "Bearer realm=\"OAuth\", resource_metadata=\"http://127.0.0.1:10214/.well-known/oauth-protected-resource/mcp\", scope=\"zotero.read\"",
+      "body": ""
+    },
+    "resource-call:valid": {
+      "step": "resource-call:valid",
+      "path": "/mcp",
+      "status": 200,
+      "www_authenticate": null,
+      "body": {
+        "ok": true,
+        "props": {
+          "userId": "harness-user",
+          "harness": "m0-workers"
+        },
+        "auth": {
+          "audience": "http://127.0.0.1:10214/mcp",
+          "scope": [
+            "zotero.read"
+          ],
+          "expiresAt": 1797732633,
+          "userId": "harness-user",
+          "clientId": "L8AJZiqMXtujuBlh"
+        }
+      }
+    },
+    "resource-call:wrong-resource": {
+      "step": "resource-call:wrong-resource",
+      "path": "/mcp",
+      "status": 401,
+      "www_authenticate": "Bearer realm=\"OAuth\", resource_metadata=\"http://127.0.0.1:10214/.well-known/oauth-protected-resource/mcp\", error=\"invalid_token\", scope=\"zotero.read\"",
+      "body": ""
+    },
+    "resource-call:unknown": {
+      "step": "resource-call:unknown",
+      "path": "/mcp",
+      "status": 401,
+      "www_authenticate": "Bearer realm=\"OAuth\", resource_metadata=\"http://127.0.0.1:10214/.well-known/oauth-protected-resource/mcp\", error=\"invalid_token\", scope=\"zotero.read\"",
+      "body": ""
+    },
+    "resource-call:expired": {
+      "step": "resource-call:expired",
+      "path": "/mcp",
+      "status": 401,
+      "www_authenticate": "Bearer realm=\"OAuth\", resource_metadata=\"http://127.0.0.1:10214/.well-known/oauth-protected-resource/mcp\", error=\"invalid_token\", scope=\"zotero.read\"",
+      "body": ""
+    }
+  },
+  "token_lifetime_seconds": 60,
+  "observations": [
+    "valid token for this resource: object with props, audience, expiresAt, scope, userId, clientId",
+    "valid token for another registered resource: null when asked about this resource (audience mismatch)",
+    "unknown bearer string: null",
+    "tampered token (one character appended): null",
+    "expired token (60 s TTL, checked after 65 s): null",
+    "the HTTP side turns null into 401 with WWW-Authenticate: Bearer resource_metadata=..., error=\"invalid_token\", scope=\"zotero.read\"",
+    "the 401 for a missing token carries no error field, only resource_metadata and scope, which is the MCP discovery challenge"
+  ]
+}

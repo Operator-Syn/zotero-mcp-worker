@@ -1,0 +1,180 @@
+{
+  "measured_at": "2026-12-20T02:14:29Z",
+  "library": {
+    "name": "@cloudflare/workers-oauth-provider",
+    "version": "1.5.0",
+    "tarball_sha256": "5d52acbb06ec65b2996ed9668e872216a08f728afadb4d9ba18302981d50428c",
+    "installed_package_json_sha256": "5615cafa48dd36691eb196d8803122a678ef9eca160b1387091acb87dbfc06b6",
+    "resolved_with": "bun 1.5.0",
+    "runtime": "wrangler 4.176.0 local (workerd), node v26.15.1 host"
+  },
+  "issuer": "http://127.0.0.1:10213",
+  "challenge": "S256 only: code_challenge_method=plain is not advertised and not accepted",
+  "steps": {
+    "canonical_resource": {
+      "resource": "http://127.0.0.1:10214/mcp",
+      "authorize": {
+        "step": "authorize:canonical",
+        "request_url": "http://127.0.0.1:10213/authorize?response_type=code&client_id=L8AJZiqMXtujuBlh&redirect_uri=https%3A%2F%2Fclient.example.invalid%2Fcb&scope=zotero.read&state=adFnI8x0ucg&code_challenge=s0anqzsT76byk1J9gIOrRWU8VW-GAIIa0gN4JzLujm4&code_challenge_method=S256&resource=http%3A%2F%2F127.0.0.1%3A10214%2Fmcp",
+        "status": 302,
+        "location": "https://client.example.invalid/cb?code=<AUTH_CODE>&state=adFnI8x0ucg&iss=http%3A%2F%2F127.0.0.1%3A10213",
+        "body": ""
+      },
+      "token": {
+        "step": "token:canonical",
+        "status": 200,
+        "request_body": "grant_type=authorization_code&code=<AUTH_CODE>&redirect_uri=https%3A%2F%2Fclient.example.invalid%2Fcb&client_id=L8AJZiqMXtujuBlh&code_verifier=<PKCE_VERIFIER>&resource=http%3A%2F%2F127.0.0.1%3A10214%2Fmcp",
+        "response": {
+          "access_token": {
+            "placeholder": "<ACCESS_TOKEN>",
+            "sha256": "TEThzSwDx1YLXBdTEt9R5fgIk5q141OdcY-cMdMtwIA",
+            "prefix": "harn",
+            "length": 62,
+            "colon_parts": 3
+          },
+          "token_type": "bearer",
+          "expires_in": 60,
+          "scope": "zotero.read",
+          "resource": "http://127.0.0.1:10214/mcp",
+          "refresh_token": {
+            "placeholder": "<REFRESH_TOKEN>",
+            "sha256": "w2kduBmQn2Nx5CxbFh-H-ZPgiLXToEBTKJsB_lYzLMs",
+            "prefix": "harn",
+            "length": 62,
+            "colon_parts": 3
+          }
+        },
+        "headers": {
+          "cache-control": "no-store",
+          "content-encoding": "gzip",
+          "content-type": "application/json",
+          "pragma": "no-cache",
+          "transfer-encoding": "chunked"
+        }
+      }
+    },
+    "other_registered_resource": {
+      "resource": "http://127.0.0.1:10214/other",
+      "authorize": {
+        "step": "authorize:other-resource",
+        "request_url": "http://127.0.0.1:10213/authorize?response_type=code&client_id=L8AJZiqMXtujuBlh&redirect_uri=https%3A%2F%2Fclient.example.invalid%2Fcb&scope=zotero.read&state=yjrVuz95P44&code_challenge=iY2itaL7XC71_IE5PZFvP-xuGtKYXrZQH_nEqiwgosk&code_challenge_method=S256&resource=http%3A%2F%2F127.0.0.1%3A10214%2Fother",
+        "status": 302,
+        "location": "https://client.example.invalid/cb?code=<AUTH_CODE>&state=yjrVuz95P44&iss=http%3A%2F%2F127.0.0.1%3A10213",
+        "body": ""
+      },
+      "token": {
+        "step": "token:other-resource",
+        "status": 200,
+        "request_body": "grant_type=authorization_code&code=<AUTH_CODE>&redirect_uri=https%3A%2F%2Fclient.example.invalid%2Fcb&client_id=L8AJZiqMXtujuBlh&code_verifier=<PKCE_VERIFIER>&resource=http%3A%2F%2F127.0.0.1%3A10214%2Fother",
+        "response": {
+          "access_token": {
+            "placeholder": "<ACCESS_TOKEN>",
+            "sha256": "EXZDgEeTILmC_YNlpcm3v3aD1pHNbF-i_WoBvcUlABo",
+            "prefix": "harn",
+            "length": 62,
+            "colon_parts": 3
+          },
+          "token_type": "bearer",
+          "expires_in": 60,
+          "scope": "zotero.read",
+          "resource": "http://127.0.0.1:10214/other",
+          "refresh_token": {
+            "placeholder": "<REFRESH_TOKEN>",
+            "sha256": "PnJ3SMNXHNMRHUThXvTGnrc1jT5Yq2LmujjqgZLbbe8",
+            "prefix": "harn",
+            "length": 62,
+            "colon_parts": 3
+          }
+        },
+        "headers": {
+          "cache-control": "no-store",
+          "content-encoding": "gzip",
+          "content-type": "application/json",
+          "pragma": "no-cache",
+          "transfer-encoding": "chunked"
+        }
+      }
+    },
+    "pre_registered_client": {
+      "authorize": {
+        "step": "authorize:pre-registered",
+        "request_url": "http://127.0.0.1:10213/authorize?response_type=code&client_id=UUQR9LWey7_mqioB&redirect_uri=https%3A%2F%2Fpreregistered.example.invalid%2Fcb&scope=zotero.read&state=TUP8bjuVlFk&code_challenge=CgX0sri9mEpj1jUdhHSuEcGmHobDq-Drkzq-wWYk1lk&code_challenge_method=S256&resource=http%3A%2F%2F127.0.0.1%3A10214%2Fmcp",
+        "status": 302,
+        "location": "https://preregistered.example.invalid/cb?code=<AUTH_CODE>&state=TUP8bjuVlFk&iss=http%3A%2F%2F127.0.0.1%3A10213",
+        "body": ""
+      },
+      "token": {
+        "step": "token:pre-registered",
+        "status": 200,
+        "request_body": "grant_type=authorization_code&code=<AUTH_CODE>&redirect_uri=https%3A%2F%2Fpreregistered.example.invalid%2Fcb&client_id=UUQR9LWey7_mqioB&code_verifier=<PKCE_VERIFIER>&resource=http%3A%2F%2F127.0.0.1%3A10214%2Fmcp",
+        "response": {
+          "access_token": {
+            "placeholder": "<ACCESS_TOKEN>",
+            "sha256": "WiVxnErQF5OhzZtgH70fY5TKKAhhtJskqNCwVff7SsU",
+            "prefix": "harn",
+            "length": 62,
+            "colon_parts": 3
+          },
+          "token_type": "bearer",
+          "expires_in": 60,
+          "scope": "zotero.read",
+          "resource": "http://127.0.0.1:10214/mcp",
+          "refresh_token": {
+            "placeholder": "<REFRESH_TOKEN>",
+            "sha256": "AQF83IwJWxfTiOnDyJDZQDTY3EQ9mkFuW-GAXeWOIP0",
+            "prefix": "harn",
+            "length": 62,
+            "colon_parts": 3
+          }
+        },
+        "headers": {
+          "cache-control": "no-store",
+          "content-encoding": "gzip",
+          "content-type": "application/json",
+          "pragma": "no-cache",
+          "transfer-encoding": "chunked"
+        }
+      }
+    },
+    "cross_resource_redemption": {
+      "granted_for": "http://127.0.0.1:10214/other",
+      "redeemed_with_resource": "http://127.0.0.1:10214/mcp",
+      "result": {
+        "step": "cross-resource-redeem",
+        "requested_at_authorization": "http://127.0.0.1:10214/other",
+        "requested_at_token": "http://127.0.0.1:10214/mcp",
+        "status": 400,
+        "request_body": "grant_type=authorization_code&code=<AUTH_CODE>&redirect_uri=https%3A%2F%2Fclient.example.invalid%2Fcb&client_id=ZXJM-WNP1U4B3Whk&code_verifier=<PKCE_VERIFIER>&resource=http%3A%2F%2F127.0.0.1%3A10214%2Fmcp",
+        "response": {
+          "error": "invalid_target",
+          "error_description": "The requested resource does not match the authorization grant"
+        },
+        "headers": {
+          "cache-control": "no-store",
+          "content-encoding": "gzip",
+          "content-type": "application/json",
+          "pragma": "no-cache",
+          "transfer-encoding": "chunked"
+        }
+      }
+    },
+    "resource_omitted_two_resources": {
+      "step": "authorize-no-resource",
+      "status": 302,
+      "body": "",
+      "location": "https://client.example.invalid/cb?error=invalid_target&error_description=The+resource+parameter+is+required+when+the+authorization+server+has+multiple+resources&iss=http%3A%2F%2F127.0.0.1%3A10213"
+    },
+    "resource_unregistered": {
+      "step": "authorize-unregistered-resource",
+      "status": 302,
+      "body": "",
+      "location": "https://client.example.invalid/cb?error=invalid_target&error_description=The+resource+parameter+must+name+exactly+one+configured+protected+resource&iss=http%3A%2F%2F127.0.0.1%3A10213"
+    },
+    "unknown_client": {
+      "step": "unknown-client",
+      "status": 400,
+      "body": "{\"error\":\"invalid_request\",\"error_description\":\"Invalid client_id\"}",
+      "location": null
+    }
+  }
+}
