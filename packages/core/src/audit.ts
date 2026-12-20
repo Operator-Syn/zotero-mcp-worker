@@ -1,0 +1,80 @@
+/**
+ * D1 repository for the audit of tenant-level actions.
+ *
+ * The vocabulary is enumerated on purpose, in two places that a test pins to
+ * each other: `AUDIT_ACTIONS` and `AUDIT_FIELDS` here, and the CHECK
+ * constraints in `migrations/0007_audit_events.sql`. An event outside the
+ * vocabulary cannot be stored, so a library read, a search or a document title
+ * cannot be written down as an "event" by a caller that means well. The audit
+ * says what happened to a tenant, never what is in the tenant's library:
+ * contents here would be a second copy of the customer's data outside the
+ * tenancy gate, and outside the retention and disconnect paths that delete the
+ * first one.
+ *
+ * Every statement is a constant with `?` placeholders and values arrive only
+ * through `bind()`. `at` is epoch milliseconds and is the caller's argument;
+ * this module reads neither the clock nor the environment.
+ */
+
+export const AUDIT_ACTIONS = ['connect', 'disconnect', 'key_rotation', 'term_granted', 'resumed', 'suspended'] as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+export const AUDIT_FIELDS = ['credential', 'status', 'paid_until', 'permissions'] as const;
+export type AuditField = (typeof AUDIT_FIELDS)[number];
+
+export const AUDIT_ACTOR_KINDS = ['account', 'operator', 'system'] as const;
+export type AuditActorKind = (typeof AUDIT_ACTOR_KINDS)[number];
+
+export interface AuditEvent {
+  tenantId: string;
+  actorKind: AuditActorKind;
+  /** The account id as text for an `account` actor; required then, optional otherwise. */
+  actorId: string | null;
+  action: AuditAction;
+  field: AuditField;
+  /** Epoch milliseconds, supplied by the caller. */
+  at: number;
+}
+
+interface AuditRow {
+  tenant_id: string;
+  actor_kind: AuditActorKind;
+  actor_id: string | null;
+  action: AuditAction;
+  field: AuditField;
+  at: number;
+}
+
+/**
+ * Every SQL string this module issues. Exported for the injection test. Named `AUDIT_SQL`, not `SQL`,
+ * because `index.ts` re-exports `tenants.ts`'s `SQL` and two `export *` of one name collide.
+ */
+export const AUDIT_SQL = {
+  insertAuditEvent:
+    'INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, at) VALUES (?, ?, ?, ?, ?, ?)',
+  listAuditEvents:
+    'SELECT tenant_id, actor_kind, actor_id, action, field, at FROM audit_events WHERE tenant_id = ? ORDER BY at ASC, id ASC',
+} as const;
+
+export class AuditRepository {
+  constructor(private readonly db: D1Database) {}
+
+  async record(event: AuditEvent): Promise<void> {
+    await this.db
+      .prepare(AUDIT_SQL.insertAuditEvent)
+      .bind(event.tenantId, event.actorKind, event.actorId, event.action, event.field, event.at)
+      .run();
+  }
+
+  async listForTenant(tenantId: string): Promise<AuditEvent[]> {
+    const result = await this.db.prepare(AUDIT_SQL.listAuditEvents).bind(tenantId).all<AuditRow>();
+    return result.results.map((row) => ({
+      tenantId: row.tenant_id,
+      actorKind: row.actor_kind,
+      actorId: row.actor_id,
+      action: row.action,
+      field: row.field,
+      at: row.at,
+    }));
+  }
+}

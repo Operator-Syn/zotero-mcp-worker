@@ -37,7 +37,15 @@ describe('the privacy policy states what the code stores', () => {
   it('covers every table the database has, and so must be revisited when a new one appears', () => {
     // The page says nothing of a stored library, a message or a document because none of these tables holds one.
     // A new table fails here until someone has read it against the policy.
-    expect(tables).toEqual(['accounts', 'tenant_tokens', 'tenants', 'usage_daily', 'usage_rate', 'zotero_credentials']);
+    expect(tables).toEqual([
+      'accounts',
+      'audit_events',
+      'tenant_tokens',
+      'tenants',
+      'usage_daily',
+      'usage_rate',
+      'zotero_credentials',
+    ]);
   });
 
   it('says the Zotero key is encrypted the way the crypto module says it is', () => {
