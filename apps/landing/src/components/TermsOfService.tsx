@@ -85,10 +85,23 @@ const SECTIONS: readonly LegalSectionSpec[] = [
     id: 'cost',
     title: 'Cost',
     body: (
-      <p>
-        No charge is made at present. Paid plans are not offered. If they are introduced, the price and the terms of
-        payment will be shown to you before you pay, and these terms will be updated.
-      </p>
+      <>
+        <p>
+          No charge is made for using the service. Paid plans are not offered, and connecting a library costs nothing.
+          If paid plans are introduced, the price and the terms of payment will be shown to you before you pay, and
+          these terms will be updated.
+        </p>
+        <p>
+          You may choose to make a donation from the dashboard. A donation is voluntary and is not a payment for the
+          service: it buys no access, no term and no promise, and it does not change who is allowed to connect. What it
+          does is double the daily allowance for thirty days from the payment, and a further donation made before that
+          period ends adds the same again.
+        </p>
+        <p>
+          Donations are not refundable. We record that a donation was received; PayPal handles the payment under its own
+          terms. A donation PayPal later reverses is recorded as reversed, and the time it added is not taken back.
+        </p>
+      </>
     ),
   },
   {
