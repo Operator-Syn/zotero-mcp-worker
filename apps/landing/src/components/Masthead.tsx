@@ -24,7 +24,7 @@ export function Masthead() {
           {PRODUCT_NAME}
         </a>
 
-        <nav aria-label="Sections" className="hidden md:block">
+        <nav aria-label="Sections" className="hidden lg:block">
           <ul className="flex items-end gap-1">
             {SECTIONS.map((section) => (
               <li key={section.id}>
@@ -40,7 +40,8 @@ export function Masthead() {
           </ul>
         </nav>
 
-        <p className="stamp mb-2 text-[0.7rem] text-red-pen">Not open yet</p>
+        {/* One line always. The row is only wide enough for nav and stamp together from 1280px, so the stamp steps aside between 1024 and 1279. */}
+        <p className="stamp mb-4 whitespace-nowrap text-[0.7rem] text-red-pen lg:max-xl:hidden">Not open yet</p>
       </div>
     </header>
   );
