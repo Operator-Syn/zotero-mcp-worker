@@ -18,7 +18,12 @@ import {
  * `idFromName` is caught here rather than in production.
  */
 
-const now = () => new Date('2026-12-20T12:00:00.000Z');
+/**
+ * a Durable Object alarm is judged by the runtime's real clock, so this anchor sits
+ * far in the future: one near "now" leaves the armed alarm overdue and fired by
+ * itself mid-test, deleting the alarm the test then tries to run.
+ */
+const now = () => new Date('2099-01-01T00:00:00.000Z');
 
 /** Acquire exactly four, asserting each one succeeded, and return the leases. */
 async function holdFour(tenantId: string): Promise<RenderLease[]> {
