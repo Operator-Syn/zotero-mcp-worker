@@ -178,6 +178,7 @@ and unconnected (M6).
 - **A renderer queue.** The renderer is single-flight on one host, so in a beta with more than one
   tester an unqueued render is already an outage for everyone else. This is the item that cannot
   wait, because the beta is exactly the load profile that exposes it.
+
 - **An audit log of tenant-level actions** that excludes library contents — connect, disconnect, key
   rotation, term granted, tenant suspended. Whose action, when, and what changed about the tenant;
   never what is in their library.
@@ -192,6 +193,40 @@ and unconnected (M6).
   A tester whose account suspends on our schedule would report it as a bug, and they would be right.
 - M4's caps are the load-bearing protection for a multi-tester beta: a tester who renders in a loop
   must hit their own ceiling, not everyone's.
+
+### Scaling the renderer
+
+Cloudflare carries the edge. Workers, Durable Objects and the queue scale without anything being
+done here; the only component that must grow is the render service, because it is a container on a
+VPS we run ourselves. That is why scaling is a decision about one service and not about the
+deployment.
+
+**The queue is the thing that knows capacity, and it grants a lease tied to a specific replica.** The
+alternative — a Worker spreading requests across a list of replica URLs — is blind: a replica that is
+slow or dead spends a full render timeout before the caller learns anything. A single hostname behind
+a load balancer is better but still coarse, because the queue's ceiling becomes a guess at total
+capacity and a saturated replica is invisible. With a lease per replica, a slot is real, a replica
+that stops beating has its lease expire, and work is offered to capacity that actually exists.
+
+Three consequences follow, and they are requirements rather than niceties:
+
+- **Capacity is a product, not a constant.** `replicas × per-replica concurrency` is the number the
+  queue admits against, so adding a container is a configuration change and not a redesign.
+- **Health is a heartbeat, not a probe.** Each replica reports that it is alive with a free-slot
+  count; a replica that stops reporting has its leases expire and its work re-offered. A probe that
+  runs only when work is already in flight reports the failure as a customer timeout.
+- **Scale on waiting, not on CPU.** A renderer at full CPU is doing its job. The signal that capacity
+  is short is queue wait time sustained above the admissable budget.
+
+**Cloudflare Containers were considered and deferred, not rejected.** They would remove the VPS and
+scale instances on demand, and a Durable Object can address instances directly, which is the same
+lease shape. But they need the Workers Paid plan at $5 a month, they bill per 10 ms of running time
+against a 25 GiB-hour monthly allowance, and they put a cold start in front of a render that already
+takes tens of seconds. The VPS is already paid for and already runs the container. Revisit this when
+scaling out matters more than five dollars and a cold start.
+
+**Open, and deliberate:** per-render duration and working-set cost are unmeasured, so no replica
+count is committed here. Measuring one render is the precondition for every number above.
 
 **Evidence:** a two-tenant concurrent render that neither starves nor interleaves, a beta tenant
 admitted without money and seen working in the token path, the restore drill written down with
