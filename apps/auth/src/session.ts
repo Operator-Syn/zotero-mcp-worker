@@ -31,6 +31,8 @@ const SESSION_ID = /^[A-Za-z0-9_-]{16,128}$/;
 interface ConnectStatePayload {
   nonce: string;
   exp: number;
+  /** Where to send the browser after sign-in. Already allow-listed when signed; checked again on the way back. */
+  returnTo?: string;
 }
 
 interface ConnectSessionRecord {
@@ -39,20 +41,27 @@ interface ConnectSessionRecord {
   expiresAt: number;
 }
 
-export async function signConnectState(secret: string): Promise<{ state: string; nonce: string }> {
+export async function signConnectState(
+  secret: string,
+  returnTo: string | null = null,
+): Promise<{ state: string; nonce: string }> {
   const nonce = encodeBase64url(crypto.getRandomValues(new Uint8Array(16)));
   const state = await signValue(secret, 'connect_session', {
     nonce,
     exp: Math.floor(Date.now() / 1000) + CONNECT_STATE_TTL_SECONDS,
+    ...(returnTo === null ? {} : { returnTo }),
   } satisfies ConnectStatePayload);
   return { state, nonce };
 }
 
-/** The nonce this sign-in generated, or null for anything that is not ours. */
-export async function verifyConnectState(secret: string, value: string): Promise<string | null> {
+/** The nonce this sign-in generated and the return URL it carried, or null for anything that is not ours. */
+export async function verifyConnectState(
+  secret: string,
+  value: string,
+): Promise<{ nonce: string; returnTo: string | null } | null> {
   const payload = await verifyValue<ConnectStatePayload>(secret, 'connect_session', value);
   if (payload === null || typeof payload.nonce !== 'string' || payload.nonce.length === 0) return null;
-  return payload.nonce;
+  return { nonce: payload.nonce, returnTo: typeof payload.returnTo === 'string' ? payload.returnTo : null };
 }
 
 /** A fresh opaque session id, stored with the account it names for thirty minutes. */

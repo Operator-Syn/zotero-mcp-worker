@@ -1,0 +1,18 @@
+/**
+ * The dashboard Worker. It binds no secret, no database and no service, and declares no vars, by rule (see
+ * AGENTS.md): it is a page that calls two APIs it does not own, from the visitor's browser. tests/workers/config.test.ts
+ * fails if a key outside the allow-list below is added.
+ *
+ * The custom domain is a Worker custom domain on the syn-forge.com zone: deploying registers the hostname and issues
+ * its certificate. It does NOT prove the name resolves; see apps/landing/docs/deploy/01-ci-cd.md for how to check.
+ * Nothing deploys this Worker automatically; a deploy is a manual, production operation.
+ */
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "eisora-dashboard",
+  "main": "@tanstack/react-start/server-entry",
+  "compatibility_date": "2026-12-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "routes": [{ "pattern": "dashboard.syn-forge.com", "custom_domain": true }]
+}

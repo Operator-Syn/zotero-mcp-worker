@@ -9,5 +9,6 @@
 
 export * from './accounts';
 export * from './crypto';
+export * from './dashboard';
 export * from './reach';
 export * from './tenants';

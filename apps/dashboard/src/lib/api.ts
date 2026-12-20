@@ -1,0 +1,200 @@
+/**
+ * The three Connect routes of `apps/mcp`, as the page uses them.
+ *
+ * Every call is `credentials: 'include'` (the session cookie is the credential) with an explicit
+ * `Accept: application/json`, and none has a query string: the Zotero key travels once, in the body of one `POST`, and
+ * this module never keeps it. It is an argument, then it is in flight, then it is gone.
+ *
+ * An error is the server's own `{"error": "..."}` text, unchanged. The only words written here are for the two
+ * cases the server cannot speak in: the request never completed, or the answer was not the shape the route promises.
+ */
+
+export interface Permissions {
+  readonly user: {
+    readonly library: boolean;
+    readonly write: boolean;
+    readonly files: boolean;
+    readonly notes: boolean;
+  };
+  /** Zotero's group grants by group id; `all` is its wildcard. */
+  readonly groups: Readonly<Record<string, { readonly library: boolean; readonly write: boolean }>>;
+}
+
+export interface Library {
+  readonly type: 'user' | 'group';
+  readonly id: string;
+  readonly name: string;
+  readonly permissions: { readonly library: boolean; readonly write: boolean };
+}
+
+export interface Account {
+  readonly zoteroUserId: string;
+  /** Null when the server could not read the stored key: `error` then says why. */
+  readonly permissions: Permissions | null;
+  /** Null when the list was not delivered; absent is not the same as empty. */
+  readonly libraries: readonly Library[] | null;
+  /** The server's own words about a key it stores but cannot use, or about a list it could not fetch. */
+  readonly error: string | null;
+}
+
+export type StateResult =
+  | { readonly kind: 'signed-out' }
+  | { readonly kind: 'no-key' }
+  | { readonly kind: 'connected'; readonly account: Account }
+  | { readonly kind: 'failed'; readonly message: string };
+
+export type SubmitResult =
+  | { readonly kind: 'connected'; readonly zoteroUserId: string; readonly permissions: Permissions }
+  | { readonly kind: 'refused'; readonly message: string }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
+export type DisconnectResult =
+  | { readonly kind: 'disconnected' }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
+export interface ConnectApi {
+  state(): Promise<StateResult>;
+  /** The key is posted in the request body and nowhere else. */
+  submitKey(key: string): Promise<SubmitResult>;
+  disconnect(): Promise<DisconnectResult>;
+}
+
+type Reply = { readonly status: number; readonly body: unknown } | null;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function serverMessage(reply: NonNullable<Reply>): string {
+  if (isRecord(reply.body) && typeof reply.body.error === 'string' && reply.body.error !== '') return reply.body.error;
+  return `The server answered with status ${reply.status} and no message.`;
+}
+
+function parsePermissions(raw: unknown): Permissions | null {
+  if (!isRecord(raw) || !isRecord(raw.user)) return null;
+  const groups: Record<string, { library: boolean; write: boolean }> = {};
+  if (isRecord(raw.groups)) {
+    for (const [id, value] of Object.entries(raw.groups)) {
+      if (isRecord(value)) groups[id] = { library: value.library === true, write: value.write === true };
+    }
+  }
+  return {
+    user: {
+      library: raw.user.library === true,
+      write: raw.user.write === true,
+      files: raw.user.files === true,
+      notes: raw.user.notes === true,
+    },
+    groups,
+  };
+}
+
+function parseLibraries(raw: unknown): Library[] | null {
+  if (!Array.isArray(raw)) return null;
+  const libraries: Library[] = [];
+  for (const row of raw as unknown[]) {
+    if (!isRecord(row) || (row.type !== 'user' && row.type !== 'group') || typeof row.id !== 'string') continue;
+    const permissions = isRecord(row.permissions) ? row.permissions : {};
+    libraries.push({
+      type: row.type,
+      id: row.id,
+      name: typeof row.name === 'string' ? row.name : '',
+      permissions: { library: permissions.library === true, write: permissions.write === true },
+    });
+  }
+  return libraries;
+}
+
+const UNREADABLE = 'The server answered, but not in a shape this page can read.';
+
+function parseState(body: unknown): StateResult {
+  if (!isRecord(body) || typeof body.connected !== 'boolean') return { kind: 'failed', message: UNREADABLE };
+  if (!body.connected) return { kind: 'no-key' };
+  if (typeof body.zoteroUserId !== 'string') return { kind: 'failed', message: UNREADABLE };
+  return {
+    kind: 'connected',
+    account: {
+      zoteroUserId: body.zoteroUserId,
+      permissions: parsePermissions(body.permissions),
+      libraries: parseLibraries(body.libraries),
+      error: typeof body.error === 'string' ? body.error : null,
+    },
+  };
+}
+
+/**
+ * The client. `fetchImpl` is looked up at call time, never captured, so a test (or a runtime) that replaces
+ * `globalThis.fetch` is honoured.
+ */
+export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): ConnectApi {
+  const send = fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+
+  async function call(path: string, method: 'GET' | 'POST', body?: unknown): Promise<Reply> {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    try {
+      const response = await send(new URL(path, mcpOrigin).toString(), {
+        method,
+        headers,
+        credentials: 'include',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      let parsed: unknown = null;
+      try {
+        parsed = await response.json();
+      } catch {
+        // A body that is not JSON is reported by status below.
+      }
+      return { status: response.status, body: parsed };
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    async state() {
+      const reply = await call('/connect/state', 'GET');
+      if (reply === null) return { kind: 'failed', message: 'The server could not be reached.' };
+      if (reply.status === 401) return { kind: 'signed-out' };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      return parseState(reply.body);
+    },
+
+    async submitKey(key) {
+      const reply = await call('/connect/key', 'POST', { key });
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message: 'The request did not complete, so it is not known whether the key was stored. Reload to check.',
+        };
+      }
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status === 400 || reply.status === 422) return { kind: 'refused', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+
+      const body = reply.body;
+      const permissions = isRecord(body) ? parsePermissions(body.permissions) : null;
+      if (!isRecord(body) || body.connected !== true || typeof body.zoteroUserId !== 'string' || permissions === null) {
+        return { kind: 'failed', message: UNREADABLE };
+      }
+      return { kind: 'connected', zoteroUserId: body.zoteroUserId, permissions };
+    },
+
+    async disconnect() {
+      const reply = await call('/connect/disconnect', 'POST');
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message: 'The request did not complete, so it is not known whether the key was removed. Reload to check.',
+        };
+      }
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      return { kind: 'disconnected' };
+    },
+  };
+}

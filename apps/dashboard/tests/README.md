@@ -1,5 +1,14 @@
 # apps/dashboard — tests
 
-Nothing here yet. There is no code to test, and a test with nothing to assert is worse than an empty folder: it reports a passing suite for a workspace that does not exist.
+Vitest, in two projects (`vitest.config.ts`). `tests/workers/` runs in workerd, the runtime the page deploys to; `tests/jsdom/` runs in jsdom, because typing and clicking need a DOM, and it is also where the static checks of repository files live (it is plain node with a DOM added). The dashboard binds nothing, so neither project has a binding.
 
-When the dashboard's first behaviour arrives, its test arrives with it, in this folder. `apps/mcp` and `packages/core` are the worked examples of the shape: one file per behaviour, named after what it proves.
+| File                      | Project | What it pins                                                                                                                                                        |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workers/api.test.ts`     | workers | The client sends the cookie and `Accept: application/json` on every call, no query string anywhere, and the key only in the body of one POST; how each status reads |
+| `workers/render.test.tsx` | workers | The server render holds no form or field, says it is checking, and keeps a plain sign-in link for a visitor with script off                                         |
+| `jsdom/page.test.tsx`     | jsdom   | The three states against a stubbed API: sign-in, the masked field and storage calls, a verbatim `422`, permissions and libraries, disconnect, no query strings      |
+| `jsdom/origins.test.ts`   | jsdom   | The page's origins match the Workers' dashboard allow-list in `packages/core/src/dashboard.ts`, and sign-in carries the right `return`                              |
+| `jsdom/theme.test.ts`     | jsdom   | The palette, type, easing, motion scale and reduced-motion rules agree with `apps/landing`, the fonts are byte-identical, and the motion limits hold outright       |
+| `jsdom/workspace.test.ts` | jsdom   | No binding, var or secret; one custom domain; not a scaffold; no test that cannot fail; no storage call outside the motion switch                                   |
+
+The return-URL allow-list and the CORS helpers are tested where the code is: `packages/core/tests/dashboard.test.ts`, `apps/auth/tests/connect.test.ts` and `apps/mcp/tests/connect.test.ts`.
