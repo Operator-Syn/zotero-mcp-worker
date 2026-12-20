@@ -15,6 +15,7 @@ import {
   WebGLRenderer,
 } from 'three';
 import {
+  FINIAL_PROFILE,
   KNOB_PX,
   OVERHANG_PX,
   readProgress,
@@ -102,25 +103,9 @@ function lyingCylinder(): CylinderGeometry {
 
 /**
  * The turned finial on each end of a spindle: a neck, a bead, a cove, a ball and a small point. The profile, as
- * (radius, distance along the spindle) in units of the ball's radius, was drawn and checked in Sculta
- * (`finial = revolve([...])`), then smoothed here with a spline and turned. It lies along +x with its base at the origin.
+ * (radius, distance along the spindle) in units of the ball's radius, lives in `FINIAL_PROFILE` (`src/lib/contract.ts`)
+ * with its Sculta source (`assets/sculta/finial.sculta`), and is smoothed here with a spline and turned. It lies along +x with its base at the origin.
  */
-const FINIAL_PROFILE: readonly [number, number][] = [
-  [0.42, 0],
-  [0.42, 0.18],
-  [0.62, 0.26],
-  [0.74, 0.46],
-  [0.62, 0.66],
-  [0.4, 0.76],
-  [0.44, 0.88],
-  [0.8, 1.06],
-  [1.0, 1.36],
-  [0.94, 1.66],
-  [0.66, 1.92],
-  [0.28, 2.04],
-  [0, 2.08],
-];
-
 function finialGeometry(): LatheGeometry {
   const curve = new SplineCurve(FINIAL_PROFILE.map(([radius, along]) => new Vector2(radius, along)));
   const points = curve.getPoints(48).map((point) => new Vector2(Math.max(point.x, 0), point.y));
