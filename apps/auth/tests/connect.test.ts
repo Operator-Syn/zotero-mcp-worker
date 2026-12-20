@@ -414,6 +414,30 @@ describe('connect sign-in', () => {
     await expect(accountCount()).resolves.toBe(0);
   });
 
+  it('refuses a connect_nonce cookie that does not match the state, before any exchange', async () => {
+    const start = await startSignIn();
+    // Same length, same alphabet, different value: only the hash comparison can refuse this.
+    const wrongFirst = start.browserNonce[0] === 'A' ? 'B' : 'A';
+    const wrongCookie = `connect_nonce=${wrongFirst}${start.browserNonce.slice(1)}`;
+
+    const response = await SELF.fetch(callbackUrl(start.state), {
+      headers: { cookie: wrongCookie },
+      redirect: 'manual',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+
+    // The refusal has to come from the cookie check, not from a later upstream failure:
+    // a 400 that both paths produce would keep passing with the comparison deleted.
+    const tokenCalls = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
+      .filter((url) => url === 'https://oauth2.googleapis.com/token');
+    expect(tokenCalls).toHaveLength(0);
+  });
+
   it('refuses a connect_state record that is expired or absent', async () => {
     const expiredStart = await startSignIn();
     const expiredId = decodeState(expiredStart.state).id;
