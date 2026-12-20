@@ -8,7 +8,7 @@ interface RevealProps {
   readonly delay?: number;
 }
 
-/** Fades and lifts its content in once it scrolls into view. With script off, the content is simply there. */
+/** Fades and lifts its content in each time it scrolls into view, and resets once it is off screen. With script off, the content is simply there. */
 export function Reveal({ children, className, delay = 0 }: RevealProps) {
   const { ref, inView } = useInView<HTMLDivElement>();
   return (
