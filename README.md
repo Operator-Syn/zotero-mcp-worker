@@ -1,6 +1,6 @@
-# zotero-mcp-worker
+# Eisora
 
-An [MCP](https://modelcontextprotocol.io) server that exposes Zotero libraries — your own and every group the key can reach — for reading and writing through the **Zotero Web API**, running on Cloudflare Workers.
+This repository, `zotero-mcp-worker`, is the code behind Eisora: an [MCP](https://modelcontextprotocol.io) server that exposes Zotero libraries — your own and every group the key can reach — for reading and writing through the **Zotero Web API**, running on Cloudflare Workers. The deployed server still identifies itself as `zotero-mcp`, at `zotero-mcp.syn-forge.com`; the public page is at `eisora.syn-forge.com`.
 
 ## Why this exists
 
@@ -196,7 +196,7 @@ packages/core/            request-time logic both Workers need (@zmcp/core)
   docs/                   the schema and why it is applied once
   migrations/             the D1 schema, append-only once applied remotely
 apps/dashboard/           scaffold: sessions, the Connect page, terms, usage
-apps/landing/             scaffold: homepage, terms, privacy policy
+apps/landing/             the Eisora page (live); terms and privacy policy to follow
 docs/planning/            the milestone plan and the M0 evidence; material that spans the workspaces
 ```
 

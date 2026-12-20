@@ -1,7 +1,7 @@
 ---
 
 name: zotero-mcp-worker-onboarding
-description: "Use when entering or resuming the zotero-mcp Worker repo: task → owner, contract, check."
+description: "Use when entering or resuming the Eisora (zotero-mcp Worker) repo: task → owner, contract, check."
 version: 0.2.0
 author: Hermes
 metadata:
@@ -9,7 +9,7 @@ hermes:
 tags: [Onboarding, Workers, MCP, Zotero]
 ---
 
-# Onboarding: zotero-mcp-worker
+# Onboarding: Eisora (zotero-mcp-worker)
 
 A read-only way into this repository: what it serves, where each kind of task lives, and which instructions govern it. It orients an agent recovering lost context or starting substantial work; it does not implement anything itself. Everything here is verifiable from the checkout with `read_file`, `search_files` and `git` — no install and no network.
 
