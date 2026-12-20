@@ -112,6 +112,7 @@ describe('what the client makes of the answers', () => {
     const result = await api.state();
     expect(result).toEqual({
       kind: 'connected',
+      admitted: true,
       account: {
         zoteroUserId: '12345',
         permissions: PERMISSIONS,
@@ -143,7 +144,41 @@ describe('what the client makes of the answers', () => {
 
   it('reads connected:false as no key', async () => {
     const { api } = clientAnswering(() => Response.json({ connected: false, permissions: null, libraries: [] }));
-    await expect(api.state()).resolves.toEqual({ kind: 'no-key' });
+    await expect(api.state()).resolves.toEqual({ kind: 'no-key', admitted: true });
+  });
+
+  /**
+   * Admission decides whether the page shows a key field at all, so it is read strictly: absent is the pre-gate server,
+   * where everyone was admitted; anything present that is not the boolean `true` must not widen access.
+   */
+  it('reads admission, defaulting a missing field to admitted and refusing any other claim', async () => {
+    const state = (admitted: unknown, present = true) => {
+      const body: Record<string, unknown> = { connected: false, permissions: null, libraries: [] };
+      if (present) body.admitted = admitted;
+      return clientAnswering(() => Response.json(body)).api.state();
+    };
+
+    await expect(state(false)).resolves.toMatchObject({ admitted: false });
+    await expect(state(undefined, false)).resolves.toMatchObject({ admitted: true });
+    await expect(state('true')).resolves.toMatchObject({ admitted: false });
+    await expect(state(1)).resolves.toMatchObject({ admitted: false });
+    await expect(state({ admitted: true })).resolves.toMatchObject({ admitted: false });
+    await expect(state(true)).resolves.toMatchObject({ admitted: true });
+  });
+
+  it('reads a 403 not_admitted as waiting, and any other 403 as the server wrote it', async () => {
+    const answer = (body: unknown) => clientAnswering(() => Response.json(body, { status: 403 })).api.submitKey(KEY);
+
+    await expect(
+      answer({
+        error: 'Your account is not admitted to the beta yet. We will email you when it is.',
+        code: 'not_admitted',
+      }),
+    ).resolves.toEqual({ kind: 'not-admitted' });
+    await expect(answer({ error: 'That key belongs to another account.' })).resolves.toEqual({
+      kind: 'failed',
+      message: 'That key belongs to another account.',
+    });
   });
 
   it('passes a 422 and a 400 on verbatim as a refusal, and a 502 as a failure', async () => {

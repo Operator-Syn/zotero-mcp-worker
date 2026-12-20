@@ -49,13 +49,15 @@ export interface Account {
 
 export type StateResult =
   | { readonly kind: 'signed-out' }
-  | { readonly kind: 'no-key' }
-  | { readonly kind: 'connected'; readonly account: Account }
+  | { readonly kind: 'no-key'; readonly admitted: boolean }
+  | { readonly kind: 'connected'; readonly admitted: boolean; readonly account: Account }
   | { readonly kind: 'failed'; readonly message: string };
 
 export type SubmitResult =
   | { readonly kind: 'connected'; readonly zoteroUserId: string; readonly permissions: Permissions }
   | { readonly kind: 'refused'; readonly message: string }
+  /** `403 not_admitted`: the account is real and waiting, not holding a bad key. */
+  | { readonly kind: 'not-admitted' }
   | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
 
@@ -239,12 +241,19 @@ function parseTokenList(body: unknown): TokenListResult {
   return { kind: 'listed', connected: body.connected, tokens, limit: body.limit };
 }
 
+/**
+ * Admission, from a field some deployed servers do not send. Absent means the server predates the gate, when every
+ * tenant was admitted, so it reads as `true`; a server that sends a claim this page cannot read must never widen
+ * access, so anything but `true` is `false`.
+ */
 function parseState(body: unknown): StateResult {
   if (!isRecord(body) || typeof body.connected !== 'boolean') return { kind: 'failed', message: UNREADABLE };
-  if (!body.connected) return { kind: 'no-key' };
+  const admitted = body.admitted === undefined ? true : body.admitted === true;
+  if (!body.connected) return { kind: 'no-key', admitted };
   if (typeof body.zoteroUserId !== 'string') return { kind: 'failed', message: UNREADABLE };
   return {
     kind: 'connected',
+    admitted,
     account: {
       zoteroUserId: body.zoteroUserId,
       permissions: parsePermissions(body.permissions),
@@ -312,6 +321,9 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
         };
       }
       if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status === 403 && isRecord(reply.body) && reply.body.code === 'not_admitted') {
+        return { kind: 'not-admitted' };
+      }
       if (reply.status === 400 || reply.status === 422) return { kind: 'refused', message: serverMessage(reply) };
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
 

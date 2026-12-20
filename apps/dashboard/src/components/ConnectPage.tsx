@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { PRODUCT_NAME, ZOTERO_KEYS_URL } from '~/content/site';
+import { FILE_COPY_DAYS, LANDING_URL, PRODUCT_NAME, ZOTERO_KEYS_URL } from '~/content/site';
 import type { Account, ConnectApi, StateResult, WriteScopeWarning } from '~/lib/api';
 import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/permissions';
 import { AccessTokens } from './AccessTokens';
@@ -32,6 +32,7 @@ type View =
   | { readonly phase: 'checking' }
   | { readonly phase: 'unavailable'; readonly message: string }
   | { readonly phase: 'signed-out'; readonly message: string | null }
+  | { readonly phase: 'waiting' }
   | { readonly phase: 'no-key'; readonly form: FormStatus }
   | { readonly phase: 'connected'; readonly account: Account; readonly disconnect: DisconnectStatus };
 
@@ -50,9 +51,11 @@ function viewFor(result: StateResult): View {
     case 'signed-out':
       return { phase: 'signed-out', message: null };
     case 'no-key':
-      return { phase: 'no-key', form: IDLE_FORM };
+      return result.admitted ? { phase: 'no-key', form: IDLE_FORM } : { phase: 'waiting' };
     case 'connected':
-      return { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT };
+      return result.admitted
+        ? { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT }
+        : { phase: 'waiting' };
     case 'failed':
       return { phase: 'unavailable', message: result.message };
   }
@@ -104,6 +107,10 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
         return;
       case 'failed':
         setView({ phase: 'no-key', form: { status: 'failed', message: result.message } });
+        return;
+      case 'not-admitted':
+        // The server refused the paste, not the key: this account is waiting, and the form would teach it is broken.
+        setView({ phase: 'waiting' });
         return;
       case 'signed-out':
         setView({ phase: 'signed-out', message: result.message });
@@ -177,6 +184,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
             {view.phase === 'checking' && <Checking signInHref={signInHref} />}
             {view.phase === 'unavailable' && <Unavailable message={view.message} onRetry={retry} />}
             {view.phase === 'signed-out' && <SignedOut message={view.message} signInHref={signInHref} />}
+            {view.phase === 'waiting' && <Waiting />}
             {view.phase === 'no-key' && <NoKey form={view.form} onSubmit={submitKey} />}
             {view.phase === 'connected' && (
               <Connected
@@ -190,7 +198,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
                 onSignedOut={(message) => setView({ phase: 'signed-out', message })}
               />
             )}
-            {(view.phase === 'no-key' || view.phase === 'connected') && (
+            {(view.phase === 'no-key' || view.phase === 'connected' || view.phase === 'waiting') && (
               <SignOut status={signOut} onSignOut={signOutNow} />
             )}
           </div>
@@ -298,6 +306,61 @@ function SignedOut({ message, signInHref }: { readonly message: string | null; r
   );
 }
 
+/**
+ * Signed in, not admitted. No field at all: the server refuses the paste, so offering it would teach that the form is
+ * broken. The sentences are in the order a person needs them — who they are, what this account is, what is stored, and
+ * when they will hear — and promise nothing the server does not: no date, no place in a queue.
+ */
+function Waiting() {
+  return (
+    <>
+      <Heading>Waiting for the beta</Heading>
+      <p className="mt-6 max-w-xl text-[1.1rem] text-ink-soft">
+        You are signed in. This account is not in the beta yet. You have not given us a Zotero key, so nothing of your
+        library is stored. We will email you when it is.
+      </p>
+    </>
+  );
+}
+
+/**
+ * What is stored, before the field that stores it. Plain text in the document, not a tooltip or a disclosure: a person
+ * who scrolls past and pastes has read it. Every claim is the privacy policy's, and the number comes from the one
+ * constant that the policy's own copy is written from.
+ */
+function Telling() {
+  return (
+    <section aria-labelledby="telling-heading" className="mt-8 max-w-xl">
+      <h2 id="telling-heading" className="font-serif text-[1.2rem] font-bold">
+        What {PRODUCT_NAME} stores
+      </h2>
+      <ul className="mt-3 list-disc space-y-2 pl-5 text-[1rem] leading-relaxed text-ink-soft">
+        <li>
+          Your Zotero API key, encrypted. {PRODUCT_NAME} reads your library through it and never shows it back to you.
+        </li>
+        <li>The permissions the key carries, so the page can tell you what it reaches.</li>
+        <li>Your email address, from Google sign-in, to identify the account to you.</li>
+        <li>
+          Copies of files {PRODUCT_NAME} makes while reading a page, deleted {FILE_COPY_DAYS} days after they are made —
+          including after you disconnect.
+        </li>
+      </ul>
+      <p className="mt-3 text-[1rem] leading-relaxed text-ink-soft">
+        The{' '}
+        <a
+          href={`${LANDING_URL}privacy`}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="underline decoration-blue-pen decoration-2 underline-offset-4"
+        >
+          privacy policy
+        </a>{' '}
+        has the full detail, including how to have your data deleted.
+      </p>
+    </section>
+  );
+}
+
 function NoKey({ form, onSubmit }: { readonly form: FormStatus; readonly onSubmit: (key: string) => void }) {
   const busy = form.status === 'submitting';
   const message = form.status === 'refused' || form.status === 'failed' ? form.message : null;
@@ -320,6 +383,7 @@ function NoKey({ form, onSubmit }: { readonly form: FormStatus; readonly onSubmi
         Signed in. Paste a Zotero API key and {PRODUCT_NAME} will check it with Zotero and show you the libraries it
         reaches.
       </p>
+      <Telling />
       <form method="post" onSubmit={handleSubmit} className="mt-8 max-w-xl">
         <label htmlFor="zotero-key" className="font-pen text-[2rem] leading-none text-blue-pen">
           Zotero API key
