@@ -55,3 +55,34 @@ export function renderConsentPage(input: ConsentPageInput): string {
   </body>
 </html>`;
 }
+
+/** Schemes a `form-action` source must never name, whatever a client registered. */
+const NEVER_A_DESTINATION = new Set(['javascript:', 'data:', 'blob:', 'file:', 'vbscript:', 'about:', 'filesystem:']);
+
+/**
+ * Where the browser may be sent after the form is posted, as a CSP source: the origin of the redirect URI the
+ * authorization provider has already matched to the client's registration, or its scheme for a native app's custom
+ * scheme. `null` means name nothing extra.
+ *
+ * Chromium applies `form-action` to the redirect that follows a form POST, so `'self'` alone refuses the 302 to the
+ * client and leaves the person on this page (issue #51). Naming exactly that one destination keeps the directive
+ * narrow: it is never a wildcard, and never a destination the provider did not validate.
+ */
+export function formActionSource(redirectUri: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    return null;
+  }
+  if (NEVER_A_DESTINATION.has(url.protocol)) return null;
+  if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+  return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) ? url.protocol : null;
+}
+
+/** The consent response's CSP: nothing loads, nothing frames it, and the form may go to us and to the client's redirect. */
+export function consentContentSecurityPolicy(redirectUri: string): string {
+  const destination = formActionSource(redirectUri);
+  const formAction = destination === null ? "'self'" : `'self' ${destination}`;
+  return `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action ${formAction}; base-uri 'none'`;
+}

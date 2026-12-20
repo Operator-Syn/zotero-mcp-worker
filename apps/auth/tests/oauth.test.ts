@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
 import { encodeBase64url } from '../src/base64url';
+import { consentContentSecurityPolicy, formActionSource } from '../src/consent';
 import { signValue } from '../src/state';
 
 /**
@@ -218,11 +219,15 @@ function signedState(
  * A consent value this Worker's key and purpose would accept. `nonce` is only
  * set when the purpose itself must be the thing that refuses the value.
  */
-function signedConsent(
+async function signedConsent(
   clientId: string,
-  overrides: { accountId?: number; exp?: number; secret?: string; nonce?: string } = {},
+  overrides: { accountId?: number; exp?: number; secret?: string; nonce?: string; record?: boolean } = {},
 ): Promise<string> {
+  const id = encodeBase64url(crypto.getRandomValues(new Uint8Array(24)));
+  // The one-use record the consent page would have stored; a test can leave it out to forge a value without one.
+  if (overrides.record !== false) await env.OAUTH_KV.put(`consent:${id}`, '1', { expirationTtl: 600 });
   return signValue(overrides.secret ?? STATE_SECRET, 'consent', {
+    id,
     url: authorizeUrl(clientId),
     accountId: overrides.accountId ?? 1,
     email: 'reader@example.com',
@@ -305,6 +310,8 @@ async function completeFlow(): Promise<CompletedFlow> {
 
 describe('authorization server', () => {
   beforeEach(async () => {
+    // Grants and consent records from an earlier case would make the counts below meaningless.
+    for (const { name } of (await env.OAUTH_KV.list()).keys) await env.OAUTH_KV.delete(name);
     await resetSchema();
     vi.unstubAllGlobals();
   });
@@ -519,6 +526,88 @@ describe('authorization server', () => {
     await stubGoogle({ nonce, signature: '***' });
 
     await expectRefused(await SELF.fetch(callbackUrl('test-code', state)), /signature is malformed/i);
+  });
+
+  /** Authorize, sign in through the Google stub, and stop at the consent page the browser would be showing. */
+  async function openConsentPage(): Promise<{ page: Response; pending: string }> {
+    const clientId = await registerClient();
+    const authorize = await SELF.fetch(authorizeUrl(clientId), { redirect: 'manual' });
+    const { nonce, state } = startOfFlow(authorize.headers.get('location'));
+    await stubGoogle({ nonce });
+    const page = await SELF.fetch(callbackUrl('test-code', state));
+    expect(page.status).toBe(200);
+    const pending = extractPending(await page.clone().text());
+    expect(pending).not.toBeNull();
+    return { page, pending: pending ?? '' };
+  }
+
+  async function grantCount(): Promise<number> {
+    return (await env.OAUTH_KV.list({ prefix: 'grant:' })).keys.length;
+  }
+
+  it('case 25: the consent page lets its form go to us and to the client redirect, and nowhere else', async () => {
+    const { page } = await openConsentPage();
+    const policy = page.headers.get('content-security-policy') ?? '';
+
+    // Chromium applies form-action to the 302 after the POST, so 'self' alone strands the person on this page.
+    expect(policy).toContain("form-action 'self' https://client.example;");
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).toContain("frame-ancestors 'none'");
+    expect(policy).not.toContain('*');
+    expect(page.headers.get('x-frame-options')).toBe('DENY');
+    expect(page.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('case 26: the destination is the redirect origin for http(s), the scheme for a native app, and never a dangerous one', () => {
+    expect(formActionSource('https://chatgpt.com/connector_platform_oauth_redirect')).toBe('https://chatgpt.com');
+    expect(formActionSource('http://127.0.0.1:53124/callback')).toBe('http://127.0.0.1:53124');
+    expect(formActionSource('cursor://anysphere.cursor-retrieval/oauth/callback')).toBe('cursor:');
+    for (const refused of [
+      'javascript:alert(1)',
+      'data:text/html,x',
+      'blob:https://a/b',
+      'file:///etc/passwd',
+      'not a url',
+      '',
+    ]) {
+      expect(formActionSource(refused), refused).toBeNull();
+    }
+    expect(consentContentSecurityPolicy('javascript:alert(1)')).toContain("form-action 'self';");
+    expect(consentContentSecurityPolicy('https://chatgpt.com/cb')).toContain("form-action 'self' https://chatgpt.com;");
+  });
+
+  it('case 27: one consent value is good for one decision, so a second Allow issues nothing', async () => {
+    const { pending } = await openConsentPage();
+
+    const first = await postConsent(pending);
+    expect(first.status).toBe(302);
+    expect(new URL(first.headers.get('location') ?? '').searchParams.get('code')).toBeTruthy();
+    await expect(grantCount()).resolves.toBe(1);
+
+    for (let click = 0; click < 5; click++) {
+      const again = await postConsent(pending);
+      expect(again.status).toBe(400);
+      expect(await again.text()).toMatch(/already used or has expired/i);
+    }
+    await expect(grantCount()).resolves.toBe(1);
+  });
+
+  it('case 28: a decision, either way, uses the value up', async () => {
+    const { pending } = await openConsentPage();
+    expect((await postConsent(pending, 'deny')).status).toBe(302);
+
+    const approve = await postConsent(pending);
+    expect(approve.status).toBe(400);
+    await expect(grantCount()).resolves.toBe(0);
+  });
+
+  it('case 29: a value signed with the right key but never issued by the consent page is refused', async () => {
+    const clientId = await registerClient();
+    const response = await postConsent(await signedConsent(clientId, { record: false }));
+
+    expect(response.status).toBe(400);
+    expect(await response.text()).toMatch(/already used or has expired/i);
+    await expect(grantCount()).resolves.toBe(0);
   });
 
   it('case 24: an unreachable token endpoint is refused, not a 500', async () => {

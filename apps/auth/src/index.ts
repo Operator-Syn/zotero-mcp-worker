@@ -31,7 +31,7 @@ import {
 import { AccountsRepository } from '@zmcp/core';
 import { encodeBase64url } from './base64url';
 import { handleConnect } from './connect';
-import { renderConsentPage } from './consent';
+import { consentContentSecurityPolicy, renderConsentPage } from './consent';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
 import { connectSessionAccountId, endConnectSession } from './session';
 import { signValue, verifyValue } from './state';
@@ -40,6 +40,8 @@ const RESOURCE = 'https://zotero-mcp.syn-forge.com/mcp';
 const SCOPES = ['zotero.read', 'zotero.write', 'offline_access'];
 const STATE_TTL_SECONDS = 10 * 60;
 const CONSENT_TTL_SECONDS = 10 * 60;
+const CONSENT_PREFIX = 'consent:';
+const CONSENT_ID = /^[A-Za-z0-9_-]{16,64}$/;
 
 interface StatePayload {
   /** The authorization request, exactly as the client sent it. */
@@ -50,6 +52,8 @@ interface StatePayload {
 }
 
 interface ConsentPayload {
+  /** Names `consent:<id>` in `OAUTH_KV`; the first POST consumes it, so a value is good for one decision. */
+  id: string;
   url: string;
   accountId: number;
   email: string;
@@ -228,7 +232,10 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
       email: identity.email,
     });
 
+    const consentId = encodeBase64url(crypto.getRandomValues(new Uint8Array(24)));
+    await this.env.OAUTH_KV.put(`${CONSENT_PREFIX}${consentId}`, '1', { expirationTtl: CONSENT_TTL_SECONDS });
     const pending = await signValue(this.stateSecret, 'consent', {
+      id: consentId,
       url: state.url,
       accountId: account.id,
       email: account.email ?? identity.email,
@@ -254,8 +261,7 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
         headers: {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store',
-          'content-security-policy':
-            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+          'content-security-policy': consentContentSecurityPolicy(authRequest.redirectUri),
           'x-frame-options': 'DENY',
           'referrer-policy': 'no-referrer',
         },
@@ -279,12 +285,22 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
     const pending = await verifyValue<ConsentPayload>(this.stateSecret, 'consent', pendingValue);
     if (
       pending === null ||
+      typeof pending.id !== 'string' ||
+      !CONSENT_ID.test(pending.id) ||
       typeof pending.url !== 'string' ||
       typeof pending.accountId !== 'number' ||
       typeof pending.email !== 'string'
     ) {
       return textResponse(400, 'This consent page expired or could not be verified. Start again.');
     }
+
+    // One decision per page: the record is deleted before anything is judged, so a second POST of the same value (a
+    // double click, a replay) finds nothing and issues no code. KV is not atomic, so two simultaneous POSTs can both
+    // read it; that window is narrowed here, not closed (`AGENTS.md`).
+    const consentKey = `${CONSENT_PREFIX}${pending.id}`;
+    const open = await this.env.OAUTH_KV.get(consentKey);
+    await this.env.OAUTH_KV.delete(consentKey);
+    if (open === null) return textResponse(400, 'This consent page was already used or has expired. Start again.');
 
     const api = this.oauth.getOAuthApi(this.env);
     let authRequest: AuthRequest;
