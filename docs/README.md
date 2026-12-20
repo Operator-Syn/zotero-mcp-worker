@@ -1,0 +1,2 @@
+
+<!-- board smoke test -->
