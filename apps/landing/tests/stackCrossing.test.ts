@@ -166,10 +166,23 @@ describe('the replay uses the numbers the scene draws with', () => {
   it('is fed the layout and the scale the scene actually draws with', () => {
     // The replay proves `layoutFor`, never the scene's use of it. Reverting the scene to the default layout (the first
     // version's defect) or to a literal scale kept every other test green, so the wiring is held here at the call site.
-    expect(scene).toMatch(/sheetPose\(\s*index,\s*focus,\s*aspect,\s*arrangement\.layout\s*\)/);
-    expect(scene).toMatch(/mesh\.scale\.setScalar\(\s*arrangement\.scale\s*\)/);
-    expect(scene).not.toContain('DEFAULT_LAYOUT');
-    expect(scene).not.toMatch(/setScalar\(\s*[0-9]/);
+    // Comments are stripped first, because a guard that reads raw source is satisfied by a comment that quotes the
+    // right call. It is a tripwire on names: renaming `arrangement` or `aspect` in the scene means updating it here.
+    const code = scene.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    const count = (pattern: RegExp) => [...code.matchAll(pattern)].length;
+    // one pose call, fed the arrangement's layout and the same aspect the camera uses
+    expect(count(/\bsheetPose\(/g)).toBe(1);
+    expect(code).toMatch(/sheetPose\(\s*index,\s*focus,\s*aspect,\s*arrangement\.layout\s*\)/);
+    expect(code).toMatch(/aspect = canvasSize\.width \/ canvasSize\.height;/);
+    expect(count(/^\s*aspect = /gm)).toBe(1);
+    // the arrangement is only ever laid out from that aspect: the first sheet and every resize
+    expect(count(/\blayoutFor\(/g)).toBe(2);
+    expect(count(/\blayoutFor\(aspect\)/g)).toBe(2);
+    // one scale site, from the arrangement, and a resize at start-up so the first frame is laid out
+    expect(count(/\.setScalar\(/g)).toBe(1);
+    expect(code).toMatch(/mesh\.scale\.setScalar\(\s*arrangement\.scale\s*\)/);
+    expect(count(/^\s*resize\(\);\s*$/gm)).toBe(2);
+    expect(code).not.toContain('DEFAULT_LAYOUT');
   });
 });
 
@@ -189,15 +202,24 @@ describe('no sheet passes through another', () => {
       return crossings(edit === undefined ? layout : edit(layout), aspect, scale, step);
     });
 
-  // The floor is aspect 0.24, measured: the shipped phone layout crosses at 0.19 to 0.236 (four windows at each, a read
-  // sheet's tilted corner cut by the sheet two places behind it) and is clean from 0.238 up. That is a 390 x 1640 to
-  // 1950 window; the narrowest real phone is about 0.4, so it is a tall, narrow desktop window and nothing a handset
-  // reaches. Below about 0.17 more drift does not clear it either (2.5 still crosses at 0.15, 8 at 0.05). Both sides of
-  // the edge are held, so neither a regression above it nor an improvement below it goes unnoticed.
-  const PHONE_FLOOR = 0.24;
-  it.each([PHONE_FLOOR, 0.25, 1.2, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
+  // The floor is aspect 0.25, measured. The edge depends on the scroll step, because a swap window a few thousandths
+  // of a focus wide is invisible to a coarser one: the shipped phone layout is clean from 0.248 up at steps down to
+  // 0.0015625, but at 0.003125 it still crosses at 0.244 and 0.246, and further down at the coarser steps (four
+  // windows at each aspect from about 0.19 to 0.236, more below). 0.25 is a 390 x 1560 window; the narrowest real
+  // phone is about 0.4, so what lies below is a tall, narrow desktop window and nothing a handset reaches. More drift
+  // moves the band down and does not remove it (2.0 clears 0.2 and still crosses at 0.15; 8 clears 0.15 and still
+  // crosses at 0.05). Both sides of the edge are held, so a regression above it and an improvement below it are noticed.
+  const PHONE_FLOOR = 0.25;
+  const EDGE = 0.003125;
+  it.each([1.2, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
     const { layout, scale } = layoutFor(aspect);
     expect(crossings(layout, aspect, scale, 0.05)).toEqual([]);
+  });
+
+  it('is clean at the floor and just above it, at a scroll step fine enough to see the edge', {
+    timeout: 60000,
+  }, () => {
+    expect(sweep([PHONE_FLOOR, 0.26, 0.3], EDGE)).toEqual([]);
   });
 
   it('crosses below the floor at the step that can see it, so the floor stays a measured edge', () => {
