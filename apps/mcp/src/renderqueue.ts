@@ -19,7 +19,8 @@
  * The wait, not a spin. `acquire` holds the caller's promise until a `release`
  * grants it or the budget runs out; nothing is polled and no ticket is handed
  * back for the caller to re-ask about. A render already runs for up to 90
- * seconds, so a 45-second wait is the smaller of the two costs.
+ * seconds, and a client gives up before a wait that long, so the budget is 15
+ * seconds: a caller that cannot start soon is told so rather than held.
  *
  * Fairness is two rules, and both are needed:
  *
@@ -42,7 +43,7 @@ export const RENDER_HOST_CONCURRENCY = 1;
 export const RENDER_QUEUE_DEPTH = 8;
 
 /** How long a caller may wait in the queue before it is refused. */
-export const RENDER_QUEUE_WAIT_MS = 45_000;
+export const RENDER_QUEUE_WAIT_MS = 15_000;
 
 /** At most two waiters per tenant: the mechanism that makes FIFO fair. */
 export const RENDER_QUEUE_TENANT_OUTSTANDING = 2;

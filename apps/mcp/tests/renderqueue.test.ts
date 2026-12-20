@@ -195,7 +195,7 @@ describe('the render host queue', () => {
   });
 
   it('refuses a waiter at the wait budget and removes it from the queue', async () => {
-    expect(RENDER_QUEUE_WAIT_MS).toBe(45_000);
+    expect(RENDER_QUEUE_WAIT_MS).toBe(15_000);
     vi.useFakeTimers({ toFake: ['Date'] });
     const start = new Date('2026-12-20T12:00:00.000Z');
     vi.setSystemTime(start);
@@ -204,13 +204,13 @@ describe('the render host queue', () => {
     const waiter = waitingOn('tenant-b');
     await eventually(async () => (await queueState()).waiters.length === 1);
 
-    vi.setSystemTime(new Date(start.getTime() + 45_000));
+    vi.setSystemTime(new Date(start.getTime() + 15_000));
     expect(await runDurableObjectAlarm(queueObject())).toBe(true);
 
     const refused = await refusalOf(await waiter);
     expect(refused.status).toBe(503);
     expect(refused.code).toBe(RENDER_QUEUE_TIMEOUT_CODE);
-    expect(refused.error).toContain('timed out after 45 seconds');
+    expect(refused.error).toContain('timed out after 15 seconds');
     expect(refused.retryAfter).toBe('5');
 
     // Not merely refused: the entry left the queue, so it cannot be granted

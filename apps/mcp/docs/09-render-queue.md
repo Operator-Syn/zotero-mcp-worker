@@ -45,7 +45,7 @@ until a `releaseHostSlot` grants it or the budget expires. Nothing polls, and
 no ticket is returned for the caller to re-ask about: a render already runs for
 up to 90 seconds, so holding the request is the cheaper side of the wait.
 
-`RENDER_QUEUE_WAIT_MS = 45_000` bounds the wait. A caller that reaches it is
+`RENDER_QUEUE_WAIT_MS = 15_000` bounds the wait. A caller that reaches it is
 refused `503` `render_queue_timeout` and its entry is removed from the queue, so
 it cannot be granted later and cannot hold a place against another tenant. The
 refusal says what happened and when to retry.
@@ -56,7 +56,7 @@ refusal says what happened and when to retry.
 | --------------------------------- | --------- | ------------------------------------------------------- |
 | `RENDER_HOST_CONCURRENCY`         | `1`       | The host runs one render at a time                      |
 | `RENDER_QUEUE_DEPTH`              | `8`       | At most eight requests may wait                         |
-| `RENDER_QUEUE_WAIT_MS`            | `45_000`  | Longest a caller may wait before `render_queue_timeout` |
+| `RENDER_QUEUE_WAIT_MS`            | `15_000`  | Longest a caller may wait before `render_queue_timeout` |
 | `RENDER_QUEUE_TENANT_OUTSTANDING` | `2`       | At most two waiters per tenant; the fairness mechanism  |
 | `RENDER_QUEUE_TTL_MS`             | `120_000` | A lease older than this is reclaimed by the alarm       |
 
@@ -105,7 +105,7 @@ Both shapes extend the Worker's existing `{error}` policy envelope:
 
 ```json
 {
-  "error": "Render queue wait timed out after 45 seconds: the render host was still busy, so nothing was rendered. Retry after 5 seconds.",
+  "error": "Render queue wait timed out after 15 seconds: the render host was still busy, so nothing was rendered. Retry after 5 seconds.",
   "code": "render_queue_timeout"
 }
 ```
