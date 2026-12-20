@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LAYOUT, type Layout, pixelRatioFor } from '~/lib/stack';
 import {
@@ -189,6 +191,14 @@ describe('canvasSizing', () => {
 
   it('never asks for a zero-sized drawing buffer', () => {
     expect(canvasSizing({ width: 0, height: 0 })).toEqual({ width: 1, height: 1, updateStyle: false });
+  });
+
+  it('is the only way the scene sizes the canvas, flag included', () => {
+    // The helper is worth nothing if its one caller passes a literal: three.js would own the CSS box again and the
+    // stale-box bug would come back with every test above still green. Read the call site, since workerd has no canvas.
+    const scene = readFileSync(fileURLToPath(new URL('../src/three/scene.ts', import.meta.url)), 'utf8');
+    expect(scene).toContain('renderer.setSize(canvasSize.width, canvasSize.height, canvasSize.updateStyle);');
+    expect(scene).not.toMatch(/setSize\([^)]*\btrue\b/);
   });
 });
 
