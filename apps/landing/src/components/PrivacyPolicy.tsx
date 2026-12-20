@@ -45,6 +45,11 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           sign-in is under way we also keep, for ten minutes at most, where you will land afterwards and a one-way hash
           of a value held by your browser; finishing the sign-in deletes it.
         </Item>
+        <Item title="Your access tokens">
+          If you make an access token for an assistant that cannot sign in, we keep a one-way hash of it, the label you
+          gave it, when you made it and roughly when it was last used, and nothing from which the token can be read
+          back. You can hold up to five. Revoking one deletes it at once, and disconnecting your key deletes them all.
+        </Item>
         <Item title="Counts of your requests">
           For each connection we keep a running total of the requests made that day, which is how the daily limit is
           applied, and a balance of how many requests are left right now, which is how a burst is paced. Both hold
@@ -144,8 +149,9 @@ const SECTIONS: readonly LegalSectionSpec[] = [
     body: (
       <>
         <Item title="Disconnecting">
-          The Connect page has a disconnect button. It deletes your stored Zotero key straight away. You can also revoke
-          the key from your Zotero account at any time, which stops it working wherever it is held.
+          The Connect page has a disconnect button. It deletes your stored Zotero key and every access token you made,
+          straight away. You can also revoke the key from your Zotero account at any time, which stops it working
+          wherever it is held.
         </Item>
         <Item title="Copies of files">
           Copies of files are deleted {FILE_COPY_DAYS} days after they were made, including after you disconnect.

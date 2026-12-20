@@ -5,11 +5,14 @@ decided before the gate runs, and the gate's refusals are the same either way.
 
 ## The credentials
 
-| Credential          | Shape                              | Issued by                               | What proves it                                                 | What it can do                                             |
-| ------------------- | ---------------------------------- | --------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------- |
-| OAuth access token  | `<accountId>:<grantId>:<secret>`   | `apps/auth`                             | `AUTH.validateToken(resource, token)` over the Service Binding | Its scopes, then the tenant's own policy                   |
-| Tenant bearer token | any string outside the OAuth shape | `apps/mcp/scripts/provision-tenant.mjs` | SHA-256 row in `tenant_tokens`                                 | Read and write, bounded by the tenant's `writes_opt_in`    |
-| Operator token      | `MCP_AUTH_TOKEN`                   | the deployment                          | constant-time comparison                                       | The configured default library, in `TENANCY_MODE=off` only |
+| Credential          | Shape                              | Issued by                                     | What proves it                                                 | What it can do                                             |
+| ------------------- | ---------------------------------- | --------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------- |
+| OAuth access token  | `<accountId>:<grantId>:<secret>`   | `apps/auth`                                   | `AUTH.validateToken(resource, token)` over the Service Binding | Its scopes, then the tenant's own policy                   |
+| Tenant bearer token | any string outside the OAuth shape | `apps/mcp/scripts/provision-tenant.mjs`       | SHA-256 row in `tenant_tokens`                                 | Read and write, bounded by the tenant's `writes_opt_in`    |
+| Access token        | `zmcp_<43 base64url characters>`   | the dashboard (`POST /connect/tokens/create`) | SHA-256 row in `tenant_tokens` with an `id`                    | Read and write, bounded by the tenant's `writes_opt_in`    |
+| Operator token      | `MCP_AUTH_TOKEN`                   | the deployment                                | constant-time comparison                                       | The configured default library, in `TENANCY_MODE=off` only |
+
+An **access token** is the same credential made by the customer instead of by hand (issue #83), for an assistant that cannot complete OAuth: a signed-in person makes one on the dashboard, sees it once, and pastes it as `Authorization: Bearer <token>`. It is a tenant bearer token with an `id`, a label and a last-use time (`0010_access_tokens.sql`), so it takes the same path below, the same gate, daily cap, rate bucket and write opt-in, and no scope: it is not an OAuth grant and carries no `zotero.read`/`zotero.write` split, so the tenant's own `writes_opt_in` is the only write control. It has no expiry and lasts until it is revoked (the row is deleted, so it stops at once), a tenant holds at most five (`ACCESS_TOKEN_LIMIT`, enforced in the statement that inserts), and disconnecting the key deletes them all. The `zmcp_` prefix has no colon, so it can never be read as an OAuth token.
 
 The tenant bearer token is the hand-provisioned pilot credential and is
 deliberately unchanged: the isolation suite and `verify:isolation` depend on

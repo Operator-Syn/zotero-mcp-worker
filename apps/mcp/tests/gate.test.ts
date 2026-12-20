@@ -12,6 +12,7 @@ import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?ra
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
 import migration0003 from '../../../packages/core/migrations/0003_tenant_boost.sql?raw';
 import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql?raw';
+import migration0010 from '../../../packages/core/migrations/0010_access_tokens.sql?raw';
 import worker from '../src/index';
 import { authorizeTenantRequest } from '../src/principal';
 import { clearLibraryCache } from '../src/zotero';
@@ -117,6 +118,7 @@ async function resetSchema(): Promise<void> {
       ...statements(migration0001),
       ...statements(migration0003),
       ...statements(migration0002),
+      ...statements(migration0010),
       ...statements(migration0006),
     ].map((sql) => db.prepare(sql)),
   );
