@@ -10,7 +10,7 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "eisora-dashboard",
-  "main": "@tanstack/react-start/server-entry",
+  "main": "src/server.ts",
   "compatibility_date": "2026-12-19",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true }

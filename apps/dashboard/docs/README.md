@@ -23,6 +23,44 @@ Both are constants in `src/lib/origins.ts`. Under `vite dev` they become `http:/
 
 The session cookie (`connect_session`) is set by `apps/auth` with `Domain=syn-forge.com` in production, so it reaches the MCP origin from this page. It is `SameSite=Lax`, and the dashboard and MCP hosts are the same site, so it is sent. Locally it has no `Domain`, and cookies ignore ports, so `127.0.0.1:3101`, `:8787` and `:8788` share one jar.
 
+## Security headers
+
+Every response the Worker produces carries the headers below; `src/server.ts` wraps Start's own entry and sets them
+after the render, so the document, a route's own response, a 404 and an error body all get the same policy.
+
+| Header                      | Value                                 |
+| --------------------------- | ------------------------------------- |
+| `Content-Security-Policy`   | see below                             |
+| `X-Content-Type-Options`    | `nosniff`                             |
+| `Referrer-Policy`           | `no-referrer`                         |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` |
+| `X-Frame-Options`           | `DENY`                                |
+
+The policy is `default-src 'self'; script-src 'self' 'nonce-…'; style-src 'self' 'sha256-…'; font-src 'self';
+img-src 'self' data:; connect-src <auth> <mcp>; form-action 'none'; base-uri 'none'; object-src 'none';
+frame-ancestors 'none'` (`src/lib/security.ts`).
+
+- **`connect-src` is derived from `src/lib/origins.ts`, never typed a second time.** `contentSecurityPolicy` builds it
+  from the `Origins` value it is given, so the production response names `https://auth.syn-forge.com` and
+  `https://zotero-mcp.syn-forge.com` and nothing else, and `vite dev` names `http://127.0.0.1:8788` and
+  `http://127.0.0.1:8787`. A copied host list is a policy that disagrees with the code that calls it. There is no `*`
+  and no `'self'` in `connect-src`; the cost is that Vite's HMR websocket (`ws://127.0.0.1:3101`) is blocked under
+  `vite dev`, so hot updates do not apply while the dev server runs.
+- **`script-src` has no `'unsafe-inline'` and no `'unsafe-eval'`.** Start's document contains inline hydration
+  scripts, so the Worker entry generates a nonce per request, the router stamps it on the tags it emits, and the same
+  nonce goes into the header (`AsyncLocalStorage` carries it from the entry to `getRouter()`). Start also emits
+  `<meta property="csp-nonce">` so hydration reads the same value.
+- **`style-src` carries one hash, not `'unsafe-inline'`.** The root document has one inline `<style>`: the
+  `NO_SCRIPT_CSS` rule that hides the line which would never resolve with script off. `NO_SCRIPT_CSS_HASH` is its
+  SHA-256, and `tests/workers/security.test.ts` recomputes the digest from `NO_SCRIPT_CSS`, so changing the rule
+  without the hash fails the suite. Nothing renders an inline `style` attribute: a sheet's tilt is a `[--tilt:…]`
+  class.
+- **HSTS is set by the Worker and still applies.** `dash.eisora.syn-forge.com` is nested below Cloudflare's free
+  certificate, so TLS terminates on the VPS's nginx, which proxies to the Worker's `workers.dev` host; the header
+  travels through that hop to the browser. A browser that has seen it refuses a plain-HTTP load of the name.
+- **Static assets are not Worker responses.** `public/` and the built bundle are served by the assets layer before
+  the Worker runs, so they do not carry these headers. Nothing secret is served from there.
+
 ## What it keeps from the key
 
 Nothing. The key is typed into an uncontrolled password field, read once on submit and sent in the body of one `POST`. It is not stored in the browser in any form, not put in a URL and not held in React state after the submit. The server render has no form at all.

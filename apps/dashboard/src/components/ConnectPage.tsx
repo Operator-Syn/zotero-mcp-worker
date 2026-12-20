@@ -138,7 +138,7 @@ export function ConnectPage({ api, signInHref }: ConnectPageProps) {
     <div className="flex min-h-dvh flex-col">
       <Masthead />
       <main className="mx-auto w-full max-w-[44rem] flex-1 px-5 py-14 lg:py-20">
-        <Sheet tilt={-0.5} tape={['top-left', 'bottom-right']} className="px-6 pb-10 pt-10 sm:px-10">
+        <Sheet className="[--tilt:-0.5deg] px-6 pb-10 pt-10 sm:px-10" tape={['top-left', 'bottom-right']}>
           {/* A new phase is a new element, so each one arrives with the same short rise. */}
           <div key={view.phase} className="animate-rise" aria-busy={view.phase === 'checking'}>
             {notice !== null && view.phase !== 'checking' && (

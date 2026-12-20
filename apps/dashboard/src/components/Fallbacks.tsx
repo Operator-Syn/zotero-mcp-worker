@@ -5,7 +5,7 @@ import { Sheet } from './Sheet';
 export function NotFound() {
   return (
     <main className="mx-auto max-w-3xl px-5 py-24">
-      <Sheet tilt={-1} tape={['top-left']} className="px-8 pb-10 pt-10">
+      <Sheet className="[--tilt:-1deg] px-8 pb-10 pt-10" tape={['top-left']}>
         <p className="font-pen text-[5rem] leading-[0.85] text-red-pen">where is this?</p>
         <h1 className="mt-4 font-serif text-3xl font-bold">There is no such page.</h1>
         <Link to="/" className="pen-button mt-8">
@@ -21,7 +21,7 @@ export function ErrorView({ error }: { readonly error: unknown }) {
   const message = error instanceof Error ? error.message : 'Unknown error';
   return (
     <main className="mx-auto max-w-3xl px-5 py-24">
-      <Sheet tilt={0.8} tape={['top-right']} className="px-8 pb-10 pt-10">
+      <Sheet className="[--tilt:0.8deg] px-8 pb-10 pt-10" tape={['top-right']}>
         <p className="font-pen text-[5rem] leading-[0.85] text-red-pen">that did not print</p>
         <h1 className="mt-4 font-serif text-3xl font-bold">Something broke while setting this page.</h1>
         <p className="mt-3 break-words font-code text-sm text-ink-soft">{message}</p>
