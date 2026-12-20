@@ -46,18 +46,18 @@ export function LibraryDemo() {
             different library.
           </p>
 
-          <Reveal className="mt-10">
+          <Reveal className="mt-10 max-w-[19.5rem]">
             <p className="font-pen text-[1.9rem] leading-none text-ink-soft">pull one off the shelf</p>
-            <ul className="mt-3 flex items-end gap-2" aria-label="Libraries on the shelf">
+            <ul className="flex items-end gap-2 pt-8" aria-label="Libraries on the shelf">
               {LIBRARIES.map((library, index) => {
                 const isChosen = chosen?.id === library.id;
                 return (
-                  <li key={library.id}>
+                  <li key={library.id} className="min-w-0 max-w-[4.5rem] flex-1">
                     <button
                       type="button"
                       aria-pressed={isChosen}
                       onClick={() => setSelector(library.kind === 'user' ? 'mine' : library.name)}
-                      className={`w-12 rounded-t-sm px-1 pb-3 pt-4 font-serif text-[0.95rem] font-bold shadow-[0_8px_12px_-8px_rgb(70_48_12/0.6)] transition-transform duration-300 [text-orientation:mixed] [writing-mode:vertical-rl] hover:-translate-y-2 ${SPINE_STYLE[index % SPINE_STYLE.length] ?? ''} ${isChosen ? '-translate-y-5' : ''}`}
+                      className={`w-full rounded-t-sm px-1 pb-3 pt-4 font-serif text-[0.95rem] font-bold shadow-[0_8px_12px_-8px_rgb(70_48_12/0.6)] transition-transform duration-300 [text-orientation:mixed] [writing-mode:vertical-rl] ${isChosen ? '-translate-y-5' : 'hover:-translate-y-2'} ${SPINE_STYLE[index % SPINE_STYLE.length] ?? ''}`}
                     >
                       {library.name}
                     </button>
@@ -127,9 +127,6 @@ export function LibraryDemo() {
                 )}
               </div>
             </div>
-            <p className="mt-4 text-right text-[0.72rem] uppercase tracking-[0.2em] text-ink-soft">
-              Sample libraries, invented for this page
-            </p>
             <ArrowMark className="pointer-events-none absolute -left-12 top-24 hidden size-14 rotate-[200deg] text-red-pen/70 xl:block" />
           </Sheet>
         </Reveal>
