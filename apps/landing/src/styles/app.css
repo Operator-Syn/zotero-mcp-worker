@@ -526,6 +526,19 @@
   }
 }
 
+/* The paper stack arrives on its first frame instead of popping in. The canvas only exists when motion is wanted, and
+   both live states name the same rule, so going from running to idle does not replay it. */
+@keyframes stack-in {
+  from {
+    opacity: 0;
+  }
+}
+
+[data-paper-stack="running"] canvas,
+[data-paper-stack="idle"] canvas {
+  animation: stack-in var(--dur-base) var(--ease-out-expo) both;
+}
+
 /* Motion is on by default. Under a system request for less it is off until the visitor turns it back on
    (html[data-motion="on"], set by the toggle); a visitor's own "off" (html[data-motion="off"]) applies the same rules
    whatever the system says. The two blocks must stay identical; tests/motion.test.ts compares them. */
