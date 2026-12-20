@@ -10,6 +10,8 @@ The dashboard is Eisora's user-facing app. Today it is one page, **Connect**, at
 | Signed in, none | `200` with `connected: false`      | A password field for the key, where to create one, "read-only is enough", "stored encrypted", and a submit button |
 | Connected       | `200` with `connected: true`       | What Zotero says the key may do, the libraries it reaches, and "Disconnect Zotero key" behind a confirmation      |
 
+Whenever the person is signed in (with a key stored or without), a "Sign out" button sits under the page. It calls `POST /connect/signout`, which ends the session on the server and leaves the stored key alone, then shows the signed-out page with a one-line notice. A failure is shown in the server's words and the person stays signed in. It is a different button from "Disconnect Zotero key", which deletes the key.
+
 A refusal (`400`, `422`) keeps the form and shows the server's message unchanged; a failure that stored nothing (`5xx`) does the same. A `401` at submit or disconnect returns the page to sign-in with the server's message.
 
 ## Origins it calls
@@ -17,7 +19,7 @@ A refusal (`400`, `422`) keeps the form and shows the server's message unchanged
 | Origin                             | Worker      | Used for                                                                                                                      |
 | ---------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `https://auth.syn-forge.com`       | `apps/auth` | A navigation to `/connect/signin?return=https://dash.eisora.syn-forge.com/`; the Worker follows `return` only if allow-listed |
-| `https://zotero-mcp.syn-forge.com` | `apps/mcp`  | `fetch` of `/connect/state`, `/connect/key` and `/connect/disconnect`, with the session cookie                                |
+| `https://zotero-mcp.syn-forge.com` | `apps/mcp`  | `fetch` of `/connect/state`, `/connect/key`, `/connect/disconnect` and `/connect/signout`, with the session cookie            |
 
 Both are constants in `src/lib/origins.ts`. Under `vite dev` they become `http://127.0.0.1:8788` and `http://127.0.0.1:8787`, and this page is `http://127.0.0.1:3101`. The Workers answer CORS for that dashboard origin only and refuse every other; the allow-list is `packages/core/src/dashboard.ts`.
 

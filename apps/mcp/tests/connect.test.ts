@@ -54,6 +54,7 @@ function envFor(
   session: { accountId: number } | null,
   onAsk: (id: string) => void = () => {},
   overrides: Record<string, unknown> = {},
+  onEnd: (id: string) => Promise<void> | void = () => {},
 ): Env {
   return {
     ...(TEST_ENV as unknown as Record<string, unknown>),
@@ -62,6 +63,9 @@ function envFor(
       validateConnectSession: async (id: string) => {
         onAsk(id);
         return session;
+      },
+      endConnectSession: async (id: string) => {
+        await onEnd(id);
       },
     },
   } as unknown as Env;
@@ -302,6 +306,103 @@ describe('connect key surface', () => {
   });
 });
 
+describe('sign out', () => {
+  const OTHER_ORIGIN = 'https://evil.example';
+
+  function signOut(cookie: string | null, headers: Record<string, string> = {}): Request {
+    const all: Record<string, string> = { ...headers };
+    if (cookie !== null) all.cookie = `connect_session=${cookie}`;
+    return new Request(new URL('/connect/signout', RESOURCE), { method: 'POST', headers: all });
+  }
+
+  it('asks AUTH to end exactly the session in the cookie, clears the cookie the way AUTH sets it, and keeps the key', async () => {
+    const accountId = await account();
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX)).status).toBe(200);
+    const ended: string[] = [];
+
+    const response = await worker.fetch(
+      signOut(LIVE_SESSION, { origin: DASHBOARD }),
+      envFor(
+        { accountId },
+        () => {},
+        {},
+        (id) => void ended.push(id),
+      ),
+      CTX,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ signedOut: true });
+    expect(ended).toEqual([LIVE_SESSION]);
+    const cookie = response.headers.get('set-cookie') ?? '';
+    expect(cookie).toMatch(/^connect_session=;/);
+    expect(cookie).toMatch(/Max-Age=0/i);
+    expect(cookie).toMatch(/Domain=syn-forge\.com/i);
+    expect(cookie).toMatch(/Path=\//);
+    expect(response.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+    expect(response.headers.get('access-control-allow-credentials')).toBe('true');
+    // Leaving is not disconnecting: the stored key is still there.
+    await expect(credentialCount(accountId)).resolves.toBe(1);
+  });
+
+  it('is idempotent: no cookie is 200 and asks AUTH nothing; a second sign-out is 200 again', async () => {
+    const ended: string[] = [];
+    const env = envFor(
+      null,
+      () => {},
+      {},
+      (id) => void ended.push(id),
+    );
+
+    const bare = await worker.fetch(signOut(null), env, CTX);
+    expect(bare.status).toBe(200);
+    expect(await bare.json()).toEqual({ signedOut: true });
+    expect(bare.headers.get('set-cookie')).toMatch(/Max-Age=0/i);
+    expect(ended).toEqual([]);
+
+    expect((await worker.fetch(signOut(LIVE_SESSION), env, CTX)).status).toBe(200);
+    expect((await worker.fetch(signOut(LIVE_SESSION), env, CTX)).status).toBe(200);
+    expect(ended).toEqual([LIVE_SESSION, LIVE_SESSION]);
+  });
+
+  it('is 502 and keeps the cookie when the session could not be ended, so the page never claims a sign-out that did not happen', async () => {
+    const response = await worker.fetch(
+      signOut(LIVE_SESSION, { origin: DASHBOARD }),
+      envFor(
+        null,
+        () => {},
+        {},
+        () => {
+          throw new Error('service binding unavailable');
+        },
+      ),
+      CTX,
+    );
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'Could not sign you out. You are still signed in; try again.' });
+    expect(response.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('refuses a foreign origin before touching the session, and only answers POST', async () => {
+    const ended: string[] = [];
+    const env = envFor(
+      null,
+      () => {},
+      {},
+      (id) => void ended.push(id),
+    );
+
+    const foreign = await worker.fetch(signOut(LIVE_SESSION, { origin: OTHER_ORIGIN }), env, CTX);
+    expect(foreign.status).toBe(403);
+    expect(foreign.headers.get('access-control-allow-origin')).toBeNull();
+    expect(ended).toEqual([]);
+
+    const wrongMethod = await worker.fetch(connectRequest('/connect/signout', LIVE_SESSION, 'GET'), env, CTX);
+    expect(wrongMethod.status).toBe(405);
+    expect(ended).toEqual([]);
+  });
+});
+
 describe('connect CORS: the dashboard origin only', () => {
   function withOrigin(request: Request, origin: string): Request {
     const headers = new Headers(request.headers);
@@ -371,6 +472,7 @@ describe('connect CORS: the dashboard origin only', () => {
       ['/connect/key', 'POST'],
       ['/connect/state', 'GET'],
       ['/connect/disconnect', 'POST'],
+      ['/connect/signout', 'POST'],
     ] as const) {
       const response = await worker.fetch(
         new Request(new URL(path, RESOURCE), {

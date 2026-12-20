@@ -455,6 +455,67 @@ describe('5. disconnect', () => {
   });
 });
 
+describe('5b. sign out', () => {
+  it('is offered with a key stored, ends the session, shows the signed-out page, and does not touch the key', async () => {
+    const { view, count } = stubApi({
+      'GET /connect/state': [() => Response.json(CONNECTED), SIGNED_OUT],
+      'POST /connect/signout': () => Response.json({ signedOut: true }),
+    });
+    render(view());
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    await screen.findByRole('link', { name: 'Sign in with Google' });
+    expect(count('POST /connect/signout')).toBe(1);
+    expect(count('POST /connect/disconnect')).toBe(0);
+    expect(screen.getByRole('status').textContent).toContain('You are signed out');
+    expect(screen.getByRole('status').textContent).toContain('Your Zotero key is still stored');
+    expect(screen.queryByText('Shared Lab')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
+  });
+
+  it('is offered with no key stored too, which is the person who had nothing else to press', async () => {
+    const { view, count } = stubApi({
+      'GET /connect/state': NO_KEY,
+      'POST /connect/signout': () => Response.json({ signedOut: true }),
+    });
+    render(view());
+
+    await screen.findByLabelText('Zotero API key');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await screen.findByRole('link', { name: 'Sign in with Google' });
+    expect(count('POST /connect/signout')).toBe(1);
+    expect(count('POST /connect/key')).toBe(0);
+    // Nothing was stored, so nothing is said to be "still stored".
+    expect(screen.getByRole('status').textContent).toBe('You are signed out.');
+  });
+
+  it('is not offered to a person who is not signed in', async () => {
+    const { view } = stubApi({ 'GET /connect/state': SIGNED_OUT });
+    render(view());
+
+    await screen.findByRole('link', { name: 'Sign in with Google' });
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
+  });
+
+  it("says so, in the server's words, and stays signed in when the session could not be ended", async () => {
+    const { view } = stubApi({
+      'GET /connect/state': () => Response.json(CONNECTED),
+      'POST /connect/signout': () =>
+        Response.json({ error: 'Could not sign you out. You are still signed in; try again.' }, { status: 502 }),
+    });
+    render(view());
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toBe('Could not sign you out. You are still signed in; try again.'),
+    );
+    expect(screen.getByText('Shared Lab')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Sign in with Google' })).toBeNull();
+    // It can be tried again.
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
+  });
+});
+
 describe('6. no key in a URL', () => {
   it('calls nothing with a query string, through sign-in check, submit, listing and disconnect', async () => {
     const { view, sent } = stubApi({
