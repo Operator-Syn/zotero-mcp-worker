@@ -5,6 +5,17 @@ import type { AccessToken, ConnectApi, CreatedAccessToken } from '~/lib/api';
 /** The label field's cap, matching what the server accepts (it answers its own words if this ever drifts). */
 const LABEL_MAX = 60;
 
+/**
+ * What the copy button says. The button is its own confirmation: a status line that appears under it
+ * reflowed the whole panel, so the label carries the news instead and the hidden sizer below keeps
+ * the width fixed.
+ */
+const COPY_LABEL: Record<Copied, string> = {
+  idle: 'Copy token',
+  copied: 'Copied',
+  failed: 'Copy failed',
+};
+
 type Load =
   | { readonly status: 'loading' }
   | {
@@ -203,8 +214,19 @@ export function AccessTokens({ api, address, onSignedOut }: AccessTokensProps) {
             className="mt-2 block w-full border-0 border-b-2 border-ink bg-transparent px-1 py-2 font-code text-[0.95rem] text-ink focus:outline-none focus-visible:border-blue-pen"
           />
           <div className="mt-4 flex flex-wrap items-center gap-6">
+            {/*
+              The confirmation is the button's own label, not a paragraph under it: a line that appears
+              and disappears reflowed the whole panel every time someone copied. The hidden copy of the
+              longer label pins the width in the same grid cell, so the hand-written font cannot make
+              `Copied` narrower than `Copy token` and shove the next button sideways.
+            */}
             <button type="button" onClick={() => void copy(shown.token)} className="pen-button pen-button-small">
-              Copy token
+              <span className="grid">
+                <span aria-hidden="true" className="invisible [grid-area:1/1]">
+                  Copy token
+                </span>
+                <span className="[grid-area:1/1]">{COPY_LABEL[copied]}</span>
+              </span>
             </button>
             <button
               type="button"
@@ -213,12 +235,10 @@ export function AccessTokens({ api, address, onSignedOut }: AccessTokensProps) {
             >
               I have copied it
             </button>
-          </div>
-          {copied === 'copied' && (
-            <p role="status" className="mt-3 text-[0.95rem] text-ink-soft">
-              Copied.
+            <p role="status" className="sr-only">
+              {copied === 'copied' ? 'Copied to the clipboard.' : ''}
             </p>
-          )}
+          </div>
           {copied === 'failed' && (
             <p role="alert" className="mt-3 text-[0.95rem] text-red-pen">
               This browser would not copy it. Select the text above and copy it yourself.
