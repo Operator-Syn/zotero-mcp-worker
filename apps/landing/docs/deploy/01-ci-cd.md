@@ -54,4 +54,4 @@ Redeploy the previous commit: re-run the workflow from the earlier commit's run,
 
 ## Not covered
 
-Terms and privacy pages, the interest-list endpoint, and anything on `apps/mcp`. The MCP Worker is deployed by hand today and is unaffected by this workflow.
+Anything outside `apps/landing` and the handful of files this workflow watches. The MCP Worker, the authorization server and the dashboard each have their own workflow (`mcp.yml`, `auth.yml`, `dashboard.yml`) and are unaffected by this one.
