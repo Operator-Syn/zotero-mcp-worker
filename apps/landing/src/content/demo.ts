@@ -3,7 +3,7 @@ import type { DemoItem } from '~/lib/safety';
 import type { ToolName } from './tools';
 
 /**
- * Everything in this file is invented for the page and shown labelled as sample data. No author, title, key or
+ * Everything in this file is invented for the page. The page says so once, in the colophon, rather than stamping every demo. No author, title, key or
  * library here exists in anyone's Zotero. Replace it with real material only if it is real and permitted.
  */
 

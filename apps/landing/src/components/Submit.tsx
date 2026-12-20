@@ -78,8 +78,7 @@ export function Colophon() {
   return (
     <footer className="mx-auto max-w-[88rem] px-5 pb-14 pt-4 lg:px-10">
       <p className="border-t-2 border-dashed border-ink/30 pt-6 text-[0.85rem] leading-relaxed text-ink-soft">
-        {PRODUCT_NAME} is set in Libre Caslon Text, with Reenie Beanie for the pen. Zotero is a separate project that
-        this one reads from; no affiliation is implied.
+        {PRODUCT_NAME} is not affiliated with Zotero. Every library, reference and item in the demos is made up.
       </p>
     </footer>
   );
