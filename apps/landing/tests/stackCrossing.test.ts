@@ -165,7 +165,7 @@ describe('the replay uses the numbers the scene draws with', () => {
 });
 
 describe('no sheet passes through another', () => {
-  it.each([0.4, 0.46, 0.9, 1.0, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
+  it.each([0.4, 0.46, 0.75, 0.9, 1.0, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
     const { layout, scale } = layoutFor(aspect);
     expect(crossings(layout, aspect, scale, 0.05)).toEqual([]);
   });

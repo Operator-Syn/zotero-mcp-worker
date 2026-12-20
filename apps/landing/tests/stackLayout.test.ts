@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LAYOUT, type Layout, pixelRatioFor } from '~/lib/stack';
 import {
+  canvasSizing,
   DESKTOP_ASPECT,
   DESKTOP_SHEET_SCALE,
   HEIGHT_NOISE_PX,
@@ -12,6 +13,49 @@ import {
   stackPixelRatio,
   viewportChanged,
 } from '~/lib/stackLayout';
+
+/**
+ * The desktop silhouette written out, field by field, as `layoutFor` must produce it at and above `DESKTOP_ASPECT`.
+ * A literal on purpose: the assertion used to compare `layoutFor` with `DEFAULT_LAYOUT`, which is the constant it
+ * returns, so it held whatever that constant became. It did — on `main`, `drift` moved from 0.5 to 1.5 with every gate
+ * green. Written out, an intended change to a default has to edit this object in the same commit and an accidental one
+ * fails here.
+ */
+const DESKTOP_PINNED: Layout = {
+  xFocus: 0.78,
+  pull: 0.18,
+  drift: 1.5,
+  lift: 0.3,
+  yAhead: 0.06,
+  depthAhead: 0.5,
+  depthPast: 0.65,
+  restTilt: 0.12,
+  spin: 0.35,
+  settleTilt: 0.05,
+  yaw: 0.18,
+  bend: 0.9,
+  maxDistance: 6,
+};
+
+/**
+ * The phone silhouette written out, all 13 fields. Most of the phone's values are the desktop defaults, so comparing
+ * `layoutFor` with `PHONE_LAYOUT` — the constant it returns — left those fields unpinned exactly like the desktop one.
+ */
+const PHONE_PINNED: Layout = {
+  xFocus: 1.2,
+  pull: 0.1,
+  drift: 1.5,
+  lift: 0.3,
+  yAhead: 0.06,
+  depthAhead: 0.5,
+  depthPast: 0.65,
+  restTilt: 0.28,
+  spin: 0.35,
+  settleTilt: 0.05,
+  yaw: 0.1,
+  bend: 0.9,
+  maxDistance: 6,
+};
 
 const FIELDS: readonly (keyof Layout)[] = [
   'xFocus',
@@ -37,18 +81,26 @@ function sample(from: number, to: number, step: number): number[] {
 
 describe('layoutFor', () => {
   it('is the desktop layout and scale from the desktop aspect up, so desktop is held', () => {
+    // Pinned to `DESKTOP_PINNED`, not to `DEFAULT_LAYOUT`: see the object's comment.
     for (const aspect of [DESKTOP_ASPECT, 1.5, 1.78, 2.4, 5, Number.POSITIVE_INFINITY]) {
       const { layout, scale } = layoutFor(aspect);
-      expect(layout).toEqual(DEFAULT_LAYOUT);
+      expect(layout).toEqual(DESKTOP_PINNED);
       expect(scale).toBe(1.05);
       expect(scale).toBe(DESKTOP_SHEET_SCALE);
     }
   });
 
+  it('pins the default that shipped a silent change, so it cannot do it twice', () => {
+    // `drift` went from 0.5 to 1.5 on `main` and the whole suite stayed green, because the desktop test compared
+    // `DEFAULT_LAYOUT` with itself. This field keeps its own guard as well as its line in `DESKTOP_PINNED`.
+    expect(DEFAULT_LAYOUT.drift).toBe(1.5);
+  });
+
   it('is the phone layout at and below the phone aspect', () => {
+    // Pinned to `PHONE_PINNED`, not to `PHONE_LAYOUT`: see the object's comment.
     for (const aspect of [PHONE_ASPECT, 0.46, 0.3, 0]) {
       const { layout, scale } = layoutFor(aspect);
-      expect(layout).toEqual(PHONE_LAYOUT);
+      expect(layout).toEqual(PHONE_PINNED);
       expect(scale).toBe(PHONE_SHEET_SCALE);
     }
   });
@@ -122,6 +174,21 @@ describe('viewportChanged', () => {
       if (viewportChanged(laid, { width: 390, height: step })) acted = true;
     }
     expect(acted).toBe(true);
+  });
+});
+
+describe('canvasSizing', () => {
+  it('sizes the drawing buffer from the host box as it is now, and never lets three.js write the CSS box', () => {
+    // The URL bar sliding 80 px on a phone: below the noise, so the scene does not lay out again and nothing it would
+    // have written gets refreshed. A CSS box three.js wrote would stay at 844; the canvas fills the host, so it is 764.
+    const laidOut = { width: 390, height: 844 };
+    const host = { width: 390, height: 764 };
+    expect(viewportChanged(laidOut, host)).toBe(false);
+    expect(canvasSizing(host)).toEqual({ width: 390, height: 764, updateStyle: false });
+  });
+
+  it('never asks for a zero-sized drawing buffer', () => {
+    expect(canvasSizing({ width: 0, height: 0 })).toEqual({ width: 1, height: 1, updateStyle: false });
   });
 });
 

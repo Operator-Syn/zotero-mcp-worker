@@ -16,11 +16,17 @@ export const DESKTOP_ASPECT = 1.33;
 
 export const PHONE_SHEET_SCALE = 0.5;
 
-/** The layout a portrait phone gets. Every field has the same meaning as in `DEFAULT_LAYOUT`. */
+/**
+ * The layout a portrait phone gets. Every field has the same meaning as in `DEFAULT_LAYOUT`.
+ *
+ * `drift` is the desktop's: a read sheet has to clear the sheet two places behind it on the same side before their
+ * depths swap, on a phone as much as on a desktop. At `0.5` the replay in `tests/stackCrossing.test.ts` finds crossings
+ * at the phone aspects when it steps finely (0.0125 rather than its 0.05).
+ */
 export const PHONE_LAYOUT: Layout = {
   xFocus: 1.2,
   pull: 0.1,
-  drift: 0.5,
+  drift: 1.5,
   lift: 0.3,
   yAhead: 0.06,
   depthAhead: 0.5,
@@ -92,6 +98,25 @@ export const HEIGHT_NOISE_PX = 120;
  */
 export function viewportChanged(laidOut: ViewportSize, now: ViewportSize): boolean {
   return now.width !== laidOut.width || Math.abs(now.height - laidOut.height) >= HEIGHT_NOISE_PX;
+}
+
+export interface CanvasSize {
+  /** The drawing buffer's size, in CSS pixels; three.js multiplies it by the pixel ratio. */
+  readonly width: number;
+  readonly height: number;
+  /** Whether three.js may write the canvas's CSS box. It never may: the host's CSS owns that box. */
+  readonly updateStyle: boolean;
+}
+
+/**
+ * How the canvas is sized for the host's box, taken when the resize is seen rather than from the size last laid out.
+ * The CSS box is the host's (`[&_canvas]:size-full` in `PaperStack.tsx`), so it follows the host through a resize too
+ * small to re-lay out — the URL bar sliding on a phone. That only holds while three.js keeps its hands off the box:
+ * with `updateStyle` it writes the laid-out size into the canvas's style in px, which is what left the canvas up to
+ * `HEIGHT_NOISE_PX` shorter or taller than the host after an ignored resize.
+ */
+export function canvasSizing(host: ViewportSize): CanvasSize {
+  return { width: Math.max(host.width, 1), height: Math.max(host.height, 1), updateStyle: false };
 }
 
 /** A viewport whose short side is under this is a phone, held or turned. */

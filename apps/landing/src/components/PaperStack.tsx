@@ -4,8 +4,12 @@ import { environmentFrom, PENDING, readNavigatorHints, type StackView } from '~/
 import { whyNot3d } from '~/lib/stack';
 import type { SceneHandle } from '~/three/scene';
 
-/** Fixed behind the page: the desk is painted by <html> (app.css), so z-index -1 sits above it and below the content. */
-const LIVE = 'pointer-events-none fixed inset-0 -z-10 h-lvh [&_canvas]:block';
+/**
+ * Fixed behind the page: the desk is painted by <html> (app.css), so z-index -1 sits above it and below the content.
+ * The canvas fills the host through CSS and the scene sizes only its drawing buffer, so the box cannot go stale when a
+ * resize is too small to re-lay out (the URL bar sliding on a phone).
+ */
+const LIVE = 'pointer-events-none fixed inset-0 -z-10 h-lvh [&_canvas]:block [&_canvas]:size-full';
 
 /** The scene is a separate chunk, and the server build never sees it: this is the only place that asks for it. */
 async function loadScene(): Promise<typeof import('~/three/scene') | null> {

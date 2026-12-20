@@ -12,7 +12,7 @@ import {
 } from 'three';
 import { createTrailing, poseSettled, shouldIdle } from '~/lib/paperStack';
 import { beatPosition, damp, focusFor, type MutablePose, POSE_KEYS, SHEET_COUNT, sheetPose } from '~/lib/stack';
-import { layoutFor, type StackLayout, stackPixelRatio, viewportChanged } from '~/lib/stackLayout';
+import { canvasSizing, layoutFor, type StackLayout, stackPixelRatio, viewportChanged } from '~/lib/stackLayout';
 import { paperTexture } from './paperTexture';
 import { FRAGMENT, VERTEX } from './shaders';
 
@@ -187,17 +187,16 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
 
   const resize = () => {
     laidOut = { width: window.innerWidth, height: window.innerHeight };
-    const width = Math.max(host.clientWidth, 1);
-    const height = Math.max(host.clientHeight, 1);
-    aspect = width / height;
+    const canvasSize = canvasSizing({ width: host.clientWidth, height: host.clientHeight });
+    aspect = canvasSize.width / canvasSize.height;
     arrangement = layoutFor(aspect);
     for (const sheet of sheets) sheet.mesh.scale.setScalar(arrangement.scale);
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(stackPixelRatio(window.devicePixelRatio, window.innerWidth, window.innerHeight));
-    // The canvas gets a pixel size of its own, so a viewport that changes without a layout (a URL bar sliding away)
-    // never stretches it.
-    renderer.setSize(width, height, true);
+    // Only the drawing buffer is sized here. The canvas's CSS box is the host's (`[&_canvas]:size-full` in
+    // `PaperStack.tsx`), so a viewport that changes without a layout (a URL bar sliding away) never shows a stale box.
+    renderer.setSize(canvasSize.width, canvasSize.height, canvasSize.updateStyle);
     retarget();
   };
 
