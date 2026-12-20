@@ -35,7 +35,7 @@ import {
 } from '@zmcp/core';
 import { acquireRender, concurrencyRefused, type RenderLease, releaseRender } from './rendergate';
 import { acquireHostSlot, type HostLease, releaseHostSlot } from './renderqueue';
-import { findTool, RENDER_TOOL_NAME } from './tools';
+import { changesZotero, findTool, RENDER_TOOL_NAME } from './tools';
 import { resolveWriteConcurrency, tenantReach, type ZoteroAccess, ZoteroError } from './zotero';
 
 export type TenancyMode = 'off' | 'on';
@@ -303,11 +303,7 @@ export type GateOutcome =
 
 /** The scope one request needs: any write tool needs `zotero.write`, everything else `zotero.read`. */
 function requiredScope(toolNames: string[]): string {
-  const writes = toolNames.some((name) => {
-    const tool = findTool(name);
-    return tool !== undefined && tool.annotations.readOnlyHint !== true;
-  });
-  return writes ? WRITE_SCOPE : READ_SCOPE;
+  return toolNames.some(changesZotero) ? WRITE_SCOPE : READ_SCOPE;
 }
 
 /** A render's two reservations: the tenant's admission slot, then the global host slot. */
@@ -388,7 +384,7 @@ async function continueWithTenant(
 
   const toolNames = await requestedToolCalls(request);
   const calledTools = toolNames.filter((name) => findTool(name) !== undefined);
-  const writeTool = calledTools.find((name) => findTool(name)?.annotations.readOnlyHint !== true);
+  const writeTool = calledTools.find(changesZotero);
   if (writeTool !== undefined) {
     // Two gates meet here, and neither replaces the other. The OAuth scope was
     // checked in `authorizeOAuthRequest` before this point; this is the
