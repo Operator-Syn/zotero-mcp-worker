@@ -403,19 +403,32 @@
     }
   }
   /*
-   * The cabinet above the drawers: a canvas the scene draws into, shown only while it is drawn. A window too narrow for
-   * it, reduced motion, a browser without WebGL2 and a refused context all leave it display:none, and the page below is
-   * the whole interface either way. Width of 40rem is src/lib/cabinet.ts MIN_WIDTH (640px), held by a test.
+   * The cabinet stands in the left gutter of the desk, fixed to the window beside the 44rem sheet. It is a canvas the scene
+   * draws into, shown only while it is drawn, and it takes no room in the page: a window too narrow or too short for it, reduced
+   * motion, a browser without WebGL2 and a refused context all leave it display:none, and the drawers beside it are the whole
+   * interface either way. The widths below are src/lib/cabinet.ts MIN_WIDTH (69rem = 1104px) and MIN_HEIGHT (32rem = 512px),
+   * held by a test. The box keeps the cabinet's own proportions (height 1.9 times the width) and is as wide as the gutter and the window height allow, up to 24rem.
    */
   .cabinet {
     display: none;
   }
-  @media (min-width: 40rem) {
+  @media (min-width: 69rem) and (min-height: 32rem) {
     .cabinet[data-cabinet="pending"],
     .cabinet[data-cabinet="live"] {
+      --cabinet-w: min(24rem, calc((100vw - 44rem) / 2 - 2rem), calc((100dvh - 6rem) / 1.9));
       display: block;
-      aspect-ratio: 4.4 / 1;
-      margin-bottom: 0.2rem;
+      position: fixed;
+      z-index: 20;
+      top: 50%;
+      left: calc(((100vw - 44rem) / 2 - var(--cabinet-w)) / 2);
+      width: var(--cabinet-w);
+      height: calc(var(--cabinet-w) * 1.9);
+      translate: 0 -50%;
+      opacity: 0;
+      transition: opacity var(--dur-base) ease;
+    }
+    .cabinet[data-cabinet="live"] {
+      opacity: 1;
     }
     .cabinet canvas {
       display: block;
@@ -425,6 +438,12 @@
     .cabinet[data-pointer="drawer"] {
       cursor: pointer;
     }
+  }
+  /* A cabinet drawer under the pointer marks its real tab, so it is plain which one it stands for. */
+  .drawer[data-cabinet-hover] > .drawer-tab {
+    outline: 2px dashed var(--color-blue-pen);
+    outline-offset: -5px;
+    background-color: rgb(255 229 102 / 0.3);
   }
   /* A rubber stamp striking the page. */
   .stamp {

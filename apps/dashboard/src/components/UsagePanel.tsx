@@ -75,7 +75,9 @@ function Meter({ api }: UsagePanelProps) {
       id="usage"
       title="today’s allowance"
       summary={summary}
+      label="allowance"
       tag={query.data === undefined ? '…' : `${percentUsed(query.data)}%`}
+      folders={query.data === undefined ? 0 : Math.round((percentUsed(query.data) / 100) * 6)}
       defaultOpen
     >
       <section aria-labelledby="usage-title">
