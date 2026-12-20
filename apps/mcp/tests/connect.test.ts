@@ -1,6 +1,7 @@
 import {
   BOOST_MULTIPLIER,
   decryptKey,
+  FileLinksRepository,
   type MasterKeyring,
   TenantsRepository,
   USAGE_DAILY_CAP,
@@ -1213,6 +1214,33 @@ describe('access tokens for agents that cannot complete OAuth (issue #83)', () =
     const left = await db().prepare('SELECT id FROM tenant_tokens WHERE tenant_id = ?').bind(tenantId).all();
     expect(left.results).toHaveLength(1);
     expect(left.results[0]?.id).toBeNull();
+  });
+
+  it("disconnecting also deletes the tenant's download links, and only that tenant's", async () => {
+    const mine = await connectedAccount('link-owner');
+    const other = await connectedAccount('link-bystander', OTHER_SESSION);
+    const links = new FileLinksRepository(db());
+    const now = Date.now();
+    for (const [tenantId, hash] of [
+      [mine.tenantId, 'mine-1'],
+      [mine.tenantId, 'mine-2'],
+      [other.tenantId, 'theirs'],
+    ] as const) {
+      await links.create({
+        tokenHash: hash,
+        tenantId,
+        objectKey: `tenants/${tenantId}/pdfs/x.pdf`,
+        filename: 'x.pdf',
+        now,
+      });
+    }
+
+    expect(
+      (await worker.fetch(connectRequest('/connect/disconnect', LIVE_SESSION, 'POST'), mine.env, CTX)).status,
+    ).toBe(200);
+
+    const left = await db().prepare('SELECT token_hash FROM file_links').all<{ token_hash: string }>();
+    expect(left.results.map((row) => row.token_hash)).toEqual(['theirs']);
   });
 
   it('does not list a hand-provisioned token or count it against the five', async () => {

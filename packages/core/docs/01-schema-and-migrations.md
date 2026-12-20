@@ -40,3 +40,7 @@ Until a real database exists, the placeholder `database_id` in the app's `wrangl
 ## `0010_access_tokens.sql`: self-service access tokens
 
 `tenant_tokens` gains `id` (public, random, unique where set), `label` and `last_used_at` (epoch milliseconds). A row with a NULL `id` is a hand-provisioned pilot token and is never listed, counted or revoked by the dashboard; a row with an `id` is an access token a signed-in person made for an assistant that cannot complete OAuth (issue #83). The token is never stored, only its SHA-256. There is no expiry column: a token lasts until it is revoked, and revoking deletes the row. The behaviour is owned by `apps/mcp` (see its `AGENTS.md`); this file records only the schema. Not idempotent, like the rest.
+
+## `0011_file_links.sql`: download links
+
+`file_links` maps the SHA-256 of an opaque `zmcpf_` token to one tenant's one stored object (`object_key`, `filename`) and an `expires_at` in epoch milliseconds, ten minutes after it was made (issue #90). The token is never stored. Expired rows are deleted when a new link is made and, with the rest of the tenant's links, on disconnect; there is no job. `tenant_id` has no foreign key. The behaviour is owned by `apps/mcp` (see its `AGENTS.md`); this file records only the schema. Not idempotent, like the rest.
