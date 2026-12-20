@@ -38,18 +38,18 @@ Every workspace carries its own `AGENTS.md`, and that file owns the rules its co
 
 Run from the repository root.
 
-| Command                       | Purpose                                                                                |
-| ----------------------------- | -------------------------------------------------------------------------------------- |
-| `bun install`                 | Install every workspace from the single root lockfile                                  |
-| `bun run dev`                 | Local MCP Worker on http://127.0.0.1:8787                                              |
-| `bun run --cwd apps/auth dev` | Local authorization server on http://127.0.0.1:8788                                    |
-| `bun run test`                | Vitest inside the real Workers runtime (workerd), ~1s                                  |
-| `bun run lint`                | Biome lint + format check across every workspace (`bun run lint:fix` applies fixes)    |
-| `bun run typecheck`           | `tsc --noEmit` for every workspace                                                     |
-| `bun run check`               | typecheck + lint + tests + the onboarding map and link checks                          |
-| `bun run verify`              | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`)  |
-| `bun run verify:write`        | Create/update/trash/restore/delete round trip; opt-in, one library at a time           |
-| `bun run deploy`              | Publish the MCP Worker to Cloudflare; CI runs this on `main`, so do not run it by hand |
+| Command                       | Purpose                                                                                                                                |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `bun install`                 | Install every workspace from the single root lockfile                                                                                  |
+| `bun run dev`                 | Local MCP Worker on http://127.0.0.1:8787                                                                                              |
+| `bun run --cwd apps/auth dev` | Local authorization server on http://127.0.0.1:8788                                                                                    |
+| `bun run test`                | Vitest inside the real Workers runtime (workerd), ~1s                                                                                  |
+| `bun run lint`                | Biome lint + format check across every workspace (`bun run lint:fix` applies fixes)                                                    |
+| `bun run typecheck`           | `tsc --noEmit` for every workspace                                                                                                     |
+| `bun run check`               | typecheck + lint + tests + the onboarding map and link checks                                                                          |
+| `bun run verify`              | End-to-end MCP checks against a live endpoint (a local `TENANCY_MODE=off` run: the production host no longer accepts the shared token) |
+| `bun run verify:write`        | Create/update/trash/restore/delete round trip; opt-in, one library at a time                                                           |
+| `bun run deploy`              | Publish the MCP Worker to Cloudflare; CI runs this on `main`, so do not run it by hand                                                 |
 
 The rules that make those checks meaningful are in the workspace that enforces them: `apps/mcp/AGENTS.md` for the Worker contract, `apps/auth/AGENTS.md` for the authorization server and its separation from Zotero, `packages/core/AGENTS.md` for the shared layer.
 

@@ -11,7 +11,7 @@ The rule the whole page rests on: **`apps/mcp` imports `@zmcp/core`; `packages/c
 | The app's only import of the shared package | `apps/mcp/src/zotero.ts:11` — `import { type ReachAccess, type ReachGroup, resolveReach } from '@zmcp/core'`                                                                            |
 | The package's export surface                | `packages/core/src/index.ts` — `export * from './crypto'`, `'./reach'`, `'./tenants'`                                                                                                   |
 | Where an access enters the request path     | `apps/mcp/src/mcp.ts:191` — `access ?? singleTenantAccess(env)`: a handler is handed an access when one exists, and falls back to the single-tenant credential from configuration today |
-| Bearer auth, unchanged since the start      | `apps/mcp/src/index.ts:54` — `MCP_AUTH_TOKEN`, one token for the whole deployment                                                                                                       |
+| Bearer auth, unchanged since the start      | `apps/mcp/src/index.ts` — `MCP_AUTH_TOKEN`, the shared operator token: retired in production (`TENANCY_MODE=on`), read only by the local `off` mode                                     |
 | Who runs first                              | Root `bun run check` runs core's typecheck and suite, then the app's, because the app follows those imports                                                                             |
 
 `crypto` and `tenants` are exported and fully tested in `packages/core/tests`, but no app code calls them yet: the Worker's credential path still reads the single-tenant key. That is the state of the seam, not a defect — the tenant gate is what makes them used.

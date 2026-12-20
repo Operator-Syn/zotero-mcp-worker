@@ -4,7 +4,8 @@
  *
  * Required secrets are never stored here:
  *   wrangler secret put ZOTERO_API_KEY    (from https://www.zotero.org/settings/keys)
- *   wrangler secret put MCP_AUTH_TOKEN    (openssl rand -hex 32)
+ *   (MCP_AUTH_TOKEN, the shared operator token, is retired in production; set it only
+ *   for a local TENANCY_MODE=off run, in .dev.vars)
  *   wrangler secret put RENDER_TOKEN      (the page renderer's shared secret)
  *   wrangler secret put ZOTERO_KEYRING    (JSON object: key version -> base64 32-byte secret)
  */
@@ -89,11 +90,12 @@
     // prefix, and never a substitute for a group's own id.
     "ZOTERO_USER_ID": "",
     "DEFAULT_STYLE": "apa",
-    // The tenant gate. "off" (or unset) is today's single-tenant deployment and
-    // its rollback path; "on" authenticates every request to a tenant principal
-    // and stops MCP_AUTH_TOKEN from authenticating anything. Any other value is
-    // a 500: a typo must never fall back to the shared token and key.
-    "TENANCY_MODE": "off",
+    // The tenant gate. "on" authenticates every request to a tenant principal;
+    // production runs on it and the shared operator token (MCP_AUTH_TOKEN) is
+    // retired. "off" survives only for local development and fails closed with
+    // a 500 when no token is set. Any other value is a 500: a typo must never
+    // fall back to the shared token and key.
+    "TENANCY_MODE": "on",
     // Write support. Set ZOTERO_WRITE_ENABLED to "false" (the string, not the
     // boolean) to restore read-only behaviour across every reachable library;
     // that is a supported state, not an error. ZOTERO_MAX_BATCH must not exceed
@@ -112,6 +114,6 @@
     // RENDER_TOKEN is the renderer's shared secret (`X-Render-Token`), issued by
     // the renderer's deployment. It is not a Zotero credential and is never
     // logged or returned.
-    "required": ["ZOTERO_API_KEY", "MCP_AUTH_TOKEN", "RENDER_TOKEN", "ZOTERO_KEYRING"]
+    "required": ["ZOTERO_API_KEY", "RENDER_TOKEN", "ZOTERO_KEYRING"]
   }
 }

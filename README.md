@@ -91,7 +91,6 @@ cp .dev.vars.example apps/mcp/.dev.vars    # for local dev, then edit
 cd apps/mcp                                 # wrangler reads this workspace's config and .dev.vars
 bunx wrangler login                         # once
 bunx wrangler secret put ZOTERO_API_KEY
-bunx wrangler secret put MCP_AUTH_TOKEN   # openssl rand -hex 32
 bunx wrangler secret put RENDER_TOKEN     # the page renderer's X-Render-Token
 ```
 
@@ -147,7 +146,7 @@ Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~
 
 Merging a change to `apps/mcp` or `packages/core` into `main` publishes the Worker: `.github/workflows/mcp.yml` runs the checks, deploys, and then confirms the live host answers `401` on `/mcp` without a credential. `main` is protected, so the change arrives as a pull request (see the root `AGENTS.md`). `bun run deploy` is what that workflow runs; it is not a step to repeat by hand.
 
-The Worker is published at `https://zotero-mcp.syn-forge.com` — its custom domain, and the only endpoint to configure anywhere. The production `*.workers.dev` hostname is kept alive solely as a 308 redirect to it, so an old link still lands correctly, and preview URLs are deliberately not redirected. `GET /health` is unauthenticated and returns `{"ok":true}`; everything else needs the bearer token. An authenticated `GET /health` also reports the default library as `{"library":{"type","id"}}`, which is what the write script reads before it touches anything.
+The Worker is published at `https://zotero-mcp.syn-forge.com` — its custom domain, and the only endpoint to configure anywhere. The production `*.workers.dev` hostname is kept alive solely as a 308 redirect to it, so an old link still lands correctly, and preview URLs are deliberately not redirected. `GET /health` is unauthenticated and returns liveness only; everything else needs an OAuth token issued by `auth.syn-forge.com` (a person signs in with Google, stores their own Zotero key on the dashboard, and the assistant is then given a token that names their tenant). Production runs with `TENANCY_MODE=on`; the shared operator token `MCP_AUTH_TOKEN` is retired there (issue #59).
 
 **Current deployment (2026-12-19):** `https://zotero-mcp.syn-forge.com` — Cloudflare account `97b3e2bcddc2e99261da9fb3fbf86587`, default library the thesis group `6767052`, version `591a6ead`. Verified live: `GET /health` `200` with a valid certificate, an authenticated `tools/list` returning 20 tools over the custom domain, and the `workers.dev` host answering `308` with `Location: https://zotero-mcp.syn-forge.com/…`.
 
@@ -157,18 +156,18 @@ On **claude.ai** (the connector belongs to your account, which is what Duet read
 
 1. Settings → **Connectors** → **Add custom connector**.
 2. URL: `https://zotero-mcp.syn-forge.com/mcp`
-3. Sign-in method: **API key** → send as `Authorization: Bearer <MCP_AUTH_TOKEN>`.
-4. Save, then ask Duet which tools it has from that connector. It should list the nineteen above, and `zotero_libraries` should show your own library plus every group the key can reach.
+3. Leave the sign-in method on **OAuth**. Claude opens a Google sign-in on `auth.syn-forge.com`; sign in with the same Google account you used on the dashboard (`https://dash.eisora.syn-forge.com`), where your Zotero key is stored, and approve the consent page.
+4. Save, then ask the assistant which tools it has from that connector. `zotero_libraries` should show your own library plus every group your key can reach. Your key is stored on the dashboard first; an account with no stored key is refused.
 
 ## Security notes
 
-- `MCP_AUTH_TOKEN` is required. Requests without it get `401`; if the secret is missing entirely the Worker returns `500` rather than serving the libraries to everyone.
+- Every request needs a credential. With none, `/mcp` answers `401` with the OAuth challenge; the shared operator token no longer authenticates anything in production. `TENANCY_MODE=off`, kept only for local development, answers `500` when no token is set rather than serving a library to everyone.
 - **The Zotero key now needs write scope on every library you expose, and that is a bigger blast radius than one library.** A leaked token no longer just reads: it can rewrite and permanently delete records in every group the key can reach, and `zotero_libraries` will tell it exactly which those are. Grant write only where you mean it.
 - Permanent delete cannot be undone. Keep `zotero_delete_item` behind a client that shows you the confirmation it requires, and prefer `zotero_trash_item` for anything you might want back.
 - For anything you only want to read, set `ZOTERO_WRITE_ENABLED="false"`. The switch is global — it covers every library the Worker can reach, and no `library` argument narrows it — so it is the right setting when the key can reach a group whose records must not change.
-- The endpoint is public: the custom domain has no access control of its own, only the bearer token, so treat that token like a password and rotate it with `wrangler secret put` if it is ever exposed.
+- The endpoint is public: the custom domain has no access control of its own, only the OAuth token, so a person revokes an assistant's access by disconnecting their key on the dashboard.
 - A shared group library is visible to every collaborator on it; anyone holding the token reads all of it, and can now change it, along with every other writable group the key reaches.
-- `ZOTERO_API_KEY` and `MCP_AUTH_TOKEN` live only in Worker secrets. `.dev.vars` is gitignored.
+- `ZOTERO_API_KEY` and the keyring live only in Worker secrets. `.dev.vars` is gitignored.
 
 ## Layout
 

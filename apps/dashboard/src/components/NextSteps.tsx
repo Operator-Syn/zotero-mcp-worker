@@ -20,8 +20,8 @@ export function NextSteps({ address }: NextStepsProps) {
         what to do next
       </h2>
       <p className="mt-4 max-w-xl text-[1.05rem] text-ink">
-        Not open yet. Your key is stored, but an assistant cannot use it until the service opens. These are the steps
-        for then.
+        Your key is stored. To let an assistant read your library, give it the address below and sign in with the same
+        Google account.
       </p>
 
       <ol className="mt-6 max-w-xl list-decimal space-y-6 pl-6 text-[1.05rem] marker:font-bold marker:text-blue-pen">

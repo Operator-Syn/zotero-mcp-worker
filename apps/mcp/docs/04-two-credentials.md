@@ -14,7 +14,7 @@ decided before the gate runs, and the gate's refusals are the same either way.
 The tenant bearer token is the hand-provisioned pilot credential and is
 deliberately unchanged: the isolation suite and `verify:isolation` depend on
 its exact refusals. Removing it is M3's work, not this Worker's. The operator
-token never names a tenant, and in `TENANCY_MODE=on` it authenticates nothing.
+token never names a tenant, and in `TENANCY_MODE=on` it authenticates nothing; production runs `on` and no longer holds the secret.
 
 ## Which credential answers
 

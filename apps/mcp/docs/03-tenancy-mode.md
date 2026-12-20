@@ -1,6 +1,6 @@
 # Tenant mode: object keys, write gates and the isolation suite
 
-`TENANCY_MODE=off` (the default) runs the single-tenant deployment on the operator's key. `TENANCY_MODE=on` makes every request carry its own tenant: the bearer token identifies the tenant, its stored Zotero key is decrypted for that request only, and a `library` argument resolves against that key's reachable set and nothing else. This page states what differs where a caller or an operator can see it; the binding rules live in `apps/mcp/AGENTS.md` and `packages/core/AGENTS.md`.
+`TENANCY_MODE=on` is production (since issue #59). `TENANCY_MODE=off`, the code default and a local-development mode, runs the single-tenant deployment on the operator's key and fails closed without `MCP_AUTH_TOKEN`. `TENANCY_MODE=on` makes every request carry its own tenant: the bearer token identifies the tenant, its stored Zotero key is decrypted for that request only, and a `library` argument resolves against that key's reachable set and nothing else. This page states what differs where a caller or an operator can see it; the binding rules live in `apps/mcp/AGENTS.md` and `packages/core/AGENTS.md`.
 
 ## R2 object keys
 

@@ -5,23 +5,23 @@ The deployed Worker: twenty MCP tools over a Zotero library, stateless Streamabl
 ## Before you change anything
 
 - Run `bunx wrangler types` after editing bindings in `wrangler.jsonc`, so `worker-configuration.d.ts` matches reality. Secrets are declared in `src/env.d.ts` because generation order would otherwise decide whether they typecheck.
-- `secrets.required` names `ZOTERO_API_KEY`, `MCP_AUTH_TOKEN`, `RENDER_TOKEN` and `ZOTERO_KEYRING`. The keyring is required because this Worker both decrypts a tenant's credential for the gate and encrypts a newly pasted key for Connect; a deployment without it refuses those paths rather than falling back.
+- `secrets.required` names `ZOTERO_API_KEY`, `RENDER_TOKEN` and `ZOTERO_KEYRING`. `MCP_AUTH_TOKEN`, the shared operator token, is retired in production (`TENANCY_MODE=on`, issue #59) and optional in the types; only the local `TENANCY_MODE=off` mode reads it, and removing that mode with its tests and verify scripts is a follow-up. The keyring is required because this Worker both decrypts a tenant's credential for the gate and encrypts a newly pasted key for Connect; a deployment without it refuses those paths rather than falling back.
 
 ## Commands
 
 Run from this directory, or through the root scripts that delegate here.
 
-| Command                | Purpose                                                                               |
-| ---------------------- | ------------------------------------------------------------------------------------- |
-| `bun run dev`          | Local Worker on http://127.0.0.1:8787                                                 |
-| `bun run test`         | Vitest inside the real Workers runtime (workerd), ~1s                                 |
-| `bun run lint`         | Biome lint + format check for this workspace (`bun run lint:fix` applies fixes)       |
-| `bun run typecheck`    | `tsc --noEmit`                                                                        |
-| `bun run check`        | typecheck + lint + tests                                                              |
-| `bun run verify`       | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
-| `bun run verify:write` | Create/update/trash/restore/delete round trip; opt-in, one library at a time          |
-| `bun run cf-typegen`   | Regenerate `worker-configuration.d.ts`                                                |
-| `bun run deploy`       | Publish this Worker to Cloudflare; `mcp.yml` runs it on `main`                        |
+| Command                | Purpose                                                                                                                                |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `bun run dev`          | Local Worker on http://127.0.0.1:8787                                                                                                  |
+| `bun run test`         | Vitest inside the real Workers runtime (workerd), ~1s                                                                                  |
+| `bun run lint`         | Biome lint + format check for this workspace (`bun run lint:fix` applies fixes)                                                        |
+| `bun run typecheck`    | `tsc --noEmit`                                                                                                                         |
+| `bun run check`        | typecheck + lint + tests                                                                                                               |
+| `bun run verify`       | End-to-end MCP checks against a live endpoint (a local `TENANCY_MODE=off` run: the production host no longer accepts the shared token) |
+| `bun run verify:write` | Create/update/trash/restore/delete round trip; opt-in, one library at a time                                                           |
+| `bun run cf-typegen`   | Regenerate `worker-configuration.d.ts`                                                                                                 |
+| `bun run deploy`       | Publish this Worker to Cloudflare; `mcp.yml` runs it on `main`                                                                         |
 
 ## Invariants
 
@@ -34,7 +34,7 @@ Run from this directory, or through the root scripts that delegate here.
 - **Permanent delete is never the default.** `DELETE /items/<key>` is unrecoverable: afterwards the item is absent from the library, from `?includeTrashed=1` and from `/items/trash`. Trash (`PATCH {"deleted": 1}`, reversible with `{"deleted": 0}`) is the normal removal, so `zotero_delete_item` and `zotero_delete_collection` require a `confirm` argument that must match the target exactly, and refusing a mismatch is a pass, not a bug.
 - **A write is not done until it has been read back.** Success means a subsequent `GET` of the affected object shows the change, not that the write call returned `200`.
 - **Writes can be switched off.** `ZOTERO_WRITE_ENABLED="false"` is a supported state, not a misconfiguration: the twelve read tools keep working and every write tool refuses. It is the one switch that is global — the `library` argument cannot narrow it — so a deployment whose key reaches a shared group library belongs in that state unless every caller is trusted with that group.
-- **Fail closed.** A missing `MCP_AUTH_TOKEN` returns `500`; it must never mean an unauthenticated server.
+- **Fail closed.** With `TENANCY_MODE=off`, a missing `MCP_AUTH_TOKEN` returns `500`; it must never mean an unauthenticated server. With `TENANCY_MODE=on`, a request with no credential or an unknown one is `401`, and the operator token never names a tenant.
 - **A tenant's daily cap is consumed at admission; the deployment credential is not capped.** `continueWithTenant` charges one request before `tenantReach` and before any tool runs: a request containing `zotero_pdf_pages` costs the render weight, every other admitted tool call costs one read. A refusal is `429` with `{"error", "code": "daily_cap", "resetAt"}` and `Retry-After` in whole seconds to that instant; it reaches neither Zotero nor the renderer, and no tool handler charges again. The operator's shared token names no tenant and is deliberately never charged — capping it would let one mis-set counter take the deployment down.
 - **The charge follows the request, not the work it does.** A page request served entirely from the R2 cache costs the same render weight as one that runs poppler, and takes the same render slot and queue place, because the amount is decided from the request's shape before anything upstream is touched. Do not add a refund, a cheaper weight for a hit, or a top-up inside the handler: the refusal has to be the cheap step, and a price that drops when the cache is warm is a price a caller can farm by asking for the pages that are already warm. A cheaper cached weight was considered and rejected on 2026-12-21, so a later reader who notices the apparent overcharge is looking at the price, not a bug.
 - **At most four renders are in flight per tenant, and that refusal is not the daily cap.** `continueWithTenant` reserves a slot from `RENDER_GATE` (`src/rendergate.ts`, one Durable Object per tenant at `idFromName(tenant.id)`) **before** it charges the daily counter and before any Zotero request; `index.ts` releases it in a `finally` at the dispatch boundary, and the gate returns it on every refusal after the acquire. A refusal is `503` with `{"error", "code": "render_concurrency"}` and `Retry-After: 1`, distinct from the cap's `429`/`daily_cap`: the cap lifts at the day boundary, the queue in seconds. A slot abandoned by a killed Worker is reclaimed by the alarm after `RENDER_SLOT_TTL_MS` (120s: the 90s render bound plus 30s for the record and file requests). The operator's shared token names no tenant and is uncapped here too.
