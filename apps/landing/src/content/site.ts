@@ -12,6 +12,11 @@ export const INTEREST_LIST_ACTION: string | null = null;
 export const PRODUCT_NAME = 'Eisora';
 export const PRODUCT_HOST = 'eisora.syn-forge.com';
 
+/** The homepage's title and description: the tab, the search result and the share card all say these words. */
+export const SITE_TITLE = `${PRODUCT_NAME}: give your advisor the source before they ask`;
+export const SITE_DESCRIPTION =
+  'Connect your Zotero library to your AI assistant. It finds the paper, reads the record and builds the citation. Not open yet: join the interest list.';
+
 export const SECTIONS = [
   { id: 'draft', label: 'The draft' },
   { id: 'how', label: 'How it reads' },
