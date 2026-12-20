@@ -7,8 +7,10 @@ two contradictory rules at once. That happened once here: a design document was
 committed with `<<<<<<< HEAD` in it and every gate stayed green.
 
 Scans the given roots (default: the repository root) for the seven-character
-marker at the start of a line, in files git tracks. Skips .git, node_modules and
-any directory named dist or coverage so the check stays fast.
+marker at the start of a line. Every text file under the roots is read, tracked
+or not: an unfinished resolution is still worth stopping before it is staged.
+Skips .git, node_modules and any directory named dist or coverage so the check
+stays fast.
 
 Usage:
     python check_conflict_markers.py [root ...]
@@ -23,7 +25,12 @@ from pathlib import Path
 from typing import Iterator
 
 SKIP_DIRS = {".git", "node_modules", "dist", "coverage", ".wrangler", ".work"}
-SUFFIXES = {".md", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".json", ".jsonc", ".yml", ".yaml", ".toml", ".css"}
+SUFFIXES = {
+    ".md", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".json", ".jsonc", ".yml", ".yaml", ".toml",
+    ".css", ".sh", ".html", ".txt", ".csv", ".svg", ".sql",
+}
+# Dotfiles carry no suffix, and one of them is worth scanning like any other.
+NAMES = {".gitignore", ".gitattributes", ".dev.vars.example", ".editorconfig"}
 
 
 def text_files(roots: list[Path]) -> Iterator[Path]:
@@ -37,7 +44,7 @@ def text_files(roots: list[Path]) -> Iterator[Path]:
             yield root
             continue
         for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.suffix not in SUFFIXES:
+            if not path.is_file() or (path.suffix not in SUFFIXES and path.name not in NAMES):
                 continue
             if any(part in SKIP_DIRS for part in path.parts):
                 continue
