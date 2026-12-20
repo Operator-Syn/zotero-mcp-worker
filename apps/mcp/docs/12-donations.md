@@ -99,8 +99,10 @@ The reference is the whole grant. Both `detail.reference` and `detail.memo` are 
 `eisora-tenant:<tenant id>`; an invoice created without it is a donation that grants
 nothing - PayPal records the money, the webhook answers
 `ignored:missing_tenant_reference`, and the tenant's limits do not move. The invoice
-id is taken from the create response's `self` link (`links[].href`); PayPal sends no
-top-level `id`, so a reader expecting one finds nothing.
+id is taken from the create response's `self` link (`links[].href`, or the bare
+`{"rel":"self","href":...}` object measured from the sandbox); PayPal sends no top-level `id`,
+so a reader expecting one finds nothing. Both the script and the route parse that answer with
+`invoiceIdFrom` and `recipientViewUrl` in `apps/mcp/src/paypal.ts`, so the two cannot drift.
 
 `PAYPAL_API_BASE` decides which PayPal the script talks to, and the printed line says
 which. Live creates a real invoice that a real person pays: only run it against
@@ -112,6 +114,55 @@ mark a live invoice paid.
 The script mints its token with `POST /v1/oauth2/token`, a form-encoded
 `grant_type=client_credentials` body and the client id/secret in HTTP Basic; a JSON
 body is rejected `400 invalid_client`. Neither the secret nor the token is printed.
+
+## Donating from a signed-in session
+
+`POST /connect/donate` is the dashboard's donation entry point. Its body is one field:
+
+```json
+{ "amount": "25.00" }
+```
+
+The tenant and the email are not in the body, by design. The route resolves the account from
+the same `connect_session` cookie the rest of `/connect` uses
+(`AUTH.validateConnectSession`), reads the tenant with the tenant gate's lookup and the address
+from `accounts.email`, and puts those into the invoice. A body carrying an `email` or a `tenant`
+is **ignored, not honoured**, and never reaches PayPal: an endpoint that mails a PayPal invoice
+to an arbitrary address on a stranger's click is a spam cannon wearing the business name.
+
+`amount` is a plain decimal with at most two fractional digits, between `DONATION_MIN_AMOUNT`
+(`5.00`) and `DONATION_MAX_AMOUNT` (`500.00`), compared as integers in millionths, never as
+floats. Anything else — a number, an exponent, a sign, a third decimal place, an amount under
+the floor or over the ceiling — is `422` with `{"error": "..."}`. The payload comes from
+`donationInvoice` in `@zmcp/core`, so `detail.reference` carries `eisora-tenant:<tenant id>`,
+the same field the webhook reads.
+
+The answer is the invoice, its amount, and the URL the donor pays at:
+
+```json
+{
+  "invoiceId": "INV2-...",
+  "amount": "25.00",
+  "payUrl": "https://www.sandbox.paypal.com/invoice/p/#...",
+  "reused": false
+}
+```
+
+`payUrl` is read back from the invoice (`detail.metadata.recipient_view_url`, or a `payer-view`
+link): the create and send answers do not carry it. An invoice the customer cannot reach is a
+failure, so no payer URL is `502`. Any PayPal failure is `502` with
+`{"error": "paypal_unavailable"}`, and PayPal's `debug_id` is logged — never the token, never the
+response body.
+
+The send is recorded in `donation_invoices` (migration `0011`) **after** PayPal confirms it. A
+crash between the two leaves an invoice the payer received and no row — never a row for an
+invoice PayPal never made. If the tenant already has a `pending` row with the same amount
+created within `DONATION_RESUME_WINDOW_MS` (15 minutes), the route reads that invoice back and
+answers it with `reused: true` instead of creating another, so a double-click is one invoice.
+
+This route grants nothing. The boost is still extended only by `POST /paypal/webhook` when a
+fully paid invoice arrives, and the webhook does not write `donation_invoices` in this slice.
+The table exists so a later slice can mark a row `paid` from the event.
 
 ## Idempotency
 

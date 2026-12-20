@@ -21,8 +21,14 @@ import {
   ACCESS_TOKEN_LIMIT,
   AuditRepository,
   allowedDashboardOrigin,
+  DONATION_MAX_AMOUNT,
+  DONATION_MIN_AMOUNT,
+  DONATION_RESUME_WINDOW_MS,
+  DonationInvoiceRepository,
   dashboardPreflight,
   decryptKey,
+  donationAmountAccepted,
+  donationInvoice,
   effectiveLimits,
   encryptKey,
   FileLinksRepository,
@@ -35,6 +41,7 @@ import {
   usageToday,
   withDashboardCors,
 } from '@zmcp/core';
+import { accessToken, createInvoice, PayPalError, readInvoice, recipientViewUrl, sendInvoice } from './paypal';
 import { parseKeyring, sha256Hex } from './principal';
 import { deleteTenantCopies, tenantNamespace } from './retention';
 
@@ -53,6 +60,13 @@ const KEY_SHAPE = /^[A-Za-z0-9]{1,128}$/;
 const TENANT_ID_BY_ACCOUNT = `
   SELECT id FROM tenants WHERE account_id = ? ORDER BY created_at ASC, id ASC LIMIT 1
 `;
+
+/**
+ * The address `POST /connect/donate` mails its invoice to. It comes from the
+ * account row, never from the request: an endpoint that sends a PayPal invoice
+ * to whatever address a body names is a spam cannon wearing the business name.
+ */
+const ACCOUNT_EMAIL = 'SELECT email FROM accounts WHERE id = ?';
 
 /** The authorization Worker's RPC surface for this module. */
 interface ConnectAuthBinding {
@@ -676,6 +690,98 @@ async function handleTokenRevoke(request: Request, env: Env): Promise<Response> 
   return json({ revoked: true });
 }
 
+/**
+ * `POST /connect/donate`: turn one signed-in click into one PayPal invoice
+ * naming the caller's own tenant, and answer the URL they pay at.
+ *
+ * The body is `{ "amount": "25.00" }` and nothing else. Tenant and email come
+ * from the session — the tenant resolved by the same lookup the tenant gate
+ * uses, the email from `accounts.email` — so a request carrying either is
+ * ignored rather than honoured. A double-click inside `DONATION_RESUME_WINDOW_MS`
+ * reads the pending invoice back and answers `reused: true`; PayPal sees one
+ * create.
+ *
+ * This route grants nothing. The boost still comes only from
+ * `POST /paypal/webhook`, which reads the `eisora-tenant:` reference off the
+ * invoice that was actually paid.
+ */
+async function handleDonate(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Send a JSON object with an "amount" field.' }, 400);
+  }
+
+  // Only `amount` is read. Anything else in the body — an email, a tenant — has
+  // no path into the invoice.
+  const amount = donationAmountAccepted(asRecord(body)?.amount);
+  if (amount === null) {
+    return json(
+      {
+        error: `Give an amount from ${DONATION_MIN_AMOUNT} to ${DONATION_MAX_AMOUNT} as a plain decimal with at most two fractional digits, for example 25.00.`,
+      },
+      422,
+    );
+  }
+
+  const tenant = await ensureTenant(env, accountId);
+  const account = await env.DB.prepare(ACCOUNT_EMAIL).bind(accountId).first<{ email: string | null }>();
+  const email = account?.email?.trim();
+  if (email === undefined || email === '') {
+    return json({ error: 'Your account has no email address. Sign in again to refresh it.' }, 422);
+  }
+
+  const invoices = new DonationInvoiceRepository(env.DB);
+  const now = Date.now();
+
+  try {
+    // Resume before create: the invoice already sent is the one intent. Its row
+    // is only ever written after a confirmed send, so it is safe to hand back.
+    const pending = await invoices.pendingFor(tenant.id, amount, now - DONATION_RESUME_WINDOW_MS);
+    if (pending !== null) {
+      const payUrl = recipientViewUrl(await readInvoice(env, pending.invoiceId));
+      if (payUrl === null) {
+        console.error(`donate: PayPal returned no payer URL for ${pending.invoiceId}`);
+        return json({ error: 'paypal_unavailable' }, 502);
+      }
+      return json({ invoiceId: pending.invoiceId, amount, payUrl, reused: true });
+    }
+
+    const token = await accessToken(env);
+    const invoiceNumber = `EISORA-${now.toString(36)}-${hex(crypto.getRandomValues(new Uint8Array(4)))}`;
+    const payload = donationInvoice({ tenantId: tenant.id, amount, email, invoiceNumber });
+    const invoiceId = await createInvoice(env, payload, token);
+    await sendInvoice(env, invoiceId, token);
+
+    // The invoice is sent before it is recorded: a crash between the two leaves
+    // an invoice the payer received and no row, never a row PayPal never made.
+    try {
+      await invoices.record({ invoiceId, tenantId: tenant.id, amount, createdAt: now });
+    } catch (failure) {
+      // The payer's invoice exists and works; failing the answer would only
+      // invite a retry that mails a second one.
+      console.error('donate: could not record the sent invoice', failure);
+    }
+
+    const payUrl = recipientViewUrl(await readInvoice(env, invoiceId, token));
+    if (payUrl === null) {
+      console.error(`donate: PayPal returned no payer URL for ${invoiceId}`);
+      return json({ error: 'paypal_unavailable' }, 502);
+    }
+    return json({ invoiceId, amount, payUrl, reused: false });
+  } catch (error) {
+    if (!(error instanceof PayPalError)) throw error;
+    console.error('donate: paypal unavailable', error.status, error.debugId);
+    return json({ error: 'paypal_unavailable' }, 502);
+  }
+}
+
 async function handleDisconnect(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
 
@@ -753,6 +859,7 @@ const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
   '/connect/tokens': 'GET',
   '/connect/tokens/create': 'POST',
   '/connect/tokens/revoke': 'POST',
+  '/connect/donate': 'POST',
 };
 
 async function route(request: Request, env: Env): Promise<Response> {
@@ -774,6 +881,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleTokenCreate(request, env);
     case '/connect/tokens/revoke':
       return handleTokenRevoke(request, env);
+    case '/connect/donate':
+      return handleDonate(request, env);
     default:
       return textResponse(404, 'Not found');
   }
