@@ -371,6 +371,23 @@ describe('connect sign-in', () => {
     await expect(worker.validateConnectSession('unknown-session-id-0001')).resolves.toBeNull();
   });
 
+  it('endConnectSession makes a live id unknown at once, and ending it again or an unknown id is quiet', async () => {
+    const { sessionId, accountId } = await signIn();
+    const { sessionId: other, accountId: otherAccount } = await signIn();
+    await expect(worker.validateConnectSession(sessionId)).resolves.toEqual({ accountId });
+
+    await worker.endConnectSession(sessionId);
+
+    await expect(worker.validateConnectSession(sessionId)).resolves.toBeNull();
+    expect(await env.OAUTH_KV.get(`connect_session:${sessionId}`)).toBeNull();
+    // Another person's session is not touched.
+    await expect(worker.validateConnectSession(other)).resolves.toEqual({ accountId: otherAccount });
+
+    await expect(worker.endConnectSession(sessionId)).resolves.toBeUndefined();
+    await expect(worker.endConnectSession('unknown-session-id-0001')).resolves.toBeUndefined();
+    await expect(worker.endConnectSession('../not a session id')).resolves.toBeUndefined();
+  });
+
   it('completes a valid sign-in and sets the session cookie', async () => {
     const { cookie, sessionId, accountId, destination } = await signIn();
     expect(destination).toBe(DASHBOARD_CONNECT);
