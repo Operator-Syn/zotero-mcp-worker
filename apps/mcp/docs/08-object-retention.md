@@ -21,6 +21,17 @@ rule is the backstop behind both.
 This makes the promise independent of the bucket's configuration: even with the lifecycle
 rule disabled, no tool serves a copy past seven days.
 
+## The page cache
+
+`zotero_pdf_pages` is a read-through cache over the same read path. Each requested page is
+looked up under its own key and is reusable when it is unexpired and was rendered at the
+requested dpi. A full hit is served from R2 with no Zotero file fetch and no render. A
+partial hit downloads the PDF once and asks the renderer for only the missing pages; the
+stored pages are neither rendered nor rewritten, and the answer marks each page `(stored)`
+or `(rendered)`. The cost of a partial hit is one file download and one render slot,
+sized by the missing pages alone. If the download or the render fails the call fails and
+the stored pages stay as they were.
+
 ## Disconnect
 
 `POST /connect/disconnect` deletes every object under the tenant's own prefix
