@@ -19,6 +19,25 @@ export const OVERHANG_PX = 3;
 export const KNOB_PX = 7.5;
 /** How far down the page the reader must be for the contract to be tied shut. */
 export const SEAL_AT = 0.97;
+/**
+ * The turned finial on each spindle end, as (radius, distance along the spindle) in units of the ball's radius. Its source
+ * is `assets/sculta/finial.sculta`, and `tests/contract.test.ts` fails if the two disagree.
+ */
+export const FINIAL_PROFILE: readonly (readonly [number, number])[] = [
+  [0.42, 0],
+  [0.42, 0.18],
+  [0.62, 0.26],
+  [0.74, 0.46],
+  [0.62, 0.66],
+  [0.4, 0.76],
+  [0.44, 0.88],
+  [0.8, 1.06],
+  [1.0, 1.36],
+  [0.94, 1.66],
+  [0.66, 1.92],
+  [0.28, 2.04],
+  [0, 2.08],
+];
 /** A scroll narrower than this is not drawn: there is no room for it and the page is the plain page. */
 export const MIN_WIDTH_PX = 120;
 

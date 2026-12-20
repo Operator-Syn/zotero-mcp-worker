@@ -1,0 +1,8 @@
+# The turned finial on each end of the contents scroll's spindles (apps/landing/src/three/contract.ts).
+# A neck, a bead, a cove, a ball and a small point, turned about the spindle's axis.
+# Each point is (radius, distance along the spindle), in units of the ball's radius. An open profile closes to the axis.
+# tests/contract.test.ts reads the points on the `revolve` line below and fails if they differ from
+# FINIAL_PROFILE in src/lib/contract.ts: change both, or neither.
+finial = revolve([(0.42,0),(0.42,0.18),(0.62,0.26),(0.74,0.46),(0.62,0.66),(0.4,0.76),(0.44,0.88),(0.8,1.06),(1,1.36),(0.94,1.66),(0.66,1.92),(0.28,2.04),(0,2.08)], segs=48)
+  | smooth(angle=60)
+  | mat("walnut", color=(0.36,0.22,0.12), metallic=0.0, roughness=0.55)
