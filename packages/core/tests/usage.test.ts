@@ -266,6 +266,29 @@ describe('one pooled daily budget', () => {
     await expect(consumeUsage(db, TENANT_A, 'read', NOW, POOL)).resolves.toMatchObject({ allowed: false });
     await expect(rows(TENANT_A)).resolves.toEqual([{ day: '2026-12-19:render', weight: POOL.dailyCap }]);
   });
+
+  it('case 6: a render refused short of the cap leaves the meter short of it, never at it', async () => {
+    // The base cap, because this is the case a threshold alert gets wrong: 9,995 + 20 > 10,000, so
+    // the refusal arrives with the pool five short of the cap and `remaining` of 5.
+    const limits = { ...BASE_LIMITS };
+    await repository().incrementUsage(TENANT_A, limits.dailyCap - 5, NOW, 'read');
+
+    await expect(consumeUsage(db, TENANT_A, 'render', NOW, limits)).resolves.toMatchObject({
+      allowed: false,
+      kind: 'render',
+      weight: USAGE_RENDER_WEIGHT,
+    });
+
+    const meter = await usageToday(db, TENANT_A, NOW);
+    const used = meter.readCalls + meter.renderUnits;
+    expect(used).toBe(limits.dailyCap - 5);
+    // Never over the cap — the issue's "not 120%" — and the share still rounds to 100%.
+    expect(used).toBeLessThan(limits.dailyCap);
+    expect(used / limits.dailyCap).toBeGreaterThan(0.99);
+    // The invariant a threshold has to use is this one; `used === limit` is false here, which is why
+    // #113/#115/#116 must not be built on equality.
+    expect(used + USAGE_RENDER_WEIGHT).toBeGreaterThan(limits.dailyCap);
+  });
 });
 
 describe('the approved caps', () => {

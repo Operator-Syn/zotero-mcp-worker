@@ -48,9 +48,14 @@ renders; the `<day>` and `<day>:render` rows exist only so this route can report
 
 What a customer sees follows from that, and it is the property #114 asked for:
 
-- **A refusal is exactly 100%.** When a charge is turned away, `used === limit`. The share can never
-  pass 100% with nothing refused, and a tenant refused on one kind cannot be told there is room on the
-  other, because there is only one allowance and it is spent.
+- **A refusal lands within one charge of the cap, and the share rounds to 100%.** The guard turns a
+  charge away when the pool cannot take its weight (`used + weight > limit`), so at a refusal `used`
+  sits in `(limit - weight, limit]`: exactly the cap after a read, and up to 19 read-equivalents short
+  of it after a render at the base cap (9,981 to 10,000, or 99.81% to 100%). The share therefore rounds
+  to 100% and `remaining` is always smaller than the charge that was refused. **The invariant is
+  `remaining < weight`, not `used === limit`** — a threshold alert written as equality never fires on
+  a render refusal (#113, #115, #116). What cannot happen either way is a share past 100% with
+  nothing refused, or a tenant refused on one kind being told there is room on the other.
 - **The two counters are a breakdown, not two budgets.** `readCalls` and `pages` still say which kind
   is eating the day — a page costs `USAGE_RENDER_WEIGHT` read-equivalents — and `pagesRemaining` still
   answers whether another scan fits.

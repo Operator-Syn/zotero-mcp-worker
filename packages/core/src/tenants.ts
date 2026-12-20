@@ -232,8 +232,13 @@ export interface UsageAllowed {
   kind: UsageKind;
   /**
    * The pool after this charge, in read-equivalents: both rows for the day added
-   * together, not this charge's own row. So at the moment a charge is refused,
-   * `used` reads exactly `limit` — never above it.
+   * together, not this charge's own row. Never above `limit`.
+   *
+   * A refusal happens when the pool cannot take the charge's weight, so at a
+   * refusal the pool sits in `(limit - weight, limit]` — exactly `limit` for a
+   * read, up to 19 short of it for a render at the base cap. The share rounds to
+   * 100%; the invariant to code a threshold against is `remaining < weight`, not
+   * `used === limit`, which a render refusal would never satisfy.
    */
   used: number;
   /** The per-tenant daily cap, in read-equivalents. */
@@ -874,7 +879,12 @@ export class TenantsRepository {
       .run();
   }
 
-  /** Adds `weight` to the tenant's counter for one kind; returns the new total. */
+  /**
+   * Adds `weight` to the tenant's counter for one kind; returns the new total.
+   *
+   * A test shortcut, not a charge: it does not read the pool, so it can push a day past the cap.
+   * `consumeUsage` is the guarded path and the only one anything in production calls.
+   */
   async incrementUsage(
     tenantId: string,
     weight = 1,
