@@ -20,6 +20,11 @@ export const KNOB_PX = 7.5;
 /** How far down the page the reader must be for the contract to be tied shut. */
 export const SEAL_AT = 0.97;
 /**
+ * Once tied, the seal holds until the reader is this far up the page. Without the gap a reader hovering at the foot
+ * crossed the threshold again and again and the seal flickered on and off (`tipped` below).
+ */
+export const SEAL_HOLDS_TO = 0.85;
+/**
  * The turned finial on each spindle end, as (radius, distance along the spindle) in units of the ball's radius. Its source
  * is `assets/sculta/finial.sculta`, and `tests/contract.test.ts` fails if the two disagree.
  */
@@ -99,9 +104,17 @@ export function toWorld(rect: PaperRect, view: ViewSize): WorldFrame | null {
   };
 }
 
-/** Where the wax seal wants to be: pressed on once the reader has reached the end, lifted again if they go back. */
+/** Where the wax seal wants to be: pressed on once the reader has reached the end, lifted again well above it. */
 export function sealGoal(progress: number): 0 | 1 {
   return progress >= SEAL_AT ? 1 : 0;
+}
+
+/**
+ * Whether the contract is tied shut, given whether it was tied before. It ties at `SEAL_AT` and stays tied until the
+ * reader is back above `SEAL_HOLDS_TO`, so a small movement at the foot of the page cannot flicker it.
+ */
+export function tipped(wasTied: boolean, progress: number): boolean {
+  return wasTied ? progress > SEAL_HOLDS_TO : progress >= SEAL_AT;
 }
 
 export interface Spring {

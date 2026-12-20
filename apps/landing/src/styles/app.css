@@ -564,11 +564,28 @@ input:-webkit-autofill:active {
 /* The contents scroll on the privacy and terms pages: real paper, held between two rollers that the 3D scene draws over
    its ends. The padding keeps every link clear of the fattest roller (CLEARANCE_PX in src/lib/contract.ts). */
 .contents-scroll {
+  --read: 0;
   padding-block: 36px;
+  /* Old paper, in three fixed/one moving layer: the shading that holds the sheet between its rollers, the parchment
+     itself (organic blotches and a fine grain in one tile, which travels with `--read` a whole tile over the page, so
+     the body of the scroll seems to feed past without any repeating line to give the trick away), and the flat sheet
+     beneath in case the tile fails to load. */
   background:
     linear-gradient(90deg, rgb(120 92 44 / 0.16), transparent 7%, transparent 93%, rgb(120 92 44 / 0.16)),
-    linear-gradient(180deg, rgb(120 92 44 / 0.22), transparent 14%, transparent 86%, rgb(120 92 44 / 0.22)),
-    linear-gradient(180deg, #f3eddc, #eae2cc);
+    linear-gradient(180deg, rgb(120 92 44 / 0.26), transparent 14%, transparent 86%, rgb(120 92 44 / 0.26)),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='700' height='700'%3E%3Cfilter id='b' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.0042' numOctaves='4' seed='23' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .46 0 0 0 0 .35 0 0 0 0 .17 0 0 0 1.35 -.5'/%3E%3C/filter%3E%3Cfilter id='f' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.021' numOctaves='3' seed='9' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .4 0 0 0 0 .31 0 0 0 0 .15 0 0 0 .55 -.16'/%3E%3C/filter%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' seed='5' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .42 0 0 0 0 .33 0 0 0 0 .16 0 0 0 .7 -.28'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23b)' opacity='.42'/%3E%3Crect width='100%25' height='100%25' filter='url(%23f)' opacity='.35'/%3E%3Crect width='100%25' height='100%25' filter='url(%23g)' opacity='.4'/%3E%3C/svg%3E"),
+    linear-gradient(180deg, #f4eedd, #ebe3ce);
+  background-size:
+    auto,
+    auto,
+    700px 700px,
+    auto;
+  background-repeat: no-repeat, no-repeat, repeat, no-repeat;
+  background-position:
+    0 0,
+    0 0,
+    0 calc(var(--read) * 700px),
+    0 0;
   box-shadow: 0 10px 22px -10px rgb(60 44 20 / 0.5);
 }
 

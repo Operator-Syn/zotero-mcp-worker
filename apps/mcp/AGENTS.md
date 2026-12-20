@@ -21,7 +21,7 @@ Run from this directory, or through the root scripts that delegate here.
 | `bun run verify`       | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
 | `bun run verify:write` | Create/update/trash/restore/delete round trip; opt-in, one library at a time          |
 | `bun run cf-typegen`   | Regenerate `worker-configuration.d.ts`                                                |
-| `bun run deploy`       | Publish this Worker to Cloudflare                                                     |
+| `bun run deploy`       | Publish this Worker to Cloudflare; `mcp.yml` runs it on `main`                        |
 
 ## Invariants
 
