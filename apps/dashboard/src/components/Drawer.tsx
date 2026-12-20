@@ -6,7 +6,7 @@ interface DrawerProps {
   /** The handwritten name on the folder tab. */
   readonly title: string;
   /**
-   * The answer a person came for, readable with the drawer shut: "38% used · resets in 3h", "2 of 5 tokens". A drawer
+   * The answer a person came for, readable with the drawer shut: "38% used, resets in 3h", "2 of 5 tokens". A drawer
    * that hides its one number behind a click is a worse page than the long column it replaced.
    */
   readonly summary: ReactNode;
