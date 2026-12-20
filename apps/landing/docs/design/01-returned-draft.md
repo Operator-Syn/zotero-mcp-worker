@@ -34,7 +34,7 @@ One authored moment: the hero's marks draw in and notes resolve. Everything else
 - **Sheets lean toward the mouse.** `useTilt` leans a sheet up to about 2deg toward a mouse pointer (`src/lib/tilt.ts` holds the maths, tested) and springs it flat on leave. Mouse only; a finger drag is a scroll. It holds flat while a field inside the sheet has focus, so typing never chases a moving line. Reduced motion turns it off.
 - **Motion is on by default, with a switch in the foot of the page.** The visitor's choice (`on` or `off`, kept in `localStorage` under `eisora-motion`) always wins. With no choice, motion is on unless the system asks for less, and that one case stays off: forcing motion on over a vestibular setting is the page being unkind. A visitor who chose `on` over a system request gets motion; the switch says "following your system setting" while no choice is made. `src/lib/motion.ts` holds the rules, `useMotion` mirrors a stored choice onto `<html data-motion>` after hydration (never before, so no hydration mismatch), and the stylesheet keys its reduced-motion rules on `html:not([data-motion="on"])` inside the media query and on `html[data-motion="off"]` outside it. `tests/motion.test.ts` requires the two blocks to be identical. A stored `off` shows one frame of motion before hydration applies it; fixing that would need an inline script that mutates `<html>` before React owns it, which this page does not do.
 - **Furniture sits inside its parent's padding.** The paper clip on the draft sheet straddles the top edge and ends inside the sheet's 2.5rem top padding, so it never lands on the header row at any width; the header gap and tracking tighten below `sm` so the chapter line wraps instead of reaching the clip. The "Beta" note is sized to its word (`w-fit`) with its container, so the red burst stays on its corner.
-- **Three.js was considered and not used.** The page is flat paper, ink and tape, and a 3D engine would add roughly 150 kB gzipped and a client-only canvas boundary under server rendering, plus a fallback for every effect, to draw something CSS already draws. Where it would earn its place is a hero that needs real depth, such as a paper that crumples and flattens, or a shader ink bleed. That is a separate, larger decision.
+- **Three.js was first left out, then chosen (2026-12-20).** The first pass kept the page flat: paper, ink and tape are things CSS already draws, and a 3D engine would add weight and a client-only canvas for no new idea. The owner then chose one place where depth earns its cost, the scroll-driven paper stack below, so this is superseded by [The paper stack](#the-paper-stack). The reasons for caution still hold and are written into the rules there.
 - **The fallbacks travel with the speed.** Every property the hidden reveal state sets (opacity, translate, rotate, scale) is lifted under `prefers-reduced-motion` and, with script off, by `NO_SCRIPT_CSS` in `src/lib/noScript.ts`. The motion test derives the property list from the CSS, so adding a property to the hidden state without lifting it fails the suite. This caught a real defect: adding rotate and scale to the reveal would have left every reveal tilted and shrunk with script off.
   **Motion replays.** A reveal, a pen stroke and the hero's moment play every time the reader scrolls back to them, not once per page load. The reader should never need a refresh to see them again.
 
@@ -49,3 +49,26 @@ One authored moment: the hero's marks draw in and notes resolve. Everything else
 ## Open
 
 The real endpoint (the product name, Eisora, is settled), the terms and privacy pages, and the interest-list backend. The first three are in `PRODUCT.md`. The last is `INTEREST_LIST_ACTION` in `src/content/site.ts`.
+
+## The paper stack
+
+A stack of six 3D sheets of paper sits behind the page and moves with the scroll: the sheet for the beat you are reading comes forward, the ones still to come pile up behind it, and the ones already read curl, spin and fly off to their side. It is a flourish on the "returned draft" idea, never content: the page is complete without it and is exactly the page described above when it does not run.
+
+**Decision record.** The owner picked this over a curling hero sheet and a cursor-driven ink shader, knowing it was the largest and riskiest option: it is tied to scroll position, needs care on phones, and every effect needs a fallback.
+
+**Where each piece lives.**
+
+- `src/lib/stack.ts` is the maths and the decision: where each sheet goes for a scroll position (`beatPosition`, `focusFor`, `sheetPose`), whether to run at all (`whyNot3d`), how a sheet eases (`damp`, `settled`) and the pixel budget (`pixelRatioFor`). Pure, no DOM and no three.js, held by `tests/stack.test.ts`.
+- `src/three/` is the only place the three.js package may be imported. `tests/threeBoundary.test.ts` holds that.
+- The page marks its beats with `data-beat` (the hero, each step of how it reads, then each later section). The scene measures their middles once on resize, never per frame.
+
+**Rules.**
+
+- **The Worker must not carry three.js.** Measured on this build: reachable from the server build, three adds a 1.9 MB chunk (373 kB gzipped) to a 786 kB Worker; behind `import.meta.env.SSR` the Worker is byte-for-byte unchanged. So anything outside `src/three/` reaches it only through a dynamic import in a file that tests `import.meta.env.SSR`, or `import type`.
+- **It is withheld, not degraded.** `whyNot3d` says no for reduced motion or the motion switch off, no WebGL2, a viewport under 768px, save-data, 2 GB of memory or less, or 2 threads or fewer. Then no canvas exists and the page is the plain page. A lost WebGL context removes the canvas the same way.
+- **It costs nothing until wanted.** The chunk loads after the page is interactive and idle, only when `whyNot3d` allows it, with named imports so it tree-shakes. Budget: the lazy chunk at or under 130 kB gzipped (the whole package imported as a namespace is 187 kB, which is why that form is out). The loop idles once every sheet has settled and the pointer is still, and wakes on scroll, pointer or resize; it stops while the tab is hidden.
+- **Motion is the visitor's.** The motion switch and the system request both stop it, live: switching off removes the canvas and disposes the scene, switching on starts it.
+- **It sits behind the content and cannot be touched.** A fixed full-viewport canvas under the page, `pointer-events: none`, `aria-hidden`; it adds nothing to reading order and takes no focus.
+- **Hydration is untouched.** The server and the first client render emit the same empty marker; the canvas is created in an effect.
+
+**Verifying it.** Headless Chromium has WebGL2 through SwiftShader (software), enough to screenshot the real scene at every width and to read state from the marker (`data-paper-stack="running|idle|off"` with the reason), but frame rates measured there are pessimistic. Real-device frame rate is not claimed.
