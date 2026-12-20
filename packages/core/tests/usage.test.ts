@@ -99,10 +99,11 @@ describe('daily caps', () => {
       limit: USAGE_DAILY_CAP,
       resetAt: '2026-12-20T00:00:00.000Z',
     });
+    // The pool after the render is the read that came first plus this render: one budget, two rows.
     await expect(consumeUsage(db, TENANT_A, 'render', now)).resolves.toMatchObject({
       allowed: true,
       kind: 'render',
-      used: USAGE_RENDER_WEIGHT,
+      used: USAGE_READ_WEIGHT + USAGE_RENDER_WEIGHT,
       limit: USAGE_DAILY_CAP,
     });
 
@@ -127,20 +128,20 @@ describe('daily caps', () => {
     await expect(repo.getUsage(TENANT_A, now)).resolves.toBe(USAGE_DAILY_CAP);
   });
 
-  it('case 3: reads and renders are independent counters', async () => {
+  it('case 3: reads and renders draw on one pooled budget', async () => {
     const repo = repository();
     const now = new Date('2026-12-19T12:00:00.000Z');
 
-    // Reads exhausted: a read is refused, a render still fits.
+    // The reads spent the whole pool, so neither a read nor a render fits.
     await repo.incrementUsage(TENANT_A, USAGE_DAILY_CAP, now);
     await expect(consumeUsage(db, TENANT_A, 'read', now)).resolves.toMatchObject({ allowed: false });
-    await expect(consumeUsage(db, TENANT_A, 'render', now)).resolves.toMatchObject({ allowed: true });
+    await expect(consumeUsage(db, TENANT_A, 'render', now)).resolves.toMatchObject({ allowed: false });
 
-    // Render budget exhausted (500 renders * 20 read-equivalents): the reverse.
+    // The same the other way round: renders spent the pool (500 * 20), so a one-read charge is refused.
     await seedTenant(repo, TENANT_B);
     await repo.incrementUsage(TENANT_B, USAGE_DAILY_CAP, now, 'render');
     await expect(consumeUsage(db, TENANT_B, 'render', now)).resolves.toMatchObject({ allowed: false });
-    await expect(consumeUsage(db, TENANT_B, 'read', now)).resolves.toMatchObject({ allowed: true });
+    await expect(consumeUsage(db, TENANT_B, 'read', now)).resolves.toMatchObject({ allowed: false });
   });
 
   it('case 4: the reset is the next boundary for a non-midnight-UTC boundary, not now + 24h', () => {
@@ -166,6 +167,127 @@ describe('daily caps', () => {
 
     await expect(consumeUsage(db, TENANT_A, 'read', after)).resolves.toMatchObject({ allowed: true, used: 1 });
     await expect(repo.getUsage(TENANT_A, before)).resolves.toBe(USAGE_DAILY_CAP);
+  });
+});
+
+describe('one pooled daily budget', () => {
+  const NOW = new Date('2026-12-19T12:00:00.000Z');
+  /** A small cap so a read and a render can fill it exactly: 1 + 20. */
+  const POOL = { ...BASE_LIMITS, dailyCap: USAGE_READ_WEIGHT + USAGE_RENDER_WEIGHT };
+
+  beforeEach(async () => {
+    await dropSchema();
+    await applySchema();
+    await seedTenant(repository(), TENANT_A);
+    await seedTenant(repository(), TENANT_B);
+  });
+
+  async function rows(tenantId: string): Promise<{ day: string; weight: number }[]> {
+    const result = await db
+      .prepare('SELECT day, weight FROM usage_daily WHERE tenant_id = ? ORDER BY day')
+      .bind(tenantId)
+      .all<{ day: string; weight: number }>();
+    return result.results;
+  }
+
+  it('case 1: a read then a render fill the pool exactly, and the meter reads 100% at the refusal', async () => {
+    await expect(consumeUsage(db, TENANT_A, 'read', NOW, POOL)).resolves.toMatchObject({
+      allowed: true,
+      used: USAGE_READ_WEIGHT,
+      limit: POOL.dailyCap,
+    });
+    await expect(consumeUsage(db, TENANT_A, 'render', NOW, POOL)).resolves.toMatchObject({
+      allowed: true,
+      used: POOL.dailyCap,
+      limit: POOL.dailyCap,
+    });
+
+    // The pool is exactly full, not over.
+    const spent = await usageToday(db, TENANT_A, NOW);
+    expect(spent.readCalls + spent.renderUnits).toBe(POOL.dailyCap);
+
+    const refused = await consumeUsage(db, TENANT_A, 'read', NOW, POOL);
+    expect(refused).toMatchObject({ allowed: false, kind: 'read', weight: USAGE_READ_WEIGHT, limit: POOL.dailyCap });
+
+    // Issue #114's acceptance: refused, and the meter at that instant is 100% — not 120%, not 60%.
+    const meter = await usageToday(db, TENANT_A, NOW);
+    expect(meter.readCalls + meter.renderUnits).toBe(POOL.dailyCap);
+    expect((meter.readCalls + meter.renderUnits) / POOL.dailyCap).toBe(1);
+  });
+
+  it('case 2: the two rows are the breakdown of the pool, and they still add up to it', async () => {
+    await consumeUsage(db, TENANT_A, 'read', NOW, POOL);
+    const render = await consumeUsage(db, TENANT_A, 'render', NOW, POOL);
+    expect(render.allowed).toBe(true);
+    if (!render.allowed) throw new Error('unreachable: the pool had room');
+
+    const { readCalls, renderUnits } = await usageToday(db, TENANT_A, NOW);
+    expect(readCalls).toBe(USAGE_READ_WEIGHT);
+    expect(renderUnits).toBe(USAGE_RENDER_WEIGHT);
+    expect(readCalls + renderUnits).toBe(render.used);
+
+    // The keys are unchanged: the render still lives under `<day>:render`, so a migration is not needed.
+    await expect(rows(TENANT_A)).resolves.toEqual([
+      { day: '2026-12-19', weight: USAGE_READ_WEIGHT },
+      { day: '2026-12-19:render', weight: USAGE_RENDER_WEIGHT },
+    ]);
+  });
+
+  it('case 3: a refusal moves nothing, on either row', async () => {
+    await consumeUsage(db, TENANT_A, 'read', NOW, POOL);
+    await consumeUsage(db, TENANT_A, 'render', NOW, POOL);
+    const before = await rows(TENANT_A);
+    expect(before.reduce((total, row) => total + row.weight, 0)).toBe(POOL.dailyCap);
+
+    await expect(consumeUsage(db, TENANT_A, 'render', NOW, POOL)).resolves.toMatchObject({ allowed: false });
+    await expect(consumeUsage(db, TENANT_A, 'read', NOW, POOL)).resolves.toMatchObject({ allowed: false });
+
+    await expect(rows(TENANT_A)).resolves.toEqual(before);
+  });
+
+  it('case 4: two concurrent charges of different kinds cannot both take the last room', async () => {
+    // One read and one render fit a pool of 21 only if nothing else is in it; concurrently they do not.
+    const limits = { ...BASE_LIMITS, dailyCap: USAGE_RENDER_WEIGHT };
+    const decisions = await Promise.all([
+      consumeUsage(db, TENANT_A, 'render', NOW, limits),
+      consumeUsage(db, TENANT_A, 'read', NOW, limits),
+    ]);
+
+    // Exactly one of them is admitted: the guard reads both rows in the same statement.
+    expect(decisions.filter((decision) => decision.allowed)).toHaveLength(1);
+    const spent = await usageToday(db, TENANT_A, NOW);
+    expect(spent.readCalls + spent.renderUnits).toBeLessThanOrEqual(limits.dailyCap);
+  });
+
+  it('case 5: a fresh row cannot be inserted past a full pool', async () => {
+    // The renders alone hold the whole pool, so the day's plain key has no room for its first read.
+    await repository().incrementUsage(TENANT_A, POOL.dailyCap, NOW, 'render');
+
+    await expect(consumeUsage(db, TENANT_A, 'read', NOW, POOL)).resolves.toMatchObject({ allowed: false });
+    await expect(rows(TENANT_A)).resolves.toEqual([{ day: '2026-12-19:render', weight: POOL.dailyCap }]);
+  });
+
+  it('case 6: a render refused short of the cap leaves the meter short of it, never at it', async () => {
+    // The base cap, because this is the case a threshold alert gets wrong: 9,995 + 20 > 10,000, so
+    // the refusal arrives with the pool five short of the cap and `remaining` of 5.
+    const limits = { ...BASE_LIMITS };
+    await repository().incrementUsage(TENANT_A, limits.dailyCap - 5, NOW, 'read');
+
+    await expect(consumeUsage(db, TENANT_A, 'render', NOW, limits)).resolves.toMatchObject({
+      allowed: false,
+      kind: 'render',
+      weight: USAGE_RENDER_WEIGHT,
+    });
+
+    const meter = await usageToday(db, TENANT_A, NOW);
+    const used = meter.readCalls + meter.renderUnits;
+    expect(used).toBe(limits.dailyCap - 5);
+    // Never over the cap — the issue's "not 120%" — and the share still rounds to 100%.
+    expect(used).toBeLessThan(limits.dailyCap);
+    expect(used / limits.dailyCap).toBeGreaterThan(0.99);
+    // The invariant a threshold has to use is this one; `used === limit` is false here, which is why
+    // #113/#115/#116 must not be built on equality.
+    expect(used + USAGE_RENDER_WEIGHT).toBeGreaterThan(limits.dailyCap);
   });
 });
 

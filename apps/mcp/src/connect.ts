@@ -577,10 +577,13 @@ async function handleState(request: Request, env: Env): Promise<Response> {
  * Authenticated exactly like `/connect/state`, and it charges nothing: reading
  * your own meter is not a tool call, so neither `consumeUsage` nor `consumeRate`
  * is reached from here. The clock is read once, so every field describes the
- * same instant; reads and renders come back apart (`readCalls`, `pages`) because
- * a page costs `USAGE_RENDER_WEIGHT` calls, and `pagesRemaining` is what is left
- * in pages; the limit comes from `effectiveLimits`, never a
- * literal, so a boosted tenant sees the doubled cap.
+ * same instant. `used` is the pool — reads and renders charged against one cap,
+ * the sum of `readCalls` and `renderUnits` — so at the instant a request is
+ * refused `used` equals `limit` exactly. The two counters still come back apart
+ * (`readCalls`, `pages`) because a page costs `USAGE_RENDER_WEIGHT` calls and the
+ * difference is what the person can act on; `pagesRemaining` is what is left in
+ * pages; the limit comes from `effectiveLimits`, never a literal, so a boosted
+ * tenant sees the doubled cap.
  */
 async function handleUsage(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET') return methodNotAllowed('GET');

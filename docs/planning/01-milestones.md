@@ -213,8 +213,8 @@ and unconnected (M6).
 - **A tester is warned before a limit bites**, on both surfaces, because a refusal is currently the
   first news: the boost ending at a week, three days and the day (#28, #109, #110), and the daily
   allowance at 50/75/90/when it is spent (#113, #115, #116). One notice per threshold, never one per
-  call. The allowance half is blocked on #114, which decides whether the cap is one pooled budget or
-  two.
+  call. The allowance half rested on #114, which settled that the cap is one pooled budget over two
+  rows, so a percentage of the allowance is now an honest number.
 - M4's caps are the load-bearing protection for a multi-tester beta: a tester who renders in a loop
   must hit their own ceiling, not everyone's.
 
@@ -260,8 +260,9 @@ operator command and refused everything until then (proved in workerd, not yet b
 and the four storage facts now sit above the key field, so the privacy page is reachable before the
 first paste.
 
-**Still open on M5:** #113's warnings, and the #114 decision they rest on — the allowance is
-currently two budgets reported as one number, which no honest percentage can be computed from.
+**Still open on M5:** #113's warnings, which #114 has unblocked — the daily cap is now one pool over
+two rows, so a refusal coincides with the meter reading 100% and a percentage of the allowance means
+what it says.
 
 **The beta opens when this lands.**
 
@@ -302,9 +303,9 @@ alongside the allowance thresholds at 50/75/90/when it is spent (#113, #115, #11
 Still open before M6 is finished:
 
 - **The notices above**, which is the only customer-facing gap left in the money path.
-- **The #114 decision**: the daily cap is charged as two independent budgets (reads, renders) while
-  `/connect/usage` reports one, so the allowance share can exceed 100% with nothing refused. The
-  allowance alerts cannot be honest until that is settled.
+- **The #114 question is settled**: the daily cap is charged as one pool over two rows, so
+  `/connect/usage` reports exactly what the charge enforces and the allowance share cannot exceed
+  100% with nothing refused. The allowance alerts (#113, #115, #116) can be honest now.
 - **Going live**: a live PayPal app, a live webhook id, and `PAYPAL_API_BASE` plus the secret pair
   flipped in one change. Operator steps, not code.
 - **What a suspended tenant is told** (#111): `status = 'suspended'` is now only ever set by an
