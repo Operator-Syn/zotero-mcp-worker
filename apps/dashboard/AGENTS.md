@@ -1,21 +1,44 @@
-# apps/dashboard — scaffold
+<!-- intent-skills:start -->
+## Skill Loading
 
-This workspace owns nothing yet. It exists so the dashboard's first code lands in the place it will keep, not at the repository root.
+Use the repository’s installed Intent. If it is unavailable, report the missing dependency instead of downloading a replacement.
+Before editing files for a substantial task:
 
-Shared rules — take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`, keep secrets out of the repository — are owned by the root `AGENTS.md`; this file only adds what the dashboard enforces.
+- Run `bunx --no-install --package @tanstack/intent intent list` from the workspace root to see available local skills.
+- If a listed skill matches the task, run `bunx --no-install --package @tanstack/intent intent load <package>#<skill>` before changing files.
+- Use the loaded `SKILL.md` guidance while making the change.
+- Monorepos: when working across packages, run the skill check from the workspace root and prefer the local skill for the package being changed.
+- Multiple matches: prefer the most specific local skill for the package or concern you are changing; load additional skills only when the task spans multiple packages or concerns.
+<!-- intent-skills:end -->
 
-## What it will own
+# apps/dashboard
 
-- Eisora's user-facing app: sign-in and session handling for our users.
-- The one Connect page that takes a customer's Zotero key, validates it against `/keys/current`, and stores it encrypted.
-- The term and status state machine (`active`, `read_only`, `suspended`) and the prepaid-term record.
-- PayPal one-off Orders and the prepaid 3, 6 and 12 month terms.
-- Usage display from the daily counters.
+Eisora's user-facing app, starting with the Connect page: sign in with Google, paste a Zotero API key, see the libraries it reaches, disconnect. TanStack Start rendered on a Cloudflare Worker, styled with Tailwind v4, on the same stack and the same look as `apps/landing`.
 
-## Rules it inherits
+Shared rules — take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`, keep secrets out of the repository — are owned by the root `AGENTS.md`; this file only adds what this workspace enforces.
 
-- It reads and writes the same D1 database as `apps/mcp` and decrypts with the same keyring, through `@zmcp/core` — never by reimplementing crypto or tenancy in the app.
-- It gets its own `wrangler.jsonc`, `worker-configuration.d.ts` and deploy script when its first real code arrives. There is deliberately no deploy config, no placeholder Worker and no fake entry point here today.
-- It is not part of any root `check` chain until it has code to check.
+## Rules it enforces
 
-A deploy configuration is added with the first real code, not before.
+- **It binds no secret, no database and no service.** `wrangler.jsonc` has no bindings, no `vars` and no `secrets`; `tests/jsdom/workspace.test.ts` fails if a key outside its allow-list appears. It is a page that calls two APIs it does not own, from the visitor's browser, over HTTPS: `apps/auth` (`https://auth.syn-forge.com`, which the page navigates to for Google sign-in) and `apps/mcp` (`https://zotero-mcp.syn-forge.com`, whose three `/connect/*` routes it fetches). Both origins are constants in `src/lib/origins.ts`; `vite dev` swaps in the local Workers.
+- **It never sees a Zotero key beyond the POST body it forwards.** The key is read once from an uncontrolled `type="password"` field on submit and sent in the body of one `POST /connect/key`. It is never in `localStorage`, `sessionStorage`, a cookie, a URL, a log or React state that outlives the submit (`tests/jsdom/page.test.tsx` asserts on the storage calls and on every request's query string). The server render contains no form, so a browser that has not run the script cannot submit one (an unhandled form would put the key in the address bar).
+- **Nothing imports `@zmcp/core`, and nothing here decrypts or stores anything.** The shared layer talks to D1 and holds the keyring; the Workers it fronts own that. The one test that reads `packages/core/src/dashboard.ts` does so to keep the page's origins in step with the Workers' allow-list.
+- **The server's words are the page's words.** A refusal (`400`, `422`) or a failure (`5xx`) is shown exactly as the route sent it. The only text written here is for the two cases the server cannot speak in: the request never completed, or the answer was not the shape the route promises. A permission or a library is shown only if the API reported it; there are no mock counts, prices or customers.
+- **Every call is `credentials: 'include'` with `Accept: application/json`, and none has a query string** (`src/lib/api.ts`, held by `tests/workers/api.test.ts`). The session cookie is the credential; the Workers answer CORS for this page's origin only (`packages/core/src/dashboard.ts`), so moving the dashboard to another origin means changing that allow-list in the same commit.
+- **The look is `apps/landing`'s, copied small and held by a test.** `src/styles/app.css` carries the palette, type, easing and motion scale, the two font families in `public/fonts/` (self-hosted, byte-identical to the landing page's) and the reduced-motion rules. `tests/jsdom/theme.test.ts` compares them with the landing page's and asserts the limits outright (nothing over 560ms, one spring). It carries none of the landing page's three.js, paper-stack scene, demos or sections. Motion is the visitor's: it sits behind `prefers-reduced-motion` and the footer `MotionToggle`, and the page is complete without script (a `<noscript>` explanation and a plain sign-in link).
+- **The type rules are not negotiable.** No `any`, explicit or implicit, no suppressions and no loosening of `tsconfig.json`: it extends `tsconfig.base.json` and adds `exactOptionalPropertyTypes`, `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns` and `noUncheckedSideEffectImports`. A type error is fixed by narrowing, never by a cast or a suppression. Hydration warnings are fixed, never suppressed.
+- `worker-configuration.d.ts` and `src/routeTree.gen.ts` are generated. Regenerate with `bun run cf-typegen` and `bun run build`; never hand-edit either.
+
+## Not here yet
+
+The prepaid-term and status state machine, PayPal checkout and the usage display are planned for this app (`docs/planning/01-milestones.md`) and have no code. They will need a server-side surface this page does not have; adding one changes the "binds nothing" rule above, so it is a decision for that slice, not a drift.
+
+## Commands
+
+Run from this directory, or from the root with `bun run --cwd apps/dashboard <script>`. The root `typecheck` and `test` already include this workspace.
+
+| Command          | Purpose                                                                                                        |
+| ---------------- | -------------------------------------------------------------------------------------------------------------- |
+| `bun run dev`    | Local dev server on http://127.0.0.1:3101 (the port and host are fixed: the Workers' CORS allow-list names it) |
+| `bun run build`  | Client and Worker bundles into `dist/`                                                                         |
+| `bun run check`  | typecheck, lint and tests for this workspace                                                                   |
+| `bun run deploy` | Build and publish to Cloudflare. A production operation, never run from a test; nothing deploys it for you     |

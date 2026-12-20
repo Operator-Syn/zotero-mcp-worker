@@ -1,0 +1,482 @@
+import { env, SELF } from 'cloudflare:test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
+import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
+import { decodeBase64url, encodeBase64url } from '../src/base64url';
+import AuthWorker from '../src/index';
+import { signValue } from '../src/state';
+
+/**
+ * The Connect sign-in in workerd. Google is stubbed with one `fetch` router.
+ *
+ * The key endpoints are not here: they live in `apps/mcp`, where the keyring is.
+ * These cases prove the opaque session id, its KV record and the
+ * `validateConnectSession` RPC that Worker asks.
+ */
+
+const ISSUER = 'https://auth.syn-forge.com';
+const CLIENT_ID = 'test-client.apps.googleusercontent.com';
+const STATE_SECRET = 'test-client-secret';
+const DASHBOARD = 'https://dashboard.syn-forge.com/';
+
+const db = env.DB;
+const worker = new AuthWorker({} as ExecutionContext, env as unknown as Env);
+
+const keyPair = (await crypto.subtle.generateKey(
+  { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+  true,
+  ['sign', 'verify'],
+)) as CryptoKeyPair;
+const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey;
+const signingJwk = { ...publicJwk, kid: 'test-key' };
+
+let nonceForToken = '';
+
+function statements(sql: string): string[] {
+  return sql
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n')
+    .split(';')
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.length > 0);
+}
+
+async function resetSchema(): Promise<void> {
+  await db.batch([
+    db.prepare('DROP TABLE IF EXISTS usage_daily'),
+    db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
+    db.prepare('DROP TABLE IF EXISTS tenants'),
+    db.prepare('DROP TABLE IF EXISTS accounts'),
+  ]);
+  await db.batch(statements(migration0001).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0004).map((statement) => db.prepare(statement)));
+}
+
+async function accountCount(): Promise<number> {
+  const row = await db.prepare('SELECT COUNT(*) AS count FROM accounts').first<{ count: number }>();
+  return row?.count ?? 0;
+}
+
+function jsonResponse(value: unknown): Response {
+  return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+}
+
+async function googleIdToken(nonce: string): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const header = encodeBase64url(
+    new TextEncoder().encode(JSON.stringify({ alg: 'RS256', kid: 'test-key', typ: 'JWT' })),
+  );
+  const claims = encodeBase64url(
+    new TextEncoder().encode(
+      JSON.stringify({
+        iss: 'https://accounts.google.com',
+        aud: CLIENT_ID,
+        sub: 'google-subject',
+        email: 'reader@example.com',
+        email_verified: true,
+        iat: now,
+        exp: now + 3600,
+        nonce,
+      }),
+    ),
+  );
+  const signature = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    keyPair.privateKey,
+    new TextEncoder().encode(`${header}.${claims}`),
+  );
+  return `${header}.${claims}.${encodeBase64url(new Uint8Array(signature))}`;
+}
+
+function stubFetch(): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
+
+      if (url === 'https://oauth2.googleapis.com/token') {
+        expect(nonceForToken).not.toBe('');
+        return jsonResponse({
+          access_token: 'test-access',
+          token_type: 'Bearer',
+          id_token: await googleIdToken(nonceForToken),
+        });
+      }
+      if (url === 'https://www.googleapis.com/oauth2/v3/certs') return jsonResponse({ keys: [signingJwk] });
+      throw new Error(`unexpected fetch: ${url}`);
+    }),
+  );
+}
+
+function tamperSignature(value: string): string {
+  const dot = value.lastIndexOf('.');
+  const signature = value.slice(dot + 1);
+  const first = signature[0] === 'A' ? 'B' : 'A';
+  return `${value.slice(0, dot + 1)}${first}${signature.slice(1)}`;
+}
+
+function callbackUrl(state: string): string {
+  return `${ISSUER}/connect/callback?${new URLSearchParams({ code: 'test-code', state }).toString()}`;
+}
+
+function decodeState(state: string): { id: string; nonce: string; exp: number } {
+  const body = state.split('.')[0] ?? '';
+  return JSON.parse(new TextDecoder().decode(decodeBase64url(body))) as { id: string; nonce: string; exp: number };
+}
+
+async function hashNonce(value: string): Promise<string> {
+  return encodeBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));
+}
+
+async function startSignIn(
+  query = '',
+): Promise<{ state: string; nonce: string; nonceCookie: string; browserNonce: string }> {
+  const start = await SELF.fetch(`${ISSUER}/connect/signin${query}`, { redirect: 'manual' });
+  expect(start.status).toBe(302);
+  const location = new URL(start.headers.get('location') ?? '');
+  expect(location.origin).toBe('https://accounts.google.com');
+
+  const state = location.searchParams.get('state') ?? '';
+  const nonce = location.searchParams.get('nonce') ?? '';
+  expect(state).toBeTruthy();
+  expect(nonce).toBeTruthy();
+  expect(decodeState(state).nonce).toBe(nonce);
+  nonceForToken = nonce;
+
+  const setCookie = start.headers.get('set-cookie') ?? '';
+  expect(setCookie).toMatch(/HttpOnly/i);
+  expect(setCookie).toMatch(/Secure/i);
+  expect(setCookie).toMatch(/SameSite=Lax/i);
+  expect(setCookie).toMatch(/Path=\/connect/i);
+  expect(setCookie).toMatch(/Max-Age=600/i);
+  const nonceCookie = setCookie.split(';')[0] ?? '';
+  expect(nonceCookie.startsWith('connect_nonce=')).toBe(true);
+
+  return { state, nonce, nonceCookie, browserNonce: nonceCookie.slice('connect_nonce='.length) };
+}
+
+async function signIn(query = ''): Promise<{
+  cookie: string;
+  sessionId: string;
+  accountId: number;
+  destination: string;
+  state: string;
+  nonceCookie: string;
+}> {
+  const { state, nonceCookie } = await startSignIn(query);
+
+  const callback = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
+  expect(callback.status).toBe(302);
+
+  const setCookie = callback.headers.get('set-cookie');
+  expect(setCookie).toBeTruthy();
+  expect(setCookie).toMatch(/HttpOnly/i);
+  expect(setCookie).toMatch(/Secure/i);
+  expect(setCookie).toMatch(/SameSite=Lax/i);
+  expect(setCookie).toMatch(/Path=\//i);
+  expect(setCookie).toMatch(/Domain=syn-forge\.com/i);
+  expect(setCookie).toMatch(/Max-Age=1800/i);
+
+  const cookie = (setCookie ?? '').split(';')[0] ?? '';
+  expect(cookie.startsWith('connect_session=')).toBe(true);
+  const sessionId = cookie.slice('connect_session='.length);
+  expect(sessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+  const account = await db.prepare('SELECT id FROM accounts ORDER BY id DESC LIMIT 1').first<{ id: number }>();
+  expect(account).not.toBeNull();
+
+  return {
+    cookie,
+    sessionId,
+    accountId: account?.id ?? 0,
+    destination: callback.headers.get('location') ?? '',
+    state,
+    nonceCookie,
+  };
+}
+
+beforeEach(async () => {
+  await resetSchema();
+  nonceForToken = '';
+  vi.unstubAllGlobals();
+  stubFetch();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('connect sign-in', () => {
+  it('redirects GET /connect to sign-in when there is no cookie', async () => {
+    const response = await SELF.fetch(`${ISSUER}/connect`, { redirect: 'manual' });
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get('location') ?? '', ISSUER).pathname).toBe('/connect/signin');
+  });
+
+  it('refuses a callback with a tampered state and writes no account', async () => {
+    const start = await SELF.fetch(`${ISSUER}/connect/signin`, { redirect: 'manual' });
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+
+    const response = await SELF.fetch(callbackUrl(tamperSignature(state)), { redirect: 'manual' });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('refuses a state signed for the consent purpose', async () => {
+    const state = await signValue(STATE_SECRET, 'consent', {
+      nonce: 'test-nonce',
+      exp: Math.floor(Date.now() / 1000) + 600,
+    });
+
+    const response = await SELF.fetch(callbackUrl(state), { redirect: 'manual' });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('accepts the cookie a valid sign-in sets', async () => {
+    const { cookie } = await signIn();
+    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie }, redirect: 'manual' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ signedIn: true });
+  });
+
+  it('treats a cookie whose id is altered as absent', async () => {
+    const { sessionId } = await signIn();
+    const altered = `connect_session=${sessionId[0] === 'A' ? 'B' : 'A'}${sessionId.slice(1)}`;
+
+    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie: altered }, redirect: 'manual' });
+    expect(response.status).toBe(302);
+    expect(new URL(response.headers.get('location') ?? '', ISSUER).pathname).toBe('/connect/signin');
+  });
+
+  it('sends the browser back to the dashboard when sign-in carried an allowed return URL', async () => {
+    const { destination, cookie } = await signIn(`?return=${encodeURIComponent(DASHBOARD)}`);
+    expect(destination).toBe(DASHBOARD);
+    expect(cookie.startsWith('connect_session=')).toBe(true);
+  });
+
+  it('ignores a return URL that is not on the allow-list and lands on /connect instead', async () => {
+    for (const hostile of [
+      'https://evil.example/',
+      'https://dashboard.syn-forge.com.evil.example/',
+      'https://dashboard.syn-forge.com@evil.example/',
+      'http://127.0.0.1:3101/',
+      '/connect',
+      'javascript:alert(1)',
+    ]) {
+      await resetSchema();
+      const { destination } = await signIn(`?return=${encodeURIComponent(hostile)}`);
+      expect(destination, hostile).toBe(`${ISSUER}/connect`);
+    }
+  });
+
+  it('does not put an unlisted return URL into the state it sends to Google', async () => {
+    const start = await SELF.fetch(`${ISSUER}/connect/signin?return=${encodeURIComponent('https://evil.example/')}`, {
+      redirect: 'manual',
+    });
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    expect(atob(state.split('.')[0]?.replaceAll('-', '+').replaceAll('_', '/') ?? '')).not.toContain('evil.example');
+  });
+
+  it('follows a return URL only if it is still allowed when the callback arrives', async () => {
+    // A record and signed state naming a foreign URL, as a bug or a leaked secret could produce.
+    const id = 'forged-state-id-0001';
+    const nonce = 'forged-nonce';
+    const browserNonce = 'forged-browser-nonce';
+    nonceForToken = nonce;
+    await env.OAUTH_KV.put(
+      `connect_state:${id}`,
+      JSON.stringify({
+        returnTo: 'https://evil.example/',
+        nonceHash: await hashNonce(browserNonce),
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      }),
+      { expirationTtl: 600 },
+    );
+    const state = await signValue(STATE_SECRET, 'connect_session', {
+      id,
+      nonce,
+      exp: Math.floor(Date.now() / 1000) + 600,
+    });
+    const response = await SELF.fetch(callbackUrl(state), {
+      headers: { cookie: `connect_nonce=${browserNonce}` },
+      redirect: 'manual',
+    });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(`${ISSUER}/connect`);
+  });
+
+  it('answers CORS on /connect for the dashboard origin only, with credentials', async () => {
+    const { cookie } = await signIn();
+
+    const allowed = await SELF.fetch(`${ISSUER}/connect`, {
+      headers: { cookie, origin: 'https://dashboard.syn-forge.com' },
+      redirect: 'manual',
+    });
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dashboard.syn-forge.com');
+    expect(allowed.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(allowed.headers.get('vary')).toMatch(/Origin/);
+
+    for (const origin of ['https://evil.example', 'http://127.0.0.1:3101', 'null']) {
+      const refused = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie, origin }, redirect: 'manual' });
+      expect(refused.headers.get('access-control-allow-origin'), origin).toBeNull();
+      expect(refused.headers.get('access-control-allow-credentials'), origin).toBeNull();
+      expect(refused.headers.get('vary')).toMatch(/Origin/);
+    }
+  });
+
+  it('answers the /connect preflight for the dashboard and gives any other origin nothing', async () => {
+    const allowed = await SELF.fetch(`${ISSUER}/connect`, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://dashboard.syn-forge.com', 'access-control-request-method': 'GET' },
+    });
+    expect(allowed.status).toBe(204);
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dashboard.syn-forge.com');
+    expect(allowed.headers.get('access-control-allow-credentials')).toBe('true');
+
+    const refused = await SELF.fetch(`${ISSUER}/connect`, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://evil.example', 'access-control-request-method': 'GET' },
+    });
+    expect(refused.status).toBe(405);
+    expect(refused.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('puts no CORS headers on the sign-in navigation', async () => {
+    const response = await SELF.fetch(`${ISSUER}/connect/signin`, {
+      headers: { origin: 'https://dashboard.syn-forge.com' },
+      redirect: 'manual',
+    });
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('validateConnectSession returns the account for a live id and null after expiry', async () => {
+    const { sessionId, accountId } = await signIn();
+
+    await expect(worker.validateConnectSession(sessionId)).resolves.toEqual({ accountId });
+
+    const expiredId = 'expired-session-id-0001';
+    await env.OAUTH_KV.put(
+      `connect_session:${expiredId}`,
+      JSON.stringify({ accountId, expiresAt: Math.floor(Date.now() / 1000) - 1 }),
+    );
+    await expect(worker.validateConnectSession(expiredId)).resolves.toBeNull();
+    await expect(worker.validateConnectSession('unknown-session-id-0001')).resolves.toBeNull();
+  });
+
+  it('completes a valid sign-in and sets the session cookie', async () => {
+    const { cookie, sessionId } = await signIn();
+    expect(sessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(cookie.startsWith('connect_session=')).toBe(true);
+    await expect(accountCount()).resolves.toBe(1);
+
+    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie }, redirect: 'manual' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ signedIn: true });
+  });
+
+  it('refuses a replayed state and writes nothing the second time', async () => {
+    const { state, nonceCookie } = await startSignIn();
+
+    const first = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
+    expect(first.status).toBe(302);
+    expect(first.headers.get('set-cookie')).toMatch(/^connect_session=/);
+    await expect(accountCount()).resolves.toBe(1);
+
+    const second = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
+    expect(second.status).toBe(400);
+    expect(second.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(1);
+  });
+
+  it('refuses a callback with no connect_nonce cookie even when the state is valid', async () => {
+    const { state } = await startSignIn();
+
+    const response = await SELF.fetch(callbackUrl(state), { redirect: 'manual' });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('refuses a connect_nonce cookie minted by a different sign-in', async () => {
+    const first = await startSignIn();
+    const second = await startSignIn();
+
+    const response = await SELF.fetch(callbackUrl(first.state), {
+      headers: { cookie: second.nonceCookie },
+      redirect: 'manual',
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('refuses a connect_nonce cookie that does not match the state, before any exchange', async () => {
+    const start = await startSignIn();
+    // Same length, same alphabet, different value: only the hash comparison can refuse this.
+    const wrongFirst = start.browserNonce[0] === 'A' ? 'B' : 'A';
+    const wrongCookie = `connect_nonce=${wrongFirst}${start.browserNonce.slice(1)}`;
+
+    const response = await SELF.fetch(callbackUrl(start.state), {
+      headers: { cookie: wrongCookie },
+      redirect: 'manual',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+
+    // The refusal has to come from the cookie check, not from a later upstream failure:
+    // a 400 that both paths produce would keep passing with the comparison deleted.
+    const tokenCalls = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
+      .filter((url) => url === 'https://oauth2.googleapis.com/token');
+    expect(tokenCalls).toHaveLength(0);
+  });
+
+  it('refuses a connect_state record that is expired or absent', async () => {
+    const expiredStart = await startSignIn();
+    const expiredId = decodeState(expiredStart.state).id;
+    await env.OAUTH_KV.put(
+      `connect_state:${expiredId}`,
+      JSON.stringify({
+        returnTo: null,
+        nonceHash: await hashNonce(expiredStart.browserNonce),
+        expiresAt: Math.floor(Date.now() / 1000) - 1,
+      }),
+    );
+    const expired = await SELF.fetch(callbackUrl(expiredStart.state), {
+      headers: { cookie: expiredStart.nonceCookie },
+      redirect: 'manual',
+    });
+    expect(expired.status).toBe(400);
+    expect(expired.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+
+    // The same absence the replay path relies on, refused on its own.
+    const missingStart = await startSignIn();
+    await env.OAUTH_KV.delete(`connect_state:${decodeState(missingStart.state).id}`);
+    const absent = await SELF.fetch(callbackUrl(missingStart.state), {
+      headers: { cookie: missingStart.nonceCookie },
+      redirect: 'manual',
+    });
+    expect(absent.status).toBe(400);
+    expect(absent.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('deletes the connect_state record on a successful callback', async () => {
+    const { state, nonceCookie } = await startSignIn();
+    const key = `connect_state:${decodeState(state).id}`;
+    await expect(env.OAUTH_KV.get(key)).resolves.not.toBeNull();
+
+    const response = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('set-cookie')).toMatch(/^connect_session=/);
+    await expect(env.OAUTH_KV.get(key)).resolves.toBeNull();
+  });
+});

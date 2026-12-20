@@ -195,7 +195,7 @@ packages/core/            request-time logic both Workers need (@zmcp/core)
   tests/                  crypto, reach and the D1 repository, in workerd with a real database
   docs/                   the schema and why it is applied once
   migrations/             the D1 schema, append-only once applied remotely
-apps/dashboard/           scaffold: sessions, the Connect page, terms, usage
+apps/dashboard/           the Connect page today; terms and usage to follow
 apps/landing/             the Eisora page (live); terms and privacy policy to follow
 docs/planning/            the milestone plan and the M0 evidence; material that spans the workspaces
 ```

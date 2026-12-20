@@ -1,0 +1,172 @@
+/**
+ * The Connect sign-in: a person signs in with Google and this Worker gives
+ * their browser an opaque session id.
+ *
+ * This Worker never sees, stores, encrypts or decrypts a Zotero key. The three
+ * key endpoints live in the MCP Worker, which holds `ZOTERO_KEYRING`; that
+ * Worker learns whose session a cookie names by calling
+ * `validateConnectSession` over the Service Binding.
+ *
+ * The session cookie carries a random id only. The account and expiry are a
+ * `connect_session:<id>` record in `OAUTH_KV`, so the value the MCP origin
+ * receives cannot be read, altered or forged into an account.
+ */
+
+import { AccountsRepository, dashboardPreflight, dashboardReturnUrl, withDashboardCors } from '@zmcp/core';
+import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
+import {
+  connectNonce,
+  connectNonceCookie,
+  connectSessionAccountId,
+  connectSessionId,
+  consumeConnectState,
+  createConnectSession,
+  createConnectState,
+  sessionCookie,
+  verifyConnectState,
+} from './session';
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function textResponse(status: number, message: string): Response {
+  return new Response(message, {
+    status,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function methodNotAllowed(allow: string): Response {
+  return new Response('Method not allowed', {
+    status: 405,
+    headers: { allow, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+function redirect(location: string, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { location, 'cache-control': 'no-store', ...extraHeaders },
+  });
+}
+
+function sessionSecret(env: Env): string {
+  if (!env.GOOGLE_CLIENT_SECRET) throw new Error('GOOGLE_CLIENT_SECRET is not configured');
+  return env.GOOGLE_CLIENT_SECRET;
+}
+
+function connectCallbackUri(env: Env): string {
+  return new URL('/connect/callback', env.ISSUER).toString();
+}
+
+async function handleSignIn(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  // `return` is followed only when it lies on an allowed dashboard origin; anything else is ignored, not
+  // rejected, so a stale or hostile link still signs the person in and lands them on `/connect`. Following an
+  // arbitrary URL here would make this route an open redirect behind a real Google sign-in.
+  const returnTo = dashboardReturnUrl(new URL(request.url).searchParams.get('return'), env.ISSUER);
+  const { state, nonce, browserNonce } = await createConnectState(env.OAUTH_KV, sessionSecret(env), returnTo);
+  return redirect(
+    googleAuthorizeUrl({
+      clientId: env.GOOGLE_CLIENT_ID,
+      redirectUri: connectCallbackUri(env),
+      state,
+      nonce,
+    }),
+    { 'set-cookie': connectNonceCookie(browserNonce) },
+  );
+}
+
+async function handleCallback(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const url = new URL(request.url);
+  const stateParam = url.searchParams.get('state');
+  if (!stateParam) return textResponse(400, 'The sign-in callback carried no state. Start again.');
+
+  const verified = await verifyConnectState(sessionSecret(env), stateParam);
+  if (verified === null) return textResponse(400, 'This sign-in could not be verified. Start again.');
+
+  // One use and one browser: the record is deleted before anything else, and only the browser
+  // holding the matching `connect_nonce` cookie gets past this point. A replay or another browser finds nothing.
+  const consumed = await consumeConnectState(env.OAUTH_KV, verified.id, connectNonce(request));
+  if (consumed === null) return textResponse(400, 'This sign-in could not be verified. Start again.');
+
+  if (url.searchParams.has('error')) return textResponse(400, 'Sign-in was cancelled.');
+
+  const code = url.searchParams.get('code');
+  if (!code) return textResponse(400, 'The sign-in callback carried no code. Start again.');
+
+  let identity: { subject: string; email: string };
+  try {
+    const idToken = await exchangeGoogleCode({
+      code,
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+      redirectUri: connectCallbackUri(env),
+    });
+    identity = await verifyGoogleIdToken({
+      idToken,
+      clientId: env.GOOGLE_CLIENT_ID,
+      nonce: verified.nonce,
+    });
+  } catch (error) {
+    if (error instanceof GoogleAuthError) return textResponse(400, error.message);
+    throw error;
+  }
+
+  const account = await new AccountsRepository(env.DB).upsertAccount({
+    authIssuer: GOOGLE_ISSUER,
+    authSubject: identity.subject,
+    email: identity.email,
+  });
+
+  const sessionId = await createConnectSession(env.OAUTH_KV, account.id);
+  // Checked again: the record was written after allow-listing, but it is the allow-list, not the signature,
+  // that authorizes a redirect.
+  const destination = dashboardReturnUrl(consumed.returnTo, env.ISSUER) ?? new URL('/connect', env.ISSUER).toString();
+  return redirect(destination, {
+    'set-cookie': sessionCookie(env.ISSUER, sessionId),
+    'referrer-policy': 'no-referrer',
+  });
+}
+
+/** The Connect page's own session check: no cookie, no page. */
+async function handleConnectRoot(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const sessionId = connectSessionId(request);
+  const accountId = sessionId === null ? null : await connectSessionAccountId(env.OAUTH_KV, sessionId);
+  if (accountId === null) return redirect('/connect/signin');
+
+  return json({ signedIn: true });
+}
+
+/**
+ * The sign-in half of `/connect`. The key endpoints belong to the MCP Worker.
+ *
+ * `/connect` is the one JSON surface here, and the dashboard reads it from its own origin with the session
+ * cookie, so it answers CORS for the dashboard origin and for nobody else (`@zmcp/core` decides which). The
+ * sign-in and callback routes are browser navigations, never fetches, and carry no CORS headers.
+ */
+export async function handleConnect(request: Request, env: Env): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  switch (pathname) {
+    case '/connect':
+      return (
+        dashboardPreflight(request, env.ISSUER, 'GET, OPTIONS') ??
+        withDashboardCors(request, await handleConnectRoot(request, env), env.ISSUER)
+      );
+    case '/connect/signin':
+      return handleSignIn(request, env);
+    case '/connect/callback':
+      return handleCallback(request, env);
+    default:
+      return textResponse(404, 'Not found');
+  }
+}

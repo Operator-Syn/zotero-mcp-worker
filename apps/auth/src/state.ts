@@ -1,8 +1,9 @@
 /**
- * Signed, short-lived values. The Google redirect carries one as `state`; the
- * consent form carries another as a hidden field. Both are HMAC-SHA256 over a
- * purpose-prefixed body, so a value signed for one step cannot be replayed in
- * the other, and neither stores a server-side session.
+ * Signed, short-lived values. The OAuth Google redirect carries `state`; the
+ * consent form carries `pending`; Connect carries a sign-in `state`. All are
+ * HMAC-SHA256 over a purpose-prefixed body, so a value signed for one step
+ * cannot be replayed in another. The Connect browser session is no longer a
+ * signed value: it is an opaque id looked up in `OAUTH_KV`.
  *
  * The HMAC key is the Google client secret. That secret already authenticates
  * this Worker to Google, is a Worker secret, and never leaves the deployment;
@@ -14,7 +15,7 @@ import { decodeBase64url, encodeBase64url } from './base64url';
 
 const encoder = new TextEncoder();
 
-export type SigningPurpose = 'state' | 'consent';
+export type SigningPurpose = 'state' | 'consent' | 'connect_session';
 
 export interface SignedEnvelope {
   /** Unix seconds after which the value is refused. */

@@ -99,9 +99,17 @@ const REQUIRED = [
   'apps/dashboard/tests/README.md',
   'apps/landing/docs/README.md',
   'apps/landing/tests/README.md',
-  // Scaffolds
+  // The dashboard
   'apps/dashboard/AGENTS.md',
   'apps/dashboard/package.json',
+  'apps/dashboard/wrangler.jsonc',
+  'apps/dashboard/vitest.config.ts',
+  'apps/dashboard/src/routes/index.tsx',
+  'apps/dashboard/src/components/ConnectPage.tsx',
+  'apps/dashboard/src/lib/api.ts',
+  'packages/core/src/dashboard.ts',
+  'packages/core/tests/dashboard.test.ts',
+  // Landing
   'apps/landing/AGENTS.md',
   'apps/landing/package.json',
   // Checks

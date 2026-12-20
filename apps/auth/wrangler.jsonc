@@ -23,8 +23,9 @@
   // first deploy; losing or recreating it invalidates every client and grant.
   // The all-zero id is a local placeholder and must be replaced in production.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
-  // The same database the MCP Worker uses. This Worker reads and writes the
-  // accounts table only; it never reads a Zotero credential.
+  // The same database the MCP Worker uses, for the accounts table only. The
+  // Connect surface writes the account row and nothing about Zotero; the MCP
+  // Worker owns the tenant, the credential and the keyring.
   "d1_databases": [
     {
       "binding": "DB",
@@ -39,6 +40,8 @@
     "ISSUER": "https://auth.syn-forge.com"
   },
   "secrets": {
+    // No Zotero key, and no keyring: this Worker never reads, receives,
+    // encrypts or decrypts one. The MCP Worker owns all three.
     "required": ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]
   }
 }

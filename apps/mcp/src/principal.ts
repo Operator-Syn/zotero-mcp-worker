@@ -169,7 +169,7 @@ function decodeBase64(value: string): Uint8Array {
  * malformed or the wrong size is a misconfiguration, not a caller's error: the
  * gate refuses with 500 rather than guessing a key.
  */
-function parseKeyring(value: string | undefined): MasterKeyring {
+export function parseKeyring(value: string | undefined): MasterKeyring {
   const raw = String(value ?? '').trim();
   if (raw === '') throw new Error('ZOTERO_KEYRING is not set');
 

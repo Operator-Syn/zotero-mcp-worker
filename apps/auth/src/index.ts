@@ -6,9 +6,14 @@
  * for consent, and only then issue a code. Discovery, dynamic client
  * registration, the token endpoint and revocation are the provider's.
  *
- * It never reads a Zotero key. The MCP Worker never reads Google credentials.
- * The only thing the two share is the D1 database, and this Worker touches the
- * accounts table alone.
+ * The Connect surface (`./connect.ts`) signs a person in with Google and gives
+ * the browser an opaque session id stored in `OAUTH_KV`. This Worker never
+ * reads, receives, encrypts or decrypts a Zotero key: the MCP Worker owns the
+ * key endpoints and asks `validateConnectSession` over the Service Binding which
+ * account a cookie names. The MCP Worker never reads Google credentials.
+ *
+ * The only thing the two share is D1 for the account row this Worker writes, and
+ * `OAUTH_KV` for the Connect session this Worker creates and validates.
  *
  * The state carried through Google is an HMAC-signed, ten-minute value bound to
  * the exact authorization request and to a nonce that the ID token must echo.
@@ -25,8 +30,10 @@ import {
 } from '@cloudflare/workers-oauth-provider';
 import { AccountsRepository } from '@zmcp/core';
 import { encodeBase64url } from './base64url';
+import { handleConnect } from './connect';
 import { renderConsentPage } from './consent';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
+import { connectSessionAccountId } from './session';
 import { signValue, verifyValue } from './state';
 
 const RESOURCE = 'https://zotero-mcp.syn-forge.com/mcp';
@@ -108,12 +115,23 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
     if (pathname === '/authorize') return this.handleAuthorize(request);
     if (pathname === '/auth/google/callback') return this.handleCallback(request);
     if (pathname === '/authorize/consent') return this.handleConsent(request);
+    if (pathname === '/connect' || pathname.startsWith('/connect/')) return handleConnect(request, this.env);
     return this.oauth.fetch(request, this.env, this.ctx);
   }
 
   /** RPC for the resource server's Service Binding; never a public route. */
   validateToken(resource: string, token: string) {
     return this.oauth.validateToken(resource, token, this.env);
+  }
+
+  /**
+   * RPC for the MCP Worker's Connect routes; never a public route. The cookie
+   * carries this opaque id, and only this Worker's KV knows the account. A
+   * missing or expired record is `null`, which the caller must treat as `401`.
+   */
+  async validateConnectSession(sessionId: string): Promise<{ accountId: number } | null> {
+    const accountId = await connectSessionAccountId(this.env.OAUTH_KV, sessionId);
+    return accountId === null ? null : { accountId };
   }
 
   private get stateSecret(): string {

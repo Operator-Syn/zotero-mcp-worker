@@ -17,6 +17,7 @@ import {
   OAuthResourceServer,
   type OAuthResourceTokenValidation,
 } from '@cloudflare/workers-oauth-provider';
+import { handleConnect } from './connect';
 import { handleMcpPost, methodNotAllowed } from './mcp';
 import {
   authorized,
@@ -116,6 +117,17 @@ export default {
       const target = new URL(url.toString());
       target.hostname = CANONICAL_HOST;
       return Response.redirect(target.toString(), 308);
+    }
+
+    // The Connect key routes are a browser surface with their own credential:
+    // the opaque session cookie, validated by the authorization Worker over
+    // `AUTH`. They are not behind the resource server (no bearer) and not behind
+    // `TENANCY_MODE`, so they are answered before either is consulted. They also
+    // come before the foreign-Origin check below, because they own a narrower rule:
+    // the dashboard origin is answered with CORS and every other origin is refused
+    // (see `handleConnect`).
+    if (url.pathname.startsWith('/connect/') || url.pathname === '/connect') {
+      return handleConnect(request, env);
     }
 
     // Spec: reject a foreign Origin to defeat DNS-rebinding style abuse. Server-to-

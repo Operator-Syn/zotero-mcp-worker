@@ -2,5 +2,49 @@
   "name": "@zmcp/dashboard",
   "version": "0.1.0",
   "private": true,
-  "description": "Scaffold only. The user-facing dashboard arrives with its first real code."
+  "description": "The user-facing dashboard: sign in, attach a Zotero key, see the libraries it reaches, disconnect. TanStack Start SSR on a Cloudflare Worker. Binds no secret.",
+  "type": "module",
+  "sideEffects": false,
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "deploy": "vite build && wrangler deploy",
+    "cf-typegen": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "bun run typecheck && bun run lint && bun run test"
+  },
+  "dependencies": {
+    "@tanstack/react-router": "^1.171.0",
+    "@tanstack/react-start": "^1.170.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.72.3",
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@tailwindcss/vite": "^4.2.2",
+    "@tanstack/intent": "^0.5.7",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^25.9.3",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "jsdom": "^31.3.0",
+    "tailwindcss": "^4.2.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.4",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.175.0"
+  },
+  "intent": {
+    "skills": [
+      "@tanstack/*"
+    ]
+  }
 }
