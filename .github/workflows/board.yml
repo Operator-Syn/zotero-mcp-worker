@@ -56,8 +56,21 @@ jobs:
           gh project item-list 1 --owner "${REPO%%/*}" --format json --limit 200 \
             --jq '.items[] | "\(.content.number // "") \(.id)"' > items.txt
 
-          while read -r number item; do
-            case " $ISSUES " in
-              *" $number "*) echo "moving #$number"; gh project item-edit --project-id "$PROJECT" --id "$item" --field-id "$FIELD" --single-select-option-id "$OPT" ;;
-            esac
-          done < items.txt
+          # An issue nobody added to the board has no card, and a loop over the cards would skip it
+          # while this step exited 0 - a green run that moved nothing. So iterate the issues this
+          # pull request names, and add the missing card before moving it.
+          # $ISSUES holds digits extracted from the pull request body above, so it cannot carry a
+          # shell metacharacter; nothing else from the event is interpolated into this script.
+          for number in $ISSUES; do
+            item=$(awk -v n="$number" '$1 == n { print $2 }' items.txt)
+            if [ -z "$item" ]; then
+              echo "#$number is not on the board; adding it"
+              item=$(gh project item-add 1 --owner "${REPO%%/*}" \
+                --url "https://github.com/$REPO/issues/$number" --format json --jq '.id')
+              echo "#$number added as item $item"
+            fi
+            [ -n "$item" ] || { echo "::error::no card and none could be added for #$number"; exit 1; }
+            echo "moving #$number"
+            gh project item-edit --project-id "$PROJECT" --id "$item" \
+              --field-id "$FIELD" --single-select-option-id "$OPT"
+          done

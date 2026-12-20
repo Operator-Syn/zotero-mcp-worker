@@ -1,9 +1,9 @@
 import { PRODUCT_NAME } from '~/content/site';
-import { InterestForm } from './InterestForm';
 import { MotionToggle } from './MotionToggle';
 import { ArrowMark, BurstMark, SquiggleMark, TickMark } from './marks';
 import { Reveal } from './Reveal';
 import { Sheet } from './Sheet';
+import { SignInLink } from './SignInLink';
 
 const FACTS = [
   'The service is not open yet.',
@@ -40,20 +40,20 @@ export function Submit() {
               <SquiggleMark className="mt-3 h-4 w-44 text-red-pen" />
               <p className="mt-6 max-w-xl text-[1.15rem] text-ink-soft">
                 If you write a thesis out of a Zotero library and you would rather your assistant read it than have you
-                paste from it, leave an address.
+                paste from it, sign in with Google and begin there.
               </p>
-              <div className="group relative mt-12 max-w-xl">
+              <div className="relative mt-12 max-w-xl">
                 <p
                   aria-hidden="true"
-                  className="absolute top-[8.2rem] right-4 hidden -rotate-3 font-pen group-has-[[aria-live]>div]:invisible text-[2rem] leading-none text-red-pen sm:block"
+                  className="absolute top-[4.25rem] left-[21.25rem] hidden -rotate-3 font-pen text-[2rem] leading-none text-red-pen sm:block lg:hidden xl:block"
                 >
                   start here
                 </p>
                 <ArrowMark
-                  className="pointer-events-none absolute top-[4.8rem] right-[6.6rem] hidden h-[3.6rem] w-28 -scale-y-100 text-red-pen/80 group-has-[[aria-live]>div]:invisible sm:block"
+                  className="pointer-events-none absolute top-[3.7rem] left-[16.5rem] hidden h-[2.4rem] w-[4.5rem] -scale-y-100 text-red-pen/80 sm:block lg:hidden xl:block"
                   delay={160}
                 />
-                <InterestForm variant="closing" />
+                <SignInLink variant="closing" />
               </div>
             </div>
 

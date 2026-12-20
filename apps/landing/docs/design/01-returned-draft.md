@@ -1,6 +1,6 @@
 # The returned draft
 
-The homepage is a thesis chapter handed back by an advisor. Red margin notes ask "source?", and the page answers each from the researcher's own Zotero library. The audience is researchers and thesis students, and the one call to action is an interest-list signup.
+The homepage is a thesis chapter handed back by an advisor. Red margin notes ask "source?", and the page answers each from the researcher's own Zotero library. The audience is researchers and thesis students, and the one call to action is signing in with Google, a link to the dashboard that carries the sign-in. It was an email form for an interest list that was never connected; it was replaced because a list was not what the page was for (issue #19).
 
 ## Why this direction
 
@@ -48,7 +48,7 @@ One authored moment: the hero's marks draw in and notes resolve. Everything else
 
 ## Open
 
-The real endpoint (the product name, Eisora, is settled), the terms and privacy pages, and the interest-list backend. The first three are in `PRODUCT.md`. The last is `INTEREST_LIST_ACTION` in `src/content/site.ts`.
+The real endpoint (the product name, Eisora, is settled), and the terms and privacy pages. Both are in `PRODUCT.md`. The call to action's copy ("Not open yet. You can sign in and connect a library now; your assistant can use it once the service opens.") is true while the production MCP Worker runs with `TENANCY_MODE` off, and has to be rewritten when it does not.
 
 ## The paper stack
 
