@@ -4,8 +4,10 @@
  *
  * Required secrets are never stored here:
  *   wrangler secret put ZOTERO_API_KEY    (from https://www.zotero.org/settings/keys)
- *   (MCP_AUTH_TOKEN, the shared operator token, is retired in production; set it only
- *   for a local TENANCY_MODE=off run, in .dev.vars)
+ *   (MCP_AUTH_TOKEN, the shared operator token, is retired in production. It is not in
+ *   secrets.required, so wrangler does not load it from .dev.vars; for a local
+ *   TENANCY_MODE=off run pass it on the command line:
+ *   wrangler dev --var TENANCY_MODE:off --var MCP_AUTH_TOKEN:<throwaway token>)
  *   wrangler secret put RENDER_TOKEN      (the page renderer's shared secret)
  *   wrangler secret put ZOTERO_KEYRING    (JSON object: key version -> base64 32-byte secret)
  *   wrangler secret put PAYPAL_CLIENT_ID

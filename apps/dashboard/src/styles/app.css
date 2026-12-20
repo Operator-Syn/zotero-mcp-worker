@@ -283,6 +283,27 @@
     font-size: 1.5rem;
     padding: 0.2rem 1rem 0.35rem;
   }
+  /* The daily meter: a native <progress>, so the fill is the element's own value and no inline style is needed. */
+  .meter {
+    display: block;
+    width: 100%;
+    max-width: 28rem;
+    height: 0.9rem;
+    appearance: none;
+    border: 2px solid var(--color-ink);
+    border-radius: 3px;
+    background-color: var(--color-paper-old);
+    overflow: hidden;
+  }
+  .meter::-webkit-progress-bar {
+    background-color: var(--color-paper-old);
+  }
+  .meter::-webkit-progress-value {
+    background-color: var(--color-blue-pen);
+  }
+  .meter::-moz-progress-bar {
+    background-color: var(--color-blue-pen);
+  }
   /* A rubber stamp striking the page. */
   .stamp {
     display: inline-block;

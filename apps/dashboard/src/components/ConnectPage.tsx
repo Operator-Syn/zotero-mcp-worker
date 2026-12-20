@@ -7,6 +7,7 @@ import { Masthead } from './Masthead';
 import { DashMark, SquiggleMark, TickMark } from './marks';
 import { NextSteps } from './NextSteps';
 import { Sheet } from './Sheet';
+import { UsagePanel } from './UsagePanel';
 
 type FormStatus =
   | { readonly status: 'idle' }
@@ -179,6 +180,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
             {view.phase === 'connected' && (
               <Connected
                 account={view.account}
+                api={api}
                 mcpAddress={mcpAddress}
                 disconnect={view.disconnect}
                 onAsk={() => setDisconnect({ status: 'confirming' })}
@@ -360,6 +362,7 @@ function NoKey({ form, onSubmit }: { readonly form: FormStatus; readonly onSubmi
 }
 
 interface ConnectedProps {
+  readonly api: ConnectApi;
   readonly account: Account;
   readonly mcpAddress: string;
   readonly disconnect: DisconnectStatus;
@@ -368,7 +371,7 @@ interface ConnectedProps {
   readonly onConfirm: () => void;
 }
 
-function Connected({ account, mcpAddress, disconnect, onAsk, onCancel, onConfirm }: ConnectedProps) {
+function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onConfirm }: ConnectedProps) {
   const working = disconnect.status === 'working';
   return (
     <>
@@ -437,6 +440,8 @@ function Connected({ account, mcpAddress, disconnect, onAsk, onCancel, onConfirm
           )}
         </section>
       )}
+
+      {account.permissions !== null && account.error === null && <UsagePanel api={api} />}
 
       {account.permissions !== null && account.error === null && <NextSteps address={mcpAddress} />}
 

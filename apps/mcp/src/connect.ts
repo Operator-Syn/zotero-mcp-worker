@@ -22,11 +22,14 @@ import {
   allowedDashboardOrigin,
   dashboardPreflight,
   decryptKey,
+  effectiveLimits,
   encryptKey,
   type MasterKeyring,
   SQL,
   type Tenant,
   TenantsRepository,
+  usageReset,
+  usedToday,
   withDashboardCors,
 } from '@zmcp/core';
 import { parseKeyring } from './principal';
@@ -494,6 +497,37 @@ async function handleState(request: Request, env: Env): Promise<Response> {
 }
 
 /**
+ * `GET /connect/usage`: the signed-in person's daily allowance, what they have
+ * spent today and when it resets, for the dashboard's meter.
+ *
+ * Authenticated exactly like `/connect/state`, and it charges nothing: reading
+ * your own meter is not a tool call, so neither `consumeUsage` nor `consumeRate`
+ * is reached from here. The clock is read once, so `limit`, `used` and `resetAt`
+ * all describe the same instant; the limit comes from `effectiveLimits`, never a
+ * literal, so a boosted tenant sees the doubled cap.
+ */
+async function handleUsage(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  const tenant = await tenantForAccount(env.DB, accountId);
+  if (tenant === null) return json({ error: 'No Zotero key is connected, so there is no usage to show.' }, 404);
+
+  const now = new Date();
+  const limit = effectiveLimits(tenant.boostUntil, now).dailyCap;
+  const used = await usedToday(env.DB, tenant.id, now);
+  return json({
+    limit,
+    used,
+    remaining: Math.max(0, limit - used),
+    resetAt: usageReset(now).toISOString(),
+    boostUntil: tenant.boostUntil,
+  });
+}
+
+/**
  * Clear the shared session cookie. Its attributes must match the one
  * `apps/auth/src/session.ts` sets, including the production registrable domain,
  * or the browser keeps the old value. Clearing the cookie is not the same as
@@ -573,6 +607,7 @@ async function handleSignOut(request: Request, env: Env): Promise<Response> {
 const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
   '/connect/key': 'POST',
   '/connect/state': 'GET',
+  '/connect/usage': 'GET',
   '/connect/disconnect': 'POST',
   '/connect/signout': 'POST',
 };
@@ -584,6 +619,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleKey(request, env);
     case '/connect/state':
       return handleState(request, env);
+    case '/connect/usage':
+      return handleUsage(request, env);
     case '/connect/disconnect':
       return handleDisconnect(request, env);
     case '/connect/signout':
