@@ -1,0 +1,56 @@
+name: pdf-render
+
+# Renders PDF pages to PNG for callers that cannot run poppler — a Cloudflare
+# Worker in Eisora's case, but nothing here is Eisora-specific.
+#
+# One container, no database, no persistence: a render is stateless.
+#
+# First run, from this directory:
+#   openssl rand -hex 32 > .render-token && chmod 600 .render-token
+#   docker compose up -d --build
+#   curl -s localhost:10120/health        # {"ok":true}
+#
+# The Worker needs two things to reach it: RENDER_URL (a var, the service's
+# https URL) and RENDER_TOKEN (a secret, the same string as .render-token).
+# README.md carries the whole wiring.
+
+services:
+  pdf-render:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pdf-render:0.1.1
+    container_name: pdf-render
+    restart: unless-stopped
+
+    # RENDER_TOKEN arrives from this 0600 file, so the value never appears in
+    # this file, in the image or in the repository.
+    env_file:
+      - .render-token
+
+    # Loopback only: put a TLS terminator in front. The Worker will not call a
+    # plain-HTTP endpoint, and this port must not be published wider than the
+    # host.
+    ports:
+      - "127.0.0.1:10120:8000"
+
+    # Bounded on a host that may already swap: poppler on a hostile PDF must
+    # not be able to take the box down.
+    mem_limit: 512m
+    # No swap headroom, for the same reason: a slow render must not push a
+    # neighbour out of memory.
+    memswap_limit: 512m
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=192m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

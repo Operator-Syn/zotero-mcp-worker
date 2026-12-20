@@ -1,0 +1,9 @@
+# apps/render/tests — why this folder is empty
+
+There is no test suite for the Python service, and a placeholder that reports a pass for nothing would be worse than the gap.
+
+**What covers the contract today, from the other side.** The caller is the test surface: `apps/mcp/tests/render.test.ts` drives `renderPdfPages` against a stubbed renderer and holds the request shape (multipart fields, the token header), the response mapping, and the failure reading — a relayed 4xx, a dead connection or 504 reported as "rendering unavailable", a 401 as a deployment fault. `apps/mcp/tests/pdf-pages.test.ts` holds what the Worker does with the pages that come back, including the R2 cache. Protocol edges of the tool itself are in `apps/mcp/tests/mcp.test.ts`. All of it runs inside workerd on every `bun run check`, so a change to the contract that breaks the Worker fails the root gate before it can be deployed.
+
+**What nothing covers.** The Python app's own behaviour — spooling, the size and magic-byte refusals, page parsing, the timeout, and the parallel page rendering — is exercised only by running the container. That is the smoke in [`../README.md`](../README.md): health, a no-token `401`, a five-page render with the page order and dimensions checked, and the timing against the quoted numbers.
+
+**Why not add pytest here.** The interesting behaviour needs `pdftoppm`, which means the tests would either run in the image or carry poppler as a system dependency of this repository's CI. Neither exists yet, and adding a Python toolchain to a repository whose gate is `bun run check` is its own decision rather than a side effect of moving a file. If that decision is taken, this folder is where the suite goes: a multipart POST against the ASGI app with a generated fixture PDF, one case per refusal code, and one asserting that five pages finish in less time than five page-times.
