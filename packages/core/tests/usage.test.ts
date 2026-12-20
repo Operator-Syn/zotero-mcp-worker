@@ -13,6 +13,7 @@ import {
   USAGE_RENDER_WEIGHT,
   usageDay,
   usageReset,
+  usedToday,
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migrationSql from '../migrations/0001_tenants.sql?raw';
@@ -422,5 +423,62 @@ describe('donation boost', () => {
     await expect(
       db.batch(migrationStatements(boostMigrationSql).map((statement) => db.prepare(statement))),
     ).rejects.toThrow();
+  });
+});
+
+describe('usedToday', () => {
+  const NOW = new Date('2026-12-19T12:00:00.000Z');
+
+  beforeEach(async () => {
+    await dropSchema();
+    await applySchema();
+    await seedTenant(repository(), TENANT_A);
+    await seedTenant(repository(), TENANT_B);
+  });
+
+  async function rows(tenantId: string): Promise<{ day: string; weight: number }[]> {
+    const result = await db
+      .prepare('SELECT day, weight FROM usage_daily WHERE tenant_id = ? ORDER BY day')
+      .bind(tenantId)
+      .all<{ day: string; weight: number }>();
+    return result.results;
+  }
+
+  it('sums the read row and the render row of the same day into one number', async () => {
+    const repo = repository();
+    await repo.incrementUsage(TENANT_A, 7, NOW, 'read');
+    await repo.incrementUsage(TENANT_A, USAGE_RENDER_WEIGHT * 2, NOW, 'render');
+    await expect(usedToday(db, TENANT_A, NOW)).resolves.toBe(7 + USAGE_RENDER_WEIGHT * 2);
+  });
+
+  it('ignores a row from another day and another tenant', async () => {
+    const repo = repository();
+    await repo.incrementUsage(TENANT_A, 5, NOW, 'read');
+    await repo.incrementUsage(TENANT_A, 900, new Date('2026-12-18T23:59:59.000Z'), 'read');
+    await repo.incrementUsage(TENANT_A, 900, new Date('2026-12-18T23:59:59.000Z'), 'render');
+    await repo.incrementUsage(TENANT_B, 400, NOW, 'read');
+    await expect(usedToday(db, TENANT_A, NOW)).resolves.toBe(5);
+  });
+
+  it('returns 0 when the tenant has no rows', async () => {
+    await expect(usedToday(db, TENANT_A, NOW)).resolves.toBe(0);
+  });
+
+  it('reads the day through the same offset the counters are written with', async () => {
+    const repo = repository();
+    const late = new Date('2026-12-19T23:30:00.000Z');
+    await repo.incrementUsage(TENANT_A, 3, late, 'read');
+    // At +60 minutes the instant is already the next day, so today's counter is a different row.
+    await expect(usedToday(db, TENANT_A, late, 60)).resolves.toBe(0);
+    await expect(usedToday(db, TENANT_A, late, 0)).resolves.toBe(3);
+  });
+
+  it('is a read: it inserts, increments and charges nothing', async () => {
+    await repository().incrementUsage(TENANT_A, 11, NOW, 'read');
+    const before = await rows(TENANT_A);
+    await usedToday(db, TENANT_A, NOW);
+    await usedToday(db, TENANT_B, NOW);
+    await expect(rows(TENANT_A)).resolves.toEqual(before);
+    await expect(rows(TENANT_B)).resolves.toEqual([]);
   });
 });

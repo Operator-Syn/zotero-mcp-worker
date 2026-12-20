@@ -1,4 +1,12 @@
-import { decryptKey, type MasterKeyring, TenantsRepository } from '@zmcp/core';
+import {
+  BOOST_MULTIPLIER,
+  decryptKey,
+  type MasterKeyring,
+  TenantsRepository,
+  USAGE_DAILY_CAP,
+  USAGE_RENDER_WEIGHT,
+  usageReset,
+} from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { db, resetSchema, TEST_ENV } from './helpers/isolation';
@@ -527,6 +535,7 @@ describe('connect CORS: the dashboard origin only', () => {
     for (const [path, method] of [
       ['/connect/key', 'POST'],
       ['/connect/state', 'GET'],
+      ['/connect/usage', 'GET'],
       ['/connect/disconnect', 'POST'],
       ['/connect/signout', 'POST'],
     ] as const) {
@@ -704,5 +713,175 @@ describe('the write-scope warning', () => {
     expectNoKeyMaterial(stateBody);
     expect(stateBody).not.toContain(row.ciphertext);
     expect(stateBody).not.toContain(row.iv);
+  });
+});
+
+describe('GET /connect/usage', () => {
+  async function tenantFor(accountId: number): Promise<string> {
+    const tenant = await new TenantsRepository(db()).createTenant({ id: `acct_${accountId}`, accountId });
+    return tenant.id;
+  }
+
+  async function usageRows(tenantId: string): Promise<{ day: string; weight: number }[]> {
+    const result = await db()
+      .prepare('SELECT day, weight FROM usage_daily WHERE tenant_id = ? ORDER BY day')
+      .bind(tenantId)
+      .all<{ day: string; weight: number }>();
+    return result.results;
+  }
+
+  async function rateRows(tenantId: string): Promise<unknown[]> {
+    const result = await db().prepare('SELECT * FROM usage_rate WHERE tenant_id = ?').bind(tenantId).all();
+    return result.results;
+  }
+
+  function withOrigin(request: Request, origin: string): Request {
+    const headers = new Headers(request.headers);
+    headers.set('origin', origin);
+    return new Request(request, { headers });
+  }
+
+  it('answers the five-field shape: limit, used (reads plus renders), remaining, resetAt and a null boost', async () => {
+    const accountId = await account();
+    const tenantId = await tenantFor(accountId);
+    const repo = new TenantsRepository(db());
+    await repo.incrementUsage(tenantId, 40, new Date(), 'read');
+    await repo.incrementUsage(tenantId, USAGE_RENDER_WEIGHT * 3, new Date(), 'render');
+    const asked: string[] = [];
+
+    const before = Date.now();
+    const response = await worker.fetch(
+      connectRequest('/connect/usage', LIVE_SESSION),
+      envFor({ accountId }, (id) => asked.push(id)),
+      CTX,
+    );
+    const after = Date.now();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('content-type')).toMatch(/application\/json/);
+    expect(asked).toEqual([LIVE_SESSION]);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(['boostUntil', 'limit', 'remaining', 'resetAt', 'used']);
+    expect(body).toEqual({
+      limit: USAGE_DAILY_CAP,
+      used: 40 + USAGE_RENDER_WEIGHT * 3,
+      remaining: USAGE_DAILY_CAP - 40 - USAGE_RENDER_WEIGHT * 3,
+      resetAt: body.resetAt,
+      boostUntil: null,
+    });
+    // The reset is the next day boundary of the clock the route read, not a literal.
+    const resetAt = Date.parse(String(body.resetAt));
+    expect([usageReset(new Date(before)).getTime(), usageReset(new Date(after)).getTime()]).toContain(resetAt);
+  });
+
+  it('401 with no cookie, without asking AUTH, and 401 for a session AUTH does not know', async () => {
+    const asked: string[] = [];
+    const noCookie = await worker.fetch(
+      connectRequest('/connect/usage', null),
+      envFor(null, (id) => asked.push(id)),
+      CTX,
+    );
+    expect(noCookie.status).toBe(401);
+    expect(await noCookie.json()).toEqual({ error: 'Sign in to continue.' });
+    expect(asked).toEqual([]);
+
+    const unknown = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor(null), CTX);
+    expect(unknown.status).toBe(401);
+    expect(await unknown.json()).toEqual({ error: 'Sign in to continue.' });
+  });
+
+  it('403 for a foreign Origin, before the session is read', async () => {
+    const accountId = await account();
+    await tenantFor(accountId);
+    const asked: string[] = [];
+
+    const response = await worker.fetch(
+      withOrigin(connectRequest('/connect/usage', LIVE_SESSION), 'https://evil.example'),
+      envFor({ accountId }, (id) => asked.push(id)),
+      CTX,
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    expect(asked).toEqual([]);
+  });
+
+  it('echoes the dashboard origin with credentials', async () => {
+    const accountId = await account();
+    await tenantFor(accountId);
+
+    const response = await worker.fetch(
+      withOrigin(connectRequest('/connect/usage', LIVE_SESSION), DASHBOARD),
+      envFor({ accountId }),
+      CTX,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+    expect(response.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(response.headers.get('vary')).toMatch(/Origin/);
+  });
+
+  it('reports a boosted tenant its doubled limit and its own boostUntil', async () => {
+    const accountId = await account();
+    const tenantId = await tenantFor(accountId);
+    const boostUntil = await new TenantsRepository(db()).recordBoost(tenantId, new Date());
+
+    const response = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body.limit).toBe(USAGE_DAILY_CAP * BOOST_MULTIPLIER);
+    expect(body.remaining).toBe(USAGE_DAILY_CAP * BOOST_MULTIPLIER);
+    expect(body.boostUntil).toBe(boostUntil);
+  });
+
+  it('never reports a negative remainder when the tenant is over its limit', async () => {
+    const accountId = await account();
+    const tenantId = await tenantFor(accountId);
+    await new TenantsRepository(db()).incrementUsage(tenantId, USAGE_DAILY_CAP + 5, new Date(), 'read');
+
+    const response = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
+    expect(await response.json()).toMatchObject({ used: USAGE_DAILY_CAP + 5, remaining: 0 });
+  });
+
+  it('charges nothing: the usage rows and the rate bucket are unchanged after any number of calls', async () => {
+    const accountId = await account();
+    const tenantId = await tenantFor(accountId);
+    await new TenantsRepository(db()).incrementUsage(tenantId, 25, new Date(), 'read');
+    const rowsBefore = await usageRows(tenantId);
+    const rateBefore = await rateRows(tenantId);
+    expect(rowsBefore).toHaveLength(1);
+
+    for (let call = 0; call < 3; call += 1) {
+      const response = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
+      expect(response.status).toBe(200);
+    }
+
+    await expect(usageRows(tenantId)).resolves.toEqual(rowsBefore);
+    await expect(rateRows(tenantId)).resolves.toEqual(rateBefore);
+  });
+
+  it('writes no row for a tenant that has spent nothing', async () => {
+    const accountId = await account();
+    const tenantId = await tenantFor(accountId);
+
+    const response = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
+    expect(await response.json()).toMatchObject({ used: 0, remaining: USAGE_DAILY_CAP });
+    await expect(usageRows(tenantId)).resolves.toEqual([]);
+  });
+
+  it('is GET only, and an account with no tenant gets a plain refusal rather than a made-up zero', async () => {
+    const accountId = await account();
+    const wrongMethod = await worker.fetch(
+      connectRequest('/connect/usage', LIVE_SESSION, 'POST'),
+      envFor({ accountId }),
+      CTX,
+    );
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.get('allow')).toBe('GET');
+
+    const noTenant = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
+    expect(noTenant.status).toBe(404);
+    const body = (await noTenant.json()) as { error?: unknown };
+    expect(typeof body.error).toBe('string');
+    await expect(tenantCount(accountId)).resolves.toBe(0);
   });
 });

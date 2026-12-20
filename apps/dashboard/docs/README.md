@@ -4,13 +4,15 @@ The dashboard is Eisora's user-facing app. Today it is one page, **Connect**, at
 
 ## The three states
 
-| State           | How the page knows                 | What it shows                                                                                                     |
-| --------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Not signed in   | `GET /connect/state` answers `401` | One sentence and "Sign in with Google", a link to the authorization Worker                                        |
-| Signed in, none | `200` with `connected: false`      | A password field for the key, where to create one, "read-only is enough", "stored encrypted", and a submit button |
-| Connected       | `200` with `connected: true`       | What Zotero says the key may do, the libraries it reaches, and "Disconnect Zotero key" behind a confirmation      |
+| State           | How the page knows                 | What it shows                                                                                                               |
+| --------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Not signed in   | `GET /connect/state` answers `401` | One sentence and "Sign in with Google", a link to the authorization Worker                                                  |
+| Signed in, none | `200` with `connected: false`      | A password field for the key, where to create one, "read-only is enough", "stored encrypted", and a submit button           |
+| Connected       | `200` with `connected: true`       | What Zotero says the key may do, the libraries it reaches, today's usage, and "Disconnect Zotero key" behind a confirmation |
 
-When a key is stored and the server can read it, the connected view ends with "what to do next": the MCP address to give an assistant (`https://zotero-mcp.syn-forge.com/mcp`, in a select-all block), where to add it in Claude and Claude Code, that a Google sign-in follows and must use the same account, and a question that checks the assistant can see the libraries listed above. It opens by saying the key is stored and what an assistant needs, which is true while production runs with tenancy on. It is not shown before a key exists, when signed out, or when the server reports a problem with the key.
+When a key is stored and the server can read it, the connected view also shows **today's allowance**: what has been spent, of what limit ("3,140 of 10,000 today"), a progress bar, and a countdown ("resets in 6h 12m", "resets in 40s", then "resets at <time>" once the instant has passed). It asks `GET /connect/usage` every five seconds and when the window regains focus (TanStack Query, `queryKey: ['usage']`), and the countdown is local arithmetic on `resetAt`, one tick a second, with no request. The bar is a native `<progress>` element, which the CSP allows because it needs no inline `style`. The figures are read-equivalents: a call counts as 1 and a page render as 20, which the page says in a sentence. A refusal or a failure is shown in the server's words, or as "the request did not complete"; there is no zero-state guess. Reading the meter charges nothing (`apps/mcp/docs/11-usage-display.md`).
+
+The connected view then ends with "what to do next": the MCP address to give an assistant (`https://zotero-mcp.syn-forge.com/mcp`, in a select-all block), where to add it in Claude and Claude Code, that a Google sign-in follows and must use the same account, and a question that checks the assistant can see the libraries listed above. It opens by saying the key is stored and what an assistant needs, which is true while production runs with tenancy on. It is not shown before a key exists, when signed out, or when the server reports a problem with the key.
 
 Whenever the person is signed in (with a key stored or without), a "Sign out" button sits under the page. It calls `POST /connect/signout`, which ends the session on the server and leaves the stored key alone, then shows the signed-out page with a one-line notice. A failure is shown in the server's words and the person stays signed in. It is a different button from "Disconnect Zotero key", which deletes the key.
 
@@ -18,10 +20,10 @@ A refusal (`400`, `422`) keeps the form and shows the server's message unchanged
 
 ## Origins it calls
 
-| Origin                             | Worker      | Used for                                                                                                                      |
-| ---------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `https://auth.syn-forge.com`       | `apps/auth` | A navigation to `/connect/signin?return=https://dash.eisora.syn-forge.com/`; the Worker follows `return` only if allow-listed |
-| `https://zotero-mcp.syn-forge.com` | `apps/mcp`  | `fetch` of `/connect/state`, `/connect/key`, `/connect/disconnect` and `/connect/signout`, with the session cookie            |
+| Origin                             | Worker      | Used for                                                                                                                             |
+| ---------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `https://auth.syn-forge.com`       | `apps/auth` | A navigation to `/connect/signin?return=https://dash.eisora.syn-forge.com/`; the Worker follows `return` only if allow-listed        |
+| `https://zotero-mcp.syn-forge.com` | `apps/mcp`  | `fetch` of `/connect/state`, `/connect/usage`, `/connect/key`, `/connect/disconnect` and `/connect/signout`, with the session cookie |
 
 Both are constants in `src/lib/origins.ts`. Under `vite dev` they become `http://127.0.0.1:8788` and `http://127.0.0.1:8787`, and this page is `http://127.0.0.1:3101`. The Workers answer CORS for that dashboard origin only and refuse every other; the allow-list is `packages/core/src/dashboard.ts`.
 

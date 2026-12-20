@@ -1,0 +1,37 @@
+# Usage display: `GET /connect/usage`
+
+The dashboard shows a signed-in person their daily allowance, what they have spent today and when it resets. This page is the route that feeds it.
+
+## The endpoint
+
+`GET https://zotero-mcp.syn-forge.com/connect/usage`, a fifth Connect route beside `/connect/key`, `/connect/state`, `/connect/disconnect` and `/connect/signout`. It is authenticated exactly like `/connect/state`: the `connect_session` cookie is read, `AUTH.validateConnectSession` is asked which account it names, and `null` is `401` with `{"error": "Sign in to continue."}`. The CORS policy, the foreign-`Origin` `403` and the preflight (`GET, OPTIONS`) are `handleConnect`'s and are not repeated here.
+
+```json
+{ "limit": 10000, "used": 3140, "remaining": 6860, "resetAt": "2026-12-21T00:00:00.000Z", "boostUntil": null }
+```
+
+| Field        | Meaning                                                                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `limit`      | `effectiveLimits(tenant.boostUntil, now).dailyCap`: 10,000 for everyone, doubled while a donation boost is live. Never a literal here |
+| `used`       | `usedToday(db, tenant.id, now)`: the read counter plus the render counter for the current usage day                                   |
+| `remaining`  | `Math.max(0, limit - used)`; never negative                                                                                           |
+| `resetAt`    | `usageReset(now).toISOString()`: the next day boundary, the same instant a refused call reports                                       |
+| `boostUntil` | The tenant's own `boost_until` in epoch milliseconds, or `null` when it has never been boosted                                        |
+
+The clock is read once per request, so the five fields describe one instant. The tenant is found by the same lookup `/connect/state` uses (`tenantForAccount`). An account that has signed in but never stored a key has no tenant, and the route answers `404` with a sentence saying so rather than inventing a zero; the dashboard only asks once a key is stored.
+
+## Units
+
+Every number is in read-equivalents. Any admitted call costs 1; a page render costs `USAGE_RENDER_WEIGHT` (20), because the renderer is the scarce resource. Reads are stored under the plain day key and renders under `<day>:render` (`usageCounterKey`), so `usedToday` adds the two rows, written as `day = ?2 OR day = ?2 || ':render'` rather than a `LIKE`. `limit` is therefore a count of reads, not of pages: the 10,000 base cap is 10,000 reads or 500 renders, and a boosted 20,000 is 1,000 renders. The dashboard states the 1-and-20 weights as text; `apps/dashboard/tests/jsdom/usage.test.tsx` reads `USAGE_RENDER_WEIGHT` from the core source and fails if the sentence disagrees.
+
+## It charges nothing
+
+Reading your own meter is not a tool call. The handler never calls `consumeUsage` or `consumeRate`, and `usedToday` is a `SELECT` that inserts and increments nothing. A tab left open polling every five seconds therefore cannot spend the allowance it is displaying, and a person who has hit the cap can still see why. `tests/connect.test.ts` ("GET /connect/usage") asserts the `usage_daily` rows and the `usage_rate` bucket are identical after the call, and that a tenant with no spend gets no row.
+
+## Why polling, not a websocket
+
+The counter moves only when that person's own MCP requests arrive at the Worker, which is a few times a minute at most. A push channel would mean a Durable Object per visitor, kept alive to hold a socket, for a number that changes that rarely; five-second polling is one cheap indexed read per open tab. The dashboard polls with TanStack Query (`refetchInterval: 5000`, `staleTime: 0`, and a refetch when the window regains focus) and counts down to `resetAt` locally every second, so the countdown costs no request. `GET /mcp` stays `405`: this route is a Connect route, authenticated by the browser session, and has nothing to do with the MCP transport.
+
+## Where it is tested
+
+`packages/core/tests/usage.test.ts` ("usedToday") for the read; `apps/mcp/tests/connect.test.ts` ("GET /connect/usage") for the shape, `401`, the foreign-origin `403`, the echoed dashboard origin, a boosted tenant and the no-charge guarantee; `apps/dashboard/tests/jsdom/usage.test.tsx` for the panel.
