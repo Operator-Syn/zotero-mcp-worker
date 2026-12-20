@@ -18,6 +18,7 @@ const ISSUER = 'https://auth.syn-forge.com';
 const CLIENT_ID = 'test-client.apps.googleusercontent.com';
 const STATE_SECRET = 'test-client-secret';
 const DASHBOARD = 'https://dash.eisora.syn-forge.com/';
+const DASHBOARD_CONNECT = 'https://dash.eisora.syn-forge.com/connect';
 
 const db = env.DB;
 const worker = new AuthWorker({} as ExecutionContext, env as unknown as Env);
@@ -208,10 +209,12 @@ afterEach(() => {
 });
 
 describe('connect sign-in', () => {
-  it('redirects GET /connect to sign-in when there is no cookie', async () => {
+  it('answers GET /connect with 404 and writes nothing', async () => {
     const response = await SELF.fetch(`${ISSUER}/connect`, { redirect: 'manual' });
-    expect(response.status).toBe(302);
-    expect(new URL(response.headers.get('location') ?? '', ISSUER).pathname).toBe('/connect/signin');
+    expect(response.status).toBe(404);
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
   });
 
   it('refuses a callback with a tampered state and writes no account', async () => {
@@ -236,20 +239,21 @@ describe('connect sign-in', () => {
     await expect(accountCount()).resolves.toBe(0);
   });
 
-  it('accepts the cookie a valid sign-in sets', async () => {
-    const { cookie } = await signIn();
-    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie }, redirect: 'manual' });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ signedIn: true });
+  it('accepts the session a valid sign-in sets', async () => {
+    const { sessionId, accountId } = await signIn();
+    await expect(worker.validateConnectSession(sessionId)).resolves.toEqual({ accountId });
   });
 
-  it('treats a cookie whose id is altered as absent', async () => {
+  it('treats a session id altered in the cookie as unknown', async () => {
     const { sessionId } = await signIn();
-    const altered = `connect_session=${sessionId[0] === 'A' ? 'B' : 'A'}${sessionId.slice(1)}`;
+    const altered = `${sessionId[0] === 'A' ? 'B' : 'A'}${sessionId.slice(1)}`;
 
-    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie: altered }, redirect: 'manual' });
-    expect(response.status).toBe(302);
-    expect(new URL(response.headers.get('location') ?? '', ISSUER).pathname).toBe('/connect/signin');
+    await expect(worker.validateConnectSession(altered)).resolves.toBeNull();
+  });
+
+  it('sends a sign-in with no return URL to the dashboard Connect page', async () => {
+    const { destination } = await signIn();
+    expect(destination).toBe(DASHBOARD_CONNECT);
   });
 
   it('sends the browser back to the dashboard when sign-in carried an allowed return URL', async () => {
@@ -258,7 +262,7 @@ describe('connect sign-in', () => {
     expect(cookie.startsWith('connect_session=')).toBe(true);
   });
 
-  it('ignores a return URL that is not on the allow-list and lands on /connect instead', async () => {
+  it('ignores a return URL that is not on the allow-list and lands on the dashboard Connect page', async () => {
     for (const hostile of [
       'https://evil.example/',
       'https://dash.eisora.syn-forge.com.evil.example/',
@@ -269,7 +273,7 @@ describe('connect sign-in', () => {
     ]) {
       await resetSchema();
       const { destination } = await signIn(`?return=${encodeURIComponent(hostile)}`);
-      expect(destination, hostile).toBe(`${ISSUER}/connect`);
+      expect(destination, hostile).toBe(DASHBOARD_CONNECT);
     }
   });
 
@@ -306,25 +310,25 @@ describe('connect sign-in', () => {
       redirect: 'manual',
     });
     expect(response.status).toBe(302);
-    expect(response.headers.get('location')).toBe(`${ISSUER}/connect`);
+    expect(response.headers.get('location')).toBe(DASHBOARD_CONNECT);
   });
 
   it('answers CORS on /connect for the dashboard origin only, with credentials', async () => {
-    const { cookie } = await signIn();
-
     const allowed = await SELF.fetch(`${ISSUER}/connect`, {
-      headers: { cookie, origin: 'https://dash.eisora.syn-forge.com' },
+      headers: { origin: 'https://dash.eisora.syn-forge.com' },
       redirect: 'manual',
     });
+    expect(allowed.status).toBe(404);
     expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dash.eisora.syn-forge.com');
     expect(allowed.headers.get('access-control-allow-credentials')).toBe('true');
     expect(allowed.headers.get('vary')).toMatch(/Origin/);
 
     for (const origin of ['https://evil.example', 'http://127.0.0.1:3101', 'null']) {
-      const refused = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie, origin }, redirect: 'manual' });
+      const refused = await SELF.fetch(`${ISSUER}/connect`, { headers: { origin }, redirect: 'manual' });
+      expect(refused.status, origin).toBe(404);
       expect(refused.headers.get('access-control-allow-origin'), origin).toBeNull();
       expect(refused.headers.get('access-control-allow-credentials'), origin).toBeNull();
-      expect(refused.headers.get('vary')).toMatch(/Origin/);
+      expect(refused.headers.get('vary'), origin).toMatch(/Origin/);
     }
   });
 
@@ -341,7 +345,7 @@ describe('connect sign-in', () => {
       method: 'OPTIONS',
       headers: { origin: 'https://evil.example', 'access-control-request-method': 'GET' },
     });
-    expect(refused.status).toBe(405);
+    expect(refused.status).toBe(404);
     expect(refused.headers.get('access-control-allow-origin')).toBeNull();
   });
 
@@ -368,14 +372,12 @@ describe('connect sign-in', () => {
   });
 
   it('completes a valid sign-in and sets the session cookie', async () => {
-    const { cookie, sessionId } = await signIn();
+    const { cookie, sessionId, accountId, destination } = await signIn();
+    expect(destination).toBe(DASHBOARD_CONNECT);
     expect(sessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(cookie.startsWith('connect_session=')).toBe(true);
     await expect(accountCount()).resolves.toBe(1);
-
-    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie }, redirect: 'manual' });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ signedIn: true });
+    await expect(worker.validateConnectSession(sessionId)).resolves.toEqual({ accountId });
   });
 
   it('refuses a replayed state and writes nothing the second time', async () => {
