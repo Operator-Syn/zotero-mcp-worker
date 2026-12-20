@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectPage } from '~/components/ConnectPage';
 import { setMotionChoice } from '~/hooks/useMotion';
 import { createConnectApi } from '~/lib/api';
-import { MIN_HEIGHT, MIN_WIDTH } from '~/lib/cabinet';
+import { MIN_HEIGHT, MIN_WIDTH, OPEN_SETTLE_MS } from '~/lib/cabinet';
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
 /**
@@ -216,7 +216,7 @@ describe('the cabinet follows the page', () => {
 });
 
 describe('the cabinet answers the pointer', () => {
-  it('opens the page drawer when the cabinet drawer is clicked, shuts it on a second click, and brings an opened one into view', async () => {
+  it('goes to a section: a click opens its page drawer and scrolls it to the top of the window', async () => {
     mount();
     await ready();
 
@@ -224,11 +224,129 @@ describe('the cabinet answers the pointer', () => {
     await userEvent.click(strip());
     expect(drawer('grants').open).toBe(true);
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' });
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'start', behavior: 'smooth' });
+    // It is that drawer that was scrolled to, not another.
+    expect(scrollIntoView.mock.contexts[0]).toBe(drawer('grants'));
+  });
+
+  it('never shuts a drawer: a second click leaves it open and takes the person back to it', async () => {
+    mount();
+    await ready();
+
+    scene.handle.pick.mockImplementation(() => 3);
     await userEvent.click(strip());
-    expect(drawer('grants').open).toBe(false);
-    // Closing does not move the page.
+    scrollIntoView.mockClear();
+    await userEvent.click(strip());
+    expect(drawer('grants').open).toBe(true);
+    // Already open, so nothing is growing and one scroll is enough.
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    // Shutting is the real tab's job.
+    await userEvent.click(tab('grants'));
+    expect(drawer('grants').open).toBe(false);
+  });
+
+  it('scrolls to a drawer that was already open from the start once, and never schedules a second scroll', async () => {
+    mount();
+    await ready();
+    expect(drawer('usage').open).toBe(true);
+
+    scene.handle.pick.mockImplementation(() => 0);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(strip());
+      expect(drawer('usage').open).toBe(true);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      // Nothing is growing, so there is nothing to wait for: not after the settle time, and not on a transition either.
+      await act(async () => {
+        vi.advanceTimersByTime(OPEN_SETTLE_MS * 3);
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('scrolls again when the drawer has finished opening, because the page grew while it did', async () => {
+    mount();
+    await ready();
+
+    scene.handle.pick.mockImplementation(() => 4);
+    await userEvent.click(strip());
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    // The browser says the opening has finished: the content box's transition, reported on the drawer.
+    const ended = new Event('transitionend');
+    Object.defineProperty(ended, 'pseudoElement', { value: '::details-content' });
+    await act(async () => {
+      drawer('libraries').dispatchEvent(ended);
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: 'start', behavior: 'smooth' });
+
+    // Once only: a later transition of the same drawer does not move the page again.
+    await act(async () => {
+      drawer('libraries').dispatchEvent(ended);
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a transition that is not the drawer’s opening', async () => {
+    mount();
+    await ready();
+
+    scene.handle.pick.mockImplementation(() => 4);
+    await userEvent.click(strip());
+    const other = new Event('transitionend');
+    Object.defineProperty(other, 'pseudoElement', { value: '' });
+    await act(async () => {
+      drawer('libraries').dispatchEvent(other);
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it('scrolls again after the settle time when no transition ever fires, as with motion off', async () => {
+    mount();
+    await ready();
+    scene.handle.pick.mockImplementation(() => 2);
+    // The clock is faked only now: the page above needed real timers to get ready.
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(strip());
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        vi.advanceTimersByTime(OPEN_SETTLE_MS - 1);
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        vi.advanceTimersByTime(2);
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+      // And only once.
+      await act(async () => {
+        vi.advanceTimersByTime(OPEN_SETTLE_MS * 3);
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not scroll after the cabinet has gone, when a click was still waiting for the drawer to open', async () => {
+    const view = mount();
+    await ready();
+    scene.handle.pick.mockImplementation(() => 2);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(strip());
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      view.unmount();
+      await act(async () => {
+        vi.advanceTimersByTime(OPEN_SETTLE_MS * 2);
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does nothing when a click lands on the cabinet but not on a drawer', async () => {
