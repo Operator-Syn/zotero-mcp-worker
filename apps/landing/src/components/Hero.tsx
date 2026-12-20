@@ -138,12 +138,13 @@ export function Hero() {
               tape={['top-left', 'top-right']}
               className="px-6 pb-9 pt-10 sm:px-10 lg:px-14 lg:pt-12"
             >
-              <PaperClip className="absolute -top-7 right-16 h-24 w-9 rotate-[8deg]" />
+              {/* Straddles the top edge and ends inside the sheet's top padding (2.5rem), so it never lands on the header row; right-20 keeps it clear of the corner tape. */}
+              <PaperClip className="absolute -top-10 right-20 h-[4.4rem] w-[1.6rem] rotate-[8deg]" />
               <CoffeeRing className="pointer-events-none absolute -bottom-12 -left-10 size-44 rotate-12 mix-blend-multiply" />
 
-              <header className="flex items-baseline justify-between border-b border-ink/20 pb-3 text-[0.72rem] uppercase tracking-[0.24em] text-ink-soft">
-                <span>Chapter 3 · Methods · draft 4</span>
-                <span>47</span>
+              <header className="flex items-baseline justify-between gap-4 border-b border-ink/20 pb-3 text-[0.72rem] uppercase tracking-[0.16em] text-ink-soft sm:tracking-[0.24em]">
+                <span className="min-w-0">Chapter 3 · Methods · draft 4</span>
+                <span className="shrink-0">47</span>
               </header>
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
@@ -213,13 +214,16 @@ export function Hero() {
             <InterestForm variant="hero" />
           </div>
 
-          <div className="relative mt-8 max-w-[22rem]">
+          <div className="relative mt-8 w-fit">
             <ArrowMark
               className="absolute -left-14 -top-8 hidden size-14 rotate-[-30deg] text-ink-soft/60 sm:block"
               delay={650}
             />
-            <p className="sticky-note animate-bob px-5 py-4 text-[1.7rem] leading-[0.95]" style={{ '--tilt': '3deg' }}>
-              Not open yet. No price and no launch date either.
+            <p
+              className="sticky-note animate-bob w-fit px-9 py-3 text-[3.2rem] leading-[0.9]"
+              style={{ '--tilt': '3deg' }}
+            >
+              Beta
             </p>
             <BurstMark className="absolute -right-8 -top-6 size-10 text-red-pen" delay={800} />
           </div>
