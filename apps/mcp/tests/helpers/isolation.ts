@@ -14,6 +14,7 @@ import migration0010 from '../../../../packages/core/migrations/0010_access_toke
 // either would make wrangler replay it against a table that already exists.
 import migration0011Donation from '../../../../packages/core/migrations/0011_donation_invoices.sql?raw';
 import migration0011FileLinks from '../../../../packages/core/migrations/0011_file_links.sql?raw';
+import migration0012 from '../../../../packages/core/migrations/0012_audit_credential_rotated.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -159,6 +160,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0008),
     ...statements(migration0011Donation),
     ...statements(migration0011FileLinks),
+    ...statements(migration0012),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }

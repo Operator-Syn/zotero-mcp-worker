@@ -4,7 +4,7 @@
  * The vocabulary is enumerated on purpose, in two places that a test pins to
  * each other: `AUDIT_ACTIONS` and `AUDIT_FIELDS` here, and the CHECK
  * constraints in `migrations/0007_audit_events.sql` as rebuilt by
- * `migrations/0008_donations.sql`. An event outside the
+ * `migrations/0008_donations.sql` and `migrations/0012_audit_credential_rotated.sql`. An event outside the
  * vocabulary cannot be stored, so a library read, a search or a document title
  * cannot be written down as an "event" by a caller that means well. The audit
  * says what happened to a tenant, never what is in the tenant's library:
@@ -17,7 +17,13 @@
  * this module reads neither the clock nor the environment.
  */
 
-export const AUDIT_ACTIONS = ['connect', 'disconnect', 'donation_received', 'donation_refunded'] as const;
+export const AUDIT_ACTIONS = [
+  'connect',
+  'credential_rotated',
+  'disconnect',
+  'donation_received',
+  'donation_refunded',
+] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
 export const AUDIT_FIELDS = ['credential', 'donation'] as const;

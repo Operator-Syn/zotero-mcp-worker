@@ -116,6 +116,42 @@ describe('audit of tenant-level actions', () => {
     expect(JSON.stringify(rows)).not.toContain(ZOTERO_KEY);
   });
 
+  it('a second paste by the same signed-in account records credential_rotated, not connect', async () => {
+    stubZotero();
+    const accountId = await newAccount();
+
+    const first = await worker.fetch(connectPost('/connect/key', { key: ZOTERO_KEY }), envFor(accountId), CTX);
+    expect(first.status).toBe(200);
+    const second = await worker.fetch(connectPost('/connect/key', { key: ZOTERO_KEY }), envFor(accountId), CTX);
+    expect(second.status).toBe(200);
+
+    const rows = await auditRows();
+    expect(rows.map((row) => row.action)).toEqual(['connect', 'credential_rotated']);
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        actor_kind: 'account',
+        actor_id: String(accountId),
+        field: 'credential',
+      });
+      expect(Number.isInteger(row.at)).toBe(true);
+    }
+  });
+
+  it('records credential_rotated when the row it replaces was revoked at the gate', async () => {
+    stubZotero();
+    const accountId = await newAccount();
+
+    const first = await worker.fetch(connectPost('/connect/key', { key: ZOTERO_KEY }), envFor(accountId), CTX);
+    expect(first.status).toBe(200);
+    // Zotero answered 401/403 to a request, so the gate marked the credential
+    // revoked and kept the row. Replacing it is a rotation, not a first connect.
+    await new TenantsRepository(db()).revokeCredential(`acct_${accountId}`);
+    const second = await worker.fetch(connectPost('/connect/key', { key: ZOTERO_KEY }), envFor(accountId), CTX);
+    expect(second.status).toBe(200);
+
+    expect((await auditRows()).map((row) => row.action)).toEqual(['connect', 'credential_rotated']);
+  });
+
   it('a disconnect through POST /connect/disconnect writes one disconnect row', async () => {
     stubZotero();
     const accountId = await newAccount();
