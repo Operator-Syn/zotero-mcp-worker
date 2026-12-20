@@ -19,6 +19,7 @@
 
 import {
   ACCESS_TOKEN_LIMIT,
+  type AuditAction,
   AuditRepository,
   allowedDashboardOrigin,
   dashboardPreflight,
@@ -380,7 +381,7 @@ async function replaceCredential(
  * It is logged rather than swallowed so a gap in the audit is visible, and it
  * never changes the response the customer gets.
  */
-async function audit(env: Env, tenantId: string, accountId: number, action: 'connect' | 'disconnect'): Promise<void> {
+async function audit(env: Env, tenantId: string, accountId: number, action: AuditAction): Promise<void> {
   try {
     await new AuditRepository(env.DB).record({
       tenantId,
@@ -434,8 +435,16 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
   }
 
   const tenant = await ensureTenant(env, accountId);
+  // Whether a credential row already exists decides the audit action, so it is read
+  // before `replaceCredential` deletes the old row. `getCredential`, not
+  // `getActiveCredential`: the gate revokes a credential at Zotero's 401/403 without
+  // deleting it (`principal.ts`), so the row a person replaces when they paste a new
+  // key after a leak is usually revoked — reading only active rows would record that
+  // replacement as a first connection. It is not a comparison of keys: a re-paste of
+  // the same key still replaces the row, so it is a rotation.
+  const replacing = (await new TenantsRepository(env.DB).getCredential(tenant.id)) !== null;
   await replaceCredential(env, tenant.id, lookup.userID, key, lookup.permissions, masterKeys);
-  await audit(env, tenant.id, accountId, 'connect');
+  await audit(env, tenant.id, accountId, replacing ? 'credential_rotated' : 'connect');
 
   return json({
     connected: true,

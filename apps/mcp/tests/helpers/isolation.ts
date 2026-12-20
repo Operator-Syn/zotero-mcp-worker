@@ -10,6 +10,7 @@ import migration0007 from '../../../../packages/core/migrations/0007_audit_event
 import migration0008 from '../../../../packages/core/migrations/0008_donations.sql?raw';
 import migration0010 from '../../../../packages/core/migrations/0010_access_tokens.sql?raw';
 import migration0011 from '../../../../packages/core/migrations/0011_file_links.sql?raw';
+import migration0012 from '../../../../packages/core/migrations/0012_audit_credential_rotated.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -152,6 +153,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0007),
     ...statements(migration0008),
     ...statements(migration0011),
+    ...statements(migration0012),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }

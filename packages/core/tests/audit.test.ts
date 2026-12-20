@@ -13,6 +13,7 @@ import migrationSql from '../migrations/0001_tenants.sql?raw';
 import boostMigrationSql from '../migrations/0003_tenant_boost.sql?raw';
 import auditMigration0007Sql from '../migrations/0007_audit_events.sql?raw';
 import auditMigrationSql from '../migrations/0008_donations.sql?raw';
+import auditMigration0012Sql from '../migrations/0012_audit_credential_rotated.sql?raw';
 
 /**
  * Issue #25: the audit of tenant-level actions. The vocabulary is enumerated in
@@ -26,6 +27,7 @@ const TENANT_A = 'tenant-a';
 const TENANT_B = 'tenant-b';
 const FIELD_BY_ACTION: Record<AuditAction, AuditField> = {
   connect: 'credential',
+  credential_rotated: 'credential',
   disconnect: 'credential',
   donation_received: 'donation',
   donation_refunded: 'donation',
@@ -41,10 +43,12 @@ function migrationStatements(sql: string): string[] {
     .filter((statement) => statement.length > 0);
 }
 
-/** The quoted members of `<column> TEXT NOT NULL CHECK (<column> IN (...))` in the migration. */
+/** The quoted members of `<column> TEXT NOT NULL CHECK (<column> IN (...))` in the newest migration that rebuilds audit_events. */
 function checkList(column: string): string[] {
-  const match = new RegExp(`${column} TEXT NOT NULL CHECK \\(${column} IN \\(([^)]*)\\)\\)`).exec(auditMigrationSql);
-  if (match?.[1] === undefined) throw new Error(`no CHECK list for ${column} in 0007_audit_events.sql`);
+  const match = new RegExp(`${column} TEXT NOT NULL CHECK \\(${column} IN \\(([^)]*)\\)\\)`).exec(
+    auditMigration0012Sql,
+  );
+  if (match?.[1] === undefined) throw new Error(`no CHECK list for ${column} in 0012_audit_credential_rotated.sql`);
   return [...match[1].matchAll(/'([^']+)'/g)].map((item) => item[1] as string);
 }
 
@@ -54,6 +58,7 @@ async function applySchema(): Promise<void> {
     ...migrationStatements(boostMigrationSql),
     ...migrationStatements(auditMigration0007Sql),
     ...migrationStatements(auditMigrationSql),
+    ...migrationStatements(auditMigration0012Sql),
   ];
   await db.batch(statements.map((statement) => db.prepare(statement)));
 }
