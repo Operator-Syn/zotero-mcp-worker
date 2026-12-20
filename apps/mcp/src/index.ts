@@ -35,9 +35,12 @@ import { toolCatalog } from './tools';
 
 /**
  * Wrangler resolves a Durable Object `class_name` against the entry module's
- * exports, so the class lives in `rendergate.ts` and is re-exported here.
+ * exports, so both classes live in their own modules and are re-exported here:
+ * `RenderGate` is the per-tenant admission cap, `RenderQueue` the global
+ * ordering queue.
  */
 export { RenderGate } from './rendergate';
+export { RenderQueue } from './renderqueue';
 
 /**
  * The canonical public hostname. Everything reaching the production
@@ -76,11 +79,13 @@ function notFound(): Response {
 }
 
 /**
- * A render slot reserved by the gate is held through dispatch, because the
- * renderer call happens inside `handleMcpPost`. The release belongs in a
- * `finally` so a thrown tool still returns the slot. A failed release is
- * logged, not allowed to replace the response: the alarm reclaims the slot
- * after 120 seconds, and a completed render must not become a 500.
+ * A render request holds two reservations through dispatch, because the
+ * renderer call happens inside `handleMcpPost`: the global host slot taken
+ * second, and the per-tenant admission slot taken first. Both releases belong
+ * in a `finally` so a thrown tool still returns them, in reverse order. Each
+ * release is guarded on its own: one failure must not skip the other, it is
+ * logged, and the alarm reclaims after the TTL; a completed render must not
+ * become a 500.
  */
 async function respondWithLease(
   gate: Extract<GateOutcome, { ok: true }>,
@@ -89,6 +94,11 @@ async function respondWithLease(
   try {
     return await respond();
   } finally {
+    if (gate.releaseHost !== undefined) {
+      await gate.releaseHost().catch((failure) => {
+        console.error('render host slot release failed; the alarm will reclaim it', failure);
+      });
+    }
     if (gate.release !== undefined) {
       await gate.release().catch((failure) => {
         console.error('render slot release failed; the alarm will reclaim it', failure);
