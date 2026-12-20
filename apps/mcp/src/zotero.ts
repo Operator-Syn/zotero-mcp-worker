@@ -977,17 +977,33 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+/**
+ * One object's line after Zotero answered. A relayable status keeps Zotero's
+ * own explanation. An auth refusal has no stored detail — that body may name
+ * another library — and it is definite: nothing was written and the same key
+ * will be refused again, so it must not borrow the "may have succeeded"
+ * warning reserved for an outcome that is genuinely unknown.
+ */
+function zoteroFailureMessage(error: ZoteroError): string {
+  if (error.detail !== '') return error.detail;
+  if (error.status === 401 || error.status === 403) {
+    return `${error.message}. The write was refused, so nothing was changed; retrying will not help until the key's access changes.`;
+  }
+  return error.message;
+}
+
 function failureOf(key: string, error: unknown): WriteOutcome['failed'][number] {
-  // An auth failure has no stored detail (it may name another library), so its
-  // message — status, reason, sanitized path — is the whole explanation.
   if (error instanceof ZoteroError) {
-    return { key, status: error.status, message: error.detail || error.message };
+    return { key, status: error.status, message: zoteroFailureMessage(error) };
   }
   if (error instanceof UncertainOutcome) {
+    // `detail` is the unparsable 2xx body; an empty one must not leave the
+    // sentence starting at the dash.
+    const detail = error.detail.trim() === '' ? 'outcome unknown' : error.detail;
     return {
       key,
       status: 'unknown',
-      message: `${error.detail} — the write may have succeeded; read the object before retrying`,
+      message: `${detail} — the write may have succeeded; read the object before retrying`,
     };
   }
   const message = error instanceof Error ? error.message : String(error);
@@ -1030,7 +1046,7 @@ async function createObjects(
       // duplicate every object the server actually created.
       const message =
         error instanceof ZoteroError
-          ? error.detail || error.message
+          ? zoteroFailureMessage(error)
           : `outcome unknown — the write may have succeeded; verify before retrying (${error instanceof Error ? error.message : String(error)})`;
       return { created: [], failed: objects.map((_, i) => ({ index: offset + i, message })) };
     }
