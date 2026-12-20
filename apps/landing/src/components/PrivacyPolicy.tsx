@@ -41,6 +41,12 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           applied, and a balance of how many requests are left right now, which is how a burst is paced. Both hold
           counts and times only — no content.
         </Item>
+        <Item title="A record of what happened to your connection">
+          For each connection we keep a short log of the changes made to it: that a key was connected or disconnected,
+          which account did it and when. It names the kind of change and never what was in your library, so no title,
+          note, search or file is ever written into it. It is kept after you disconnect, and we delete it when you ask
+          us to delete your account record.
+        </Item>
         <Item title="Your assistant and what you let it do">
           So that we recognise your assistant when it returns, we keep what it told us about itself: its name, its
           redirect address and any contact details it gave. We also keep the grant you approved, which is your account
@@ -131,8 +137,9 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           Copies of files are deleted {FILE_COPY_DAYS} days after they were made, including after you disconnect.
         </Item>
         <Item title="Your account record">
-          Disconnecting does not remove your Google identifier, your email or your usage counts. To have them deleted,
-          write to either address above and we will delete them.
+          Disconnecting does not remove your Google identifier, your email or your usage counts. Nor does it remove the
+          log of changes to your connection. To have them deleted, write to either address above and we will delete
+          them.
         </Item>
       </>
     ),
