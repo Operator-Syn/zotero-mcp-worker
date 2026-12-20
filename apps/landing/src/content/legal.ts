@@ -11,7 +11,7 @@ export const UNSET = '[not set]';
  * Who runs Eisora in law: a person's or a company's name, as it would appear on a contract. Not in the repository
  * anywhere, so the owner fills it. The pages read "Eisora, operated by <this>".
  */
-export const OPERATOR_NAME: string = UNSET;
+export const OPERATOR_NAME: string = 'Operator Synaciel';
 
 /** Where a person writes about their data or these terms. Also the only route to having an account deleted. */
 export const CONTACT_EMAILS: readonly string[] = ['operator.synaciel@gmail.com', 'feilhann@evergarde.syn-forge.com'];
@@ -29,9 +29,12 @@ export const FILE_COPY_DAYS = 7;
 /**
  * Whether something removes those copies after `FILE_COPY_DAYS`. Nothing in the code does: it needs an object
  * lifecycle rule on the bucket, set in Cloudflare. While this is `false` the pages promise a deletion that does not
- * happen, so the deploy gate refuses. Set it to `true` in the commit that records the rule was applied.
+ * happen, so the deploy gate refuses. Set to `true` on 2026-12-20, when the rule `copies-expire-7-days` (expire objects
+ * after 7 days, all prefixes) was added to `zotero-mcp-pdfs` and read back with `wrangler r2 bucket lifecycle list`. The
+ * bucket holds only what `zotero_download_pdf` and `zotero_pdf_pages` write (`apps/mcp/src/tools.ts`). If the rule is
+ * ever removed, set this back to `false`.
  */
-export const FILE_EXPIRY_ENFORCED = false;
+export const FILE_EXPIRY_ENFORCED = true;
 
 /**
  * The law the terms are governed by. The owner's decision of 2026-12-20. The privacy page names the Philippine Data

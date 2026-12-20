@@ -81,8 +81,9 @@ export function PrivacyPolicy() {
         </ul>
         <p>
           This site&apos;s pages are measured with Cloudflare Web Analytics, which Cloudflare adds to the page. It
-          reports page views, visits, how long a page took to load and Core Web Vitals. Cloudflare says it does not
-          track individual visitors across the sites that use it and does not log query strings.
+          reports page views, visits, how long a page took to load and Core Web Vitals to Cloudflare each time a page
+          loads and when you leave it. Cloudflare keeps the individual measurements for 7 days and then keeps only
+          totals. Cloudflare publishes the detail of what it records.
         </p>
         <p>
           The page also keeps one setting in your browser&apos;s local storage: whether you turned its animation on or

@@ -34,7 +34,7 @@ Planned and unconfirmed: sign-in with Google, a Connect page that validates the 
 
 Open, not to be invented: price, launch date, tier names, numeric limits, the interest-list endpoint, and whether Zotero's terms permit commercial access (the question is open with Zotero; see `docs/planning/01-milestones.md`). This is not a Zotero product and implies no affiliation with Zotero.
 
-The privacy policy and terms (`/privacy`, `/terms`) describe the service as it is meant to run once it is open: a person pastes their own Zotero key and the service uses it. As of 2026-12-20 the committed MCP Worker config answers from one fixed library instead, so the pages must not be published before that changes. This is a statement about another workspace, recorded here and not enforced here. Still open for the pages: the operator's name, and a storage rule that deletes file copies after the stated days (`bun run check:legal` lists both).
+The privacy policy and terms (`/privacy`, `/terms`) describe the service as it is meant to run once it is open: a person pastes their own Zotero key and the service uses it. As of 2026-12-20 the committed MCP Worker config answers from one fixed library instead, so the pages must not be published before that changes. This is a statement about another workspace, recorded here and not enforced here. The operator's name and the 7-day expiry rule on the file bucket are settled (`apps/landing/src/content/legal.ts`); `bun run check:legal` now passes. The operator name is taken from the GitHub account name; change it there if the contract name differs.
 
 ## Brand Commitments
 
