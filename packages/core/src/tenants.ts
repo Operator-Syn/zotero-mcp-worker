@@ -268,6 +268,25 @@ export async function consumeUsage(
   return { allowed: true, kind, used: row.weight, limit: limits.dailyCap, resetAt };
 }
 
+/**
+ * What the tenant has spent today, in read-equivalents: the read counter and the
+ * render counter for the current usage day, added. Reads and renders live under
+ * two keys (`<day>` and `<day>:render`, see `usageCounterKey`), and a person
+ * looking at their allowance wants one number.
+ *
+ * A read of the meter, not a charge: it never inserts, increments or consumes
+ * anything, and `0` means the tenant has no row today.
+ */
+export async function usedToday(
+  db: D1Database,
+  tenantId: string,
+  now: Date,
+  offsetMinutes: number = USAGE_DAY_OFFSET_MINUTES,
+): Promise<number> {
+  const row = await db.prepare(SQL.usedToday).bind(tenantId, usageDay(now, offsetMinutes)).first<{ total: number }>();
+  return row?.total ?? 0;
+}
+
 export interface RateAllowed {
   allowed: true;
   kind: UsageKind;
@@ -449,6 +468,12 @@ export const SQL = {
     SELECT weight
     FROM usage_daily
     WHERE tenant_id = ? AND day = ?
+  `,
+  /** `?1` tenant, `?2` the usage day. Both counters for that day, as one total (0 when there are no rows). */
+  usedToday: `
+    SELECT COALESCE(SUM(weight), 0) AS total
+    FROM usage_daily
+    WHERE tenant_id = ?1 AND (day = ?2 OR day = ?2 || ':render')
   `,
   consumeUsage: `
     INSERT INTO usage_daily (tenant_id, day, weight)

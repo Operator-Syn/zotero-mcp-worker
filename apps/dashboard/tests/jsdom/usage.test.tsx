@@ -1,0 +1,259 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConnectPage } from '~/components/ConnectPage';
+import { countdown, UsagePanel } from '~/components/UsagePanel';
+import { createConnectApi } from '~/lib/api';
+import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
+
+/**
+ * The usage meter against a stubbed `GET /connect/usage`, on fake timers: the numbers the server sent, the five-second
+ * poll, the local countdown, the server's own words on a refusal, and no inline `style` attribute (the CSP forbids it).
+ */
+
+const MCP = PRODUCTION_ORIGINS.mcp;
+const NOW = new Date('2026-12-20T17:48:00.000Z');
+const RESET = '2026-12-21T00:00:00.000Z';
+
+function usageBody(overrides: Record<string, unknown> = {}) {
+  return { limit: 20000, used: 3140, remaining: 16860, resetAt: RESET, boostUntil: null, ...overrides };
+}
+
+function stubUsage(handler: () => Response | Promise<Response>) {
+  const calls: string[] = [];
+  const stub = vi.fn(async (input: RequestInfo | URL) => {
+    calls.push(new URL(String(input)).pathname);
+    return handler();
+  });
+  const api = createConnectApi(MCP, stub as unknown as typeof fetch);
+  return { api, stub, calls };
+}
+
+/** Lets the pending fetch and the render that follows it settle without moving the clock. */
+async function settle() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('countdown', () => {
+  it('reads hours and minutes, then minutes, then seconds, and nothing once the instant has passed', () => {
+    expect(countdown(6 * 3_600_000 + 12 * 60_000)).toBe('6h 12m');
+    expect(countdown(42 * 60_000)).toBe('42m');
+    expect(countdown(40_000)).toBe('40s');
+    expect(countdown(0)).toBeNull();
+    expect(countdown(-5)).toBeNull();
+  });
+});
+
+describe('the usage panel', () => {
+  it('shows the numbers the server sent, a native progress bar and the countdown', async () => {
+    const { api, calls } = stubUsage(() => Response.json(usageBody()));
+    render(<UsagePanel api={api} />);
+    expect(screen.getByText(/Reading your usage/)).toBeTruthy();
+    await settle();
+
+    expect(calls).toEqual(['/connect/usage']);
+    expect(screen.getByText('3,140')).toBeTruthy();
+    expect(screen.getByText(/of\s+20,000 today/)).toBeTruthy();
+    const bar = screen.getByRole('progressbar');
+    expect(bar.getAttribute('max')).toBe('20000');
+    expect(bar.getAttribute('value')).toBe('3140');
+    expect(screen.getByText('resets in 6h 12m')).toBeTruthy();
+  });
+
+  it('asks again after five seconds, and not before', async () => {
+    const { api, calls } = stubUsage(() => Response.json(usageBody()));
+    render(<UsagePanel api={api} />);
+    await settle();
+    expect(calls).toHaveLength(1);
+
+    await advance(4_000);
+    expect(calls).toHaveLength(1);
+    await advance(1_000);
+    expect(calls).toHaveLength(2);
+    await advance(5_000);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('shows a newer number when the next answer differs', async () => {
+    const answers = [usageBody({ used: 100, remaining: 19900 }), usageBody({ used: 140, remaining: 19860 })];
+    const { api } = stubUsage(() => Response.json(answers.shift() ?? usageBody({ used: 140 })));
+    render(<UsagePanel api={api} />);
+    await settle();
+    expect(screen.getByText('100')).toBeTruthy();
+    await advance(5_000);
+    expect(screen.getByText('140')).toBeTruthy();
+  });
+
+  it('counts down locally every second without another request', async () => {
+    const { api, calls } = stubUsage(() =>
+      Response.json(usageBody({ resetAt: new Date(NOW.getTime() + 3 * 60_000).toISOString() })),
+    );
+    render(<UsagePanel api={api} />);
+    await settle();
+    expect(screen.getByText('resets in 3m')).toBeTruthy();
+
+    await advance(1_000);
+    expect(screen.getByText('resets in 2m')).toBeTruthy();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('reads seconds under a minute, and the clock time once the instant has passed', async () => {
+    const resetAt = new Date(NOW.getTime() + 40_000).toISOString();
+    const { api } = stubUsage(() => Response.json(usageBody({ resetAt })));
+    render(<UsagePanel api={api} />);
+    await settle();
+    expect(screen.getByText('resets in 40s')).toBeTruthy();
+
+    await advance(2_000);
+    expect(screen.getByText('resets in 38s')).toBeTruthy();
+    // Past the reset, with the poll still returning the old instant: say when it was, not a negative countdown.
+    await advance(45_000);
+    expect(screen.getByText(/^resets at /)).toBeTruthy();
+  });
+
+  it('clears its interval and stops polling when it is removed', async () => {
+    const { api, calls } = stubUsage(() => Response.json(usageBody()));
+    const { unmount } = render(<UsagePanel api={api} />);
+    await settle();
+    const before = calls.length;
+    const cleared = vi.spyOn(globalThis, 'clearInterval');
+    unmount();
+    expect(cleared).toHaveBeenCalled();
+    await advance(30_000);
+    expect(calls).toHaveLength(before);
+  });
+
+  it('shows the server’s own words verbatim on a refusal, and no numbers', async () => {
+    const { api } = stubUsage(() => Response.json({ error: 'Sign in to continue.' }, { status: 401 }));
+    render(<UsagePanel api={api} />);
+    await settle();
+
+    expect(screen.getByRole('alert').textContent).toBe('Sign in to continue.');
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText(/today$/)).toBeNull();
+  });
+
+  it('says the request did not complete when there was no answer, instead of guessing a zero', async () => {
+    const stub = vi.fn(async () => {
+      throw new TypeError('network down');
+    });
+    render(<UsagePanel api={createConnectApi(MCP, stub as unknown as typeof fetch)} />);
+    await settle();
+
+    expect(screen.getByRole('alert').textContent).toMatch(/did not complete/);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+
+  it('rejects an answer that is not the promised shape', async () => {
+    const { api } = stubUsage(() => Response.json({ limit: 'lots' }));
+    render(<UsagePanel api={api} />);
+    await settle();
+    expect(screen.getByRole('alert').textContent).toMatch(/not in a shape/);
+  });
+
+  it('carries no inline style attribute anywhere in its output', async () => {
+    const { api } = stubUsage(() => Response.json(usageBody({ used: 19000, remaining: 1000 })));
+    const { container } = render(<UsagePanel api={api} />);
+    await settle();
+    expect(container.querySelector('[style]')).toBeNull();
+    expect(container.innerHTML).not.toMatch(/\sstyle=/);
+  });
+
+  it('sends the cookie, asks for JSON and puts nothing in the query string', async () => {
+    const stub = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json(usageBody()));
+    render(<UsagePanel api={createConnectApi(MCP, stub as unknown as typeof fetch)} />);
+    await settle();
+    const [url, init] = stub.mock.calls[0] ?? [];
+    expect(new URL(String(url)).search).toBe('');
+    expect(init?.credentials).toBe('include');
+    expect((init?.headers as Record<string, string> | undefined)?.Accept).toBe('application/json');
+  });
+
+  it('states the render weight the Worker actually charges', () => {
+    // A path from the module's own location, as a string: the jsdom `URL` class is not the one `fileURLToPath` wants.
+    const source = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../../../packages/core/src/tenants.ts'),
+      'utf8',
+    );
+    const weight = /export const USAGE_RENDER_WEIGHT = (\d+);/.exec(source)?.[1];
+    const { api } = stubUsage(() => Response.json(usageBody()));
+    render(<UsagePanel api={api} />);
+    expect(screen.getByText(new RegExp(`a page render counts as ${weight}`))).toBeTruthy();
+  });
+});
+
+describe('where the panel appears', () => {
+  const CONNECTED = {
+    connected: true,
+    zoteroUserId: '12345',
+    permissions: { user: { library: true, write: false, files: true, notes: true }, groups: {} },
+    libraries: [],
+  };
+
+  function page(state: () => Response) {
+    const stub = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/connect/state') return state();
+      if (path === '/connect/usage') return Response.json(usageBody());
+      throw new Error(`unexpected call: ${path}`);
+    });
+    return {
+      stub,
+      view: (
+        <ConnectPage
+          api={createConnectApi(MCP, stub as unknown as typeof fetch)}
+          signInHref={signInUrl(PRODUCTION_ORIGINS)}
+          mcpAddress={mcpEndpoint(PRODUCTION_ORIGINS)}
+        />
+      ),
+    };
+  }
+
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+  });
+
+  it('is in the connected state, and polls from there', async () => {
+    const { view, stub } = page(() => Response.json(CONNECTED));
+    render(view);
+    await settle();
+    await settle();
+    await settle();
+    expect(screen.getByText('3,140')).toBeTruthy();
+    expect(stub.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/connect/usage')).toHaveLength(1);
+  });
+
+  it('is not in the signed-out state, and nothing asks for usage there', async () => {
+    const { view, stub } = page(() => Response.json({ error: 'Sign in to continue.' }, { status: 401 }));
+    render(view);
+    await settle();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(stub.mock.calls.some(([input]) => new URL(String(input)).pathname === '/connect/usage')).toBe(false);
+  });
+});

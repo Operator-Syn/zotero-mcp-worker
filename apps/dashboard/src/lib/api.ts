@@ -66,8 +66,26 @@ export type DisconnectResult =
 
 export type SignOutResult = { readonly kind: 'signed-out' } | { readonly kind: 'failed'; readonly message: string };
 
+/**
+ * The signed-in person's daily allowance, exactly as `GET /connect/usage` answers it. Every number is in
+ * read-equivalents; `resetAt` is an ISO instant; `boostUntil` is epoch milliseconds, or null when never boosted.
+ */
+export interface Usage {
+  readonly limit: number;
+  readonly used: number;
+  readonly remaining: number;
+  readonly resetAt: string;
+  readonly boostUntil: number | null;
+}
+
 export interface ConnectApi {
   state(): Promise<StateResult>;
+  /**
+   * Reads the meter. It resolves with the answer or rejects with an `Error` whose message is the server's own
+   * `{"error"}` text (or one of the two sentences this page writes itself), because a query library needs a thrown
+   * error to know the call failed. Reading the meter charges nothing.
+   */
+  getUsage(): Promise<Usage>;
   /** The key is posted in the request body and nowhere else. */
   submitKey(key: string): Promise<SubmitResult>;
   disconnect(): Promise<DisconnectResult>;
@@ -135,6 +153,16 @@ function parseLibraries(raw: unknown): Library[] | null {
 
 const UNREADABLE = 'The server answered, but not in a shape this page can read.';
 
+function parseUsage(body: unknown): Usage | null {
+  if (!isRecord(body)) return null;
+  const { limit, used, remaining, resetAt, boostUntil } = body;
+  if (typeof limit !== 'number' || typeof used !== 'number' || typeof remaining !== 'number') return null;
+  if (!Number.isFinite(limit) || !Number.isFinite(used) || !Number.isFinite(remaining)) return null;
+  if (typeof resetAt !== 'string' || Number.isNaN(Date.parse(resetAt))) return null;
+  if (boostUntil !== null && (typeof boostUntil !== 'number' || !Number.isFinite(boostUntil))) return null;
+  return { limit, used, remaining, resetAt, boostUntil };
+}
+
 function parseState(body: unknown): StateResult {
   if (!isRecord(body) || typeof body.connected !== 'boolean') return { kind: 'failed', message: UNREADABLE };
   if (!body.connected) return { kind: 'no-key' };
@@ -188,6 +216,15 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (reply.status === 401) return { kind: 'signed-out' };
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
       return parseState(reply.body);
+    },
+
+    async getUsage() {
+      const reply = await call('/connect/usage', 'GET');
+      if (reply === null) throw new Error('The request did not complete, so the usage is not known.');
+      if (reply.status !== 200) throw new Error(serverMessage(reply));
+      const usage = parseUsage(reply.body);
+      if (usage === null) throw new Error(UNREADABLE);
+      return usage;
     },
 
     async submitKey(key) {

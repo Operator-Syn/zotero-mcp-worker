@@ -38,6 +38,9 @@ const WRITABLE_CONNECTED = {
 };
 const SIGNED_OUT = () => Response.json({ error: 'Sign in to continue.' }, { status: 401 });
 const NO_KEY = () => Response.json({ connected: false, permissions: null, libraries: [] });
+/** The meter in the connected view asks for this; the tests below are about everything else on the page. */
+const USAGE = () =>
+  Response.json({ limit: 10000, used: 12, remaining: 9988, resetAt: '2099-01-01T00:00:00.000Z', boostUntil: null });
 
 interface Sent {
   readonly method: string;
@@ -53,7 +56,7 @@ type Routes = Partial<Record<string, Handler | Handler[]>>;
 function stubApi(routes: Routes) {
   const sent: Sent[] = [];
   const queues = new Map<string, Handler[]>();
-  for (const [name, handler] of Object.entries(routes)) {
+  for (const [name, handler] of Object.entries({ 'GET /connect/usage': USAGE, ...routes })) {
     if (handler !== undefined) queues.set(name, Array.isArray(handler) ? [...handler] : [handler]);
   }
   const stub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -596,7 +599,7 @@ describe('6. no key in a URL', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
     await screen.findByLabelText('Zotero API key');
 
-    expect(sent.map((call) => `${call.method} ${call.path}`)).toEqual([
+    expect(sent.map((call) => `${call.method} ${call.path}`).filter((name) => name !== 'GET /connect/usage')).toEqual([
       'GET /connect/state',
       'POST /connect/key',
       'GET /connect/state',
