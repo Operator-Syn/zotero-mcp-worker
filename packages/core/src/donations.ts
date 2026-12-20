@@ -1,7 +1,8 @@
 /**
  * D1 repository for donations (issue #64): the idempotency record for PayPal
- * webhook deliveries, plus the invoice arithmetic that decides whether a paid
- * event bought a full boost.
+ * webhook deliveries, the invoice arithmetic that decides whether a paid event
+ * bought a full boost, and the payload builder that creates the invoice naming
+ * the tenant (issue #72).
  *
  * Idempotency belongs to the schema, not to a read-then-write in this module:
  * `event_id` is the primary key and `recordIfNew` is one `INSERT ... ON
@@ -205,4 +206,74 @@ export function invoiceTenantId(invoiceResource: unknown): string | null {
   if (typeof direct === 'string' && direct !== '') return direct;
   const nested = detail?.custom_id;
   return typeof nested === 'string' && nested !== '' ? nested : null;
+}
+
+/**
+ * A plain decimal money string with at most two fractional digits. A sign,
+ * exponent, thousands separator or surrounding space is not one, so nothing
+ * can arrive here that `Number()` would read differently than PayPal does.
+ */
+const AMOUNT_SHAPE = /^(\d+)(?:\.(\d{1,2}))?$/;
+
+/**
+ * The amount, validated and returned unchanged.
+ *
+ * The value is never converted to a number and never rebuilt: for money, the
+ * string PayPal receives has to be the string the operator typed, because a
+ * float is a rounding bug in someone's donation. `'0'` and `'0.00'` are refused
+ * as non-positive rather than sent as a zero-value invoice.
+ */
+function donationAmount(amount: unknown): string {
+  if (typeof amount !== 'string') {
+    throw new RangeError('donation amount must be a string, not a number');
+  }
+  const match = AMOUNT_SHAPE.exec(amount);
+  if (match === null) {
+    throw new RangeError(
+      `donation amount must be a plain decimal with at most two fractional digits, got ${JSON.stringify(amount)}`,
+    );
+  }
+  const units = (match[1] ?? '').replace(/^0+/, '');
+  const cents = (match[2] ?? '').padEnd(2, '0');
+  if (units === '' && /^0*$/.test(cents)) {
+    throw new RangeError(`donation amount must be positive, got ${JSON.stringify(amount)}`);
+  }
+  return amount;
+}
+
+/**
+ * The create payload for one donation invoice.
+ *
+ * `detail.reference` is the field that survives into the delivery, and
+ * `detail.memo` repeats it as the private bookkeeping copy; both carry the
+ * tenant through `TENANT_REFERENCE_PREFIX`, never a second literal. Without it
+ * the webhook records `ignored:missing_tenant_reference`: money taken and limits
+ * unmoved. PayPal assigns the invoice id, so the payload has none.
+ */
+export function donationInvoice(input: {
+  tenantId: string;
+  amount: string;
+  email: string;
+  invoiceNumber: string;
+}): Record<string, unknown> {
+  const amount = donationAmount(input.amount);
+  const reference = `${TENANT_REFERENCE_PREFIX}${input.tenantId}`;
+  return {
+    detail: {
+      reference,
+      memo: reference,
+      currency_code: 'USD',
+      invoice_number: input.invoiceNumber,
+      payment_term: { term_type: 'DUE_ON_RECEIPT' },
+    },
+    items: [
+      {
+        name: 'Eisora donation',
+        quantity: '1',
+        unit_amount: { currency_code: 'USD', value: amount },
+        unit_of_measure: 'QUANTITY',
+      },
+    ],
+    primary_recipients: [{ billing_info: { email_address: input.email } }],
+  };
 }

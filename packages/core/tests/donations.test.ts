@@ -1,5 +1,13 @@
 import { env } from 'cloudflare:test';
-import { DonationRepository, invoiceAmount, invoiceTenantId, isFullyPaid, TenantsRepository } from '@zmcp/core';
+import {
+  DonationRepository,
+  donationInvoice,
+  invoiceAmount,
+  invoiceTenantId,
+  isFullyPaid,
+  TENANT_REFERENCE_PREFIX,
+  TenantsRepository,
+} from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migration0001 from '../migrations/0001_tenants.sql?raw';
 import migration0003 from '../migrations/0003_tenant_boost.sql?raw';
@@ -202,6 +210,71 @@ describe('invoice fields', () => {
     expect(invoiceTenantId({ detail: { reference: 'deal-reference-for-12345' } })).toBeNull();
     expect(invoiceTenantId({ custom_id: '' })).toBeNull();
     expect(invoiceTenantId(null)).toBeNull();
+  });
+});
+
+describe('donationInvoice', () => {
+  const INVOICE = {
+    tenantId: TENANT,
+    amount: '10.00',
+    email: 'donor@example.com',
+    invoiceNumber: 'EISORA-1',
+  };
+
+  it('names the tenant in reference and memo, and the webhook reads it back', () => {
+    const payload = donationInvoice(INVOICE);
+    const detail = payload.detail as Record<string, unknown>;
+    expect(detail.reference).toBe(`${TENANT_REFERENCE_PREFIX}${TENANT}`);
+    expect(detail.memo).toBe(`${TENANT_REFERENCE_PREFIX}${TENANT}`);
+    // The round trip is the point: what the builder writes is what the webhook reads.
+    expect(invoiceTenantId(payload)).toBe(TENANT);
+  });
+
+  it('has no id of its own, has items, and keeps the amount as the exact string given', () => {
+    const payload = donationInvoice({ ...INVOICE, amount: '250.00' });
+    const item = (payload.items as Record<string, unknown>[])[0] as Record<string, unknown>;
+
+    expect(payload).not.toHaveProperty('id');
+    expect(payload.items).toHaveLength(1);
+    expect(item).toMatchObject({ quantity: '1', unit_of_measure: 'QUANTITY' });
+    expect((item.unit_amount as Record<string, unknown>).value).toBe('250.00');
+
+    const detail = payload.detail as Record<string, unknown>;
+    expect(detail.currency_code).toBe('USD');
+    expect(detail.invoice_number).toBe('EISORA-1');
+    expect(detail.payment_term).toEqual({ term_type: 'DUE_ON_RECEIPT' });
+    const recipient = (payload.primary_recipients as Record<string, unknown>[])[0] as Record<string, unknown>;
+    expect(recipient.billing_info).toEqual({ email_address: 'donor@example.com' });
+  });
+
+  it('refuses anything that is not a positive plain decimal, and passes the rest through unchanged', () => {
+    for (const amount of ['', '0', '0.00', '-5', '1e3', '10.999', '1,000', ' 10', '10.'] as const) {
+      expect(() => donationInvoice({ ...INVOICE, amount }), amount).toThrow();
+    }
+    expect(() => donationInvoice({ ...INVOICE, amount: 10 as unknown as string })).toThrow();
+
+    for (const amount of ['10', '10.00', '0.50', '250.00'] as const) {
+      const payload = donationInvoice({ ...INVOICE, amount });
+      const item = (payload.items as Record<string, unknown>[])[0] as Record<string, unknown>;
+      expect((item.unit_amount as Record<string, unknown>).value).toBe(amount);
+    }
+  });
+
+  it('puts only strings in the payload, never a coerced number', () => {
+    const leaves: unknown[] = [];
+    const walk = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const entry of value) walk(entry);
+      } else if (value !== null && typeof value === 'object') {
+        for (const entry of Object.values(value)) walk(entry);
+      } else {
+        leaves.push(value);
+      }
+    };
+    walk(donationInvoice(INVOICE));
+
+    expect(leaves.length).toBeGreaterThan(0);
+    for (const leaf of leaves) expect(typeof leaf).toBe('string');
   });
 });
 

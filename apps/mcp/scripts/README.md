@@ -4,11 +4,12 @@ Scripts in this folder talk to a live endpoint or emit production rows. They are
 run by a human at a terminal, they are not part of the Worker, and the checks
 that exercise their behaviour live in `../tests/`.
 
-| Script                 | What it does                                                                              | Mutates                  |
-| ---------------------- | ----------------------------------------------------------------------------------------- | ------------------------ |
-| `verify.mjs`           | End-to-end read checks against a running MCP endpoint                                     | nothing                  |
-| `verify-write.mjs`     | Create/update/trash/restore/delete round trip against a live library                      | real Zotero data, opt-in |
-| `provision-tenant.mjs` | Validates one customer Zotero key and prints the rows for a hand-provisioned pilot tenant | nothing; it prints SQL   |
+| Script                 | What it does                                                                                   | Mutates                       |
+| ---------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------- |
+| `verify.mjs`           | End-to-end read checks against a running MCP endpoint                                          | nothing                       |
+| `verify-write.mjs`     | Create/update/trash/restore/delete round trip against a live library                           | real Zotero data, opt-in      |
+| `provision-tenant.mjs` | Validates one customer Zotero key and prints the rows for a hand-provisioned pilot tenant      | nothing; it prints SQL        |
+| `donate.mjs`           | Creates and sends one PayPal donation invoice naming the tenant; `--mark-paid` is sandbox-only | real invoice; sandbox payment |
 
 ## `provision-tenant.mjs`
 
