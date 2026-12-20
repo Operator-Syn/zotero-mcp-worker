@@ -23,10 +23,15 @@
  * never printed. Failures report the HTTP status plus PayPal's `name`,
  * `message` and `debug_id`, never a stack trace.
  *
+ * The invoice-id and payer-URL readers come from `src/paypal.ts`, the same ones
+ * `/connect/donate` uses, so the script and the route cannot disagree about the
+ * response shape PayPal actually sends.
+ *
  * Exit codes: 0 success or --help, 2 refused, 1 unexpected failure.
  */
 
 import { donationInvoice, TENANT_REFERENCE_PREFIX } from '@zmcp/core';
+import { invoiceIdFrom, recipientViewUrl } from '../src/paypal.ts';
 
 const SANDBOX_HOST = 'api-m.sandbox.paypal.com';
 const LIVE_HOST = 'api-m.paypal.com';
@@ -226,57 +231,6 @@ async function jsonObject(response, action) {
   return body;
 }
 
-/** @param {Record<string, unknown>} body */
-function linksOf(body) {
-  if (body === null || typeof body !== 'object') return [];
-  const links = body.links;
-  if (Array.isArray(links)) return links.filter((link) => link !== null && typeof link === 'object');
-  // Measured against the sandbox: create and send answer a single link object,
-  // {"rel":"self","href":...}, not the `links` array the reference describes.
-  return typeof body.rel === 'string' ? [body] : [];
-}
-
-/**
- * The invoice id lives only in the self link, and the response may carry it as a bare
- * link object rather than inside a `links` array (measured). PayPal's create response has no
- * top-level id, and reading one would fail on every real invoice.
- *
- * @param {Record<string, unknown>} body
- * @returns {string}
- */
-function invoiceIdFrom(body) {
-  const self = linksOf(body).find((link) => link.rel === 'self');
-  const href = typeof self?.href === 'string' ? self.href : null;
-  if (href === null) throw new Refusal('create answered without a self link; no invoice id to send');
-
-  let path = href;
-  try {
-    path = new URL(href).pathname;
-  } catch {
-    // A relative self link is still a path; the last segment is the id.
-  }
-  const id = path.split('/').filter(Boolean).pop();
-  if (id === undefined) throw new Refusal('the self link carried no invoice id');
-  return decodeURIComponent(id);
-}
-
-/**
- * The donor-facing URL. PayPal reports it as `detail.metadata.recipient_view_url`;
- * a `payer-view` link is accepted too because older responses carried one.
- *
- * @param {Record<string, unknown>} body
- * @returns {string | null}
- */
-function payerUrlFrom(body) {
-  const detail = body.detail;
-  const metadata = detail !== null && typeof detail === 'object' ? detail.metadata : undefined;
-  const view = metadata !== null && typeof metadata === 'object' ? metadata.recipient_view_url : undefined;
-  if (typeof view === 'string' && view !== '') return view;
-
-  const link = linksOf(body).find((entry) => entry.rel === 'payer-view' || entry.rel === 'payer_view');
-  return typeof link?.href === 'string' && link.href !== '' ? link.href : null;
-}
-
 /** @param {Record<string, string | undefined>} env @param {string} base @param {object} fetchImpl */
 async function accessToken(env, base, fetchImpl) {
   const clientId = requireEnv(env, 'PAYPAL_CLIENT_ID');
@@ -356,6 +310,7 @@ export async function runDonate(options = {}) {
     if (!created.ok) throw await paypalFailure(created, 'create invoice');
     const createdBody = await jsonObject(created, 'create invoice');
     const invoiceId = invoiceIdFrom(createdBody);
+    if (invoiceId === null) throw new Refusal('create answered without a self link; no invoice id to send');
     const sent = await request(fetchImpl, `${base}/v2/invoicing/invoices/${encodeURIComponent(invoiceId)}/send`, {
       method: 'POST',
       headers: { ...authorization, 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -369,14 +324,14 @@ export async function runDonate(options = {}) {
     // and send answers a bare payer-view link, neither carrying `detail.metadata`. Reading
     // the invoice back is the only reliable source (measured), so an absent link falls
     // through to it rather than printing "(not returned by PayPal)".
-    let payerUrl = payerUrlFrom(createdBody);
+    let payerUrl = recipientViewUrl(createdBody);
     if (payerUrl === null) {
       const fetched = await request(fetchImpl, `${base}/v2/invoicing/invoices/${encodeURIComponent(invoiceId)}`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-      if (fetched.ok) payerUrl = payerUrlFrom(await jsonObject(fetched, 'invoice read-back'));
+      if (fetched.ok) payerUrl = recipientViewUrl(await jsonObject(fetched, 'invoice read-back'));
     }
     lines.push(`Payer URL: ${payerUrl ?? '(PayPal returned none; the invoice exists and is sent)'}`);
 

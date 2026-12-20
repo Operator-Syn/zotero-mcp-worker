@@ -1,0 +1,342 @@
+import { DONATION_MAX_AMOUNT, DONATION_MIN_AMOUNT, DONATION_RESUME_WINDOW_MS, TenantsRepository } from '@zmcp/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import worker from '../src/index';
+import { db, resetSchema, TEST_ENV } from './helpers/isolation';
+
+/**
+ * Issue #72: `POST /connect/donate`. The invoice names the session's tenant and
+ * is mailed to the session's address, never to what the body says; a second
+ * click inside the resume window reads the pending invoice back instead of
+ * creating another; and this route grants nothing, because the boost still
+ * comes only from the webhook.
+ *
+ * PayPal is stubbed at global `fetch`. The configured base is `api-m.paypal.test`,
+ * so a call the stub does not expect fails on DNS instead of reaching the real
+ * API.
+ */
+
+const CTX = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+const LIVE_SESSION = 'live-session-id-0000000000000000';
+const RESOURCE = String(TEST_ENV.MCP_RESOURCE);
+const DASHBOARD = 'https://dash.eisora.syn-forge.com';
+const DONOR_EMAIL = 'donor@example.com';
+const PAY_URL_PREFIX = 'https://www.sandbox.paypal.com/invoice/p/#';
+
+interface PayPalCall {
+  method: string;
+  path: string;
+  body: Record<string, unknown> | null;
+}
+
+interface PayPalStub {
+  createStatus: number;
+  sendStatus: number;
+  readStatus: number;
+  calls: PayPalCall[];
+  /** How many invoices the create endpoint has minted, so each id is distinct. */
+  created: number;
+}
+
+let paypal: PayPalStub;
+
+function defaultPayPal(): PayPalStub {
+  return { createStatus: 201, sendStatus: 204, readStatus: 200, calls: [], created: 0 };
+}
+
+function invoiceId(call: PayPalCall): string {
+  return call.path.split('/').filter(Boolean).pop() ?? '';
+}
+
+function stubPayPal(): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      const raw = typeof init?.body === 'string' ? init.body : null;
+      const call: PayPalCall = {
+        method: init?.method ?? 'GET',
+        path: url.pathname,
+        body: raw?.startsWith('{') ? (JSON.parse(raw) as Record<string, unknown>) : null,
+      };
+      paypal.calls.push(call);
+
+      if (call.path === '/v1/oauth2/token') return Response.json({ access_token: 'test-access-token' });
+
+      if (call.path === '/v2/invoicing/invoices' && call.method === 'POST') {
+        if (paypal.createStatus !== 201) {
+          return Response.json(
+            { name: 'INVALID_REQUEST', debug_id: 'debug-create-1' },
+            { status: paypal.createStatus },
+          );
+        }
+        paypal.created += 1;
+        // The measured shape: a bare link object, no `links` array and no top-level `id`.
+        return Response.json({
+          rel: 'self',
+          href: `https://api-m.paypal.test/v2/invoicing/invoices/INV2-TEST-${paypal.created}`,
+        });
+      }
+
+      if (call.path.endsWith('/send')) {
+        if (paypal.sendStatus !== 204) {
+          return Response.json(
+            { name: 'INVOICE_SEND_FAILED', debug_id: 'debug-send-1' },
+            { status: paypal.sendStatus },
+          );
+        }
+        return new Response(null, { status: 204 });
+      }
+
+      if (call.path.startsWith('/v2/invoicing/invoices/') && call.method === 'GET') {
+        if (paypal.readStatus !== 200) {
+          return Response.json({ name: 'RESOURCE_NOT_FOUND', debug_id: 'debug-read-1' }, { status: paypal.readStatus });
+        }
+        return Response.json({
+          id: invoiceId(call),
+          detail: { metadata: { recipient_view_url: `${PAY_URL_PREFIX}${invoiceId(call)}` } },
+        });
+      }
+
+      throw new Error(`unexpected PayPal request: ${call.method} ${url.href}`);
+    }),
+  );
+}
+
+/** `AUTH` stubbed at its RPC surface, plus a counter for "was the session read at all". */
+function envFor(
+  session: { accountId: number } | null,
+  options: { authThrows?: boolean; sessionReads?: string[] } = {},
+): Env {
+  const reads = options.sessionReads ?? [];
+  return {
+    ...(TEST_ENV as unknown as Record<string, unknown>),
+    AUTH: {
+      validateConnectSession: async (id: string) => {
+        reads.push(id);
+        if (options.authThrows === true) throw new Error('AUTH is down');
+        return session;
+      },
+    },
+  } as unknown as Env;
+}
+
+function donateRequest(cookie: string | null, body: unknown, headers: Record<string, string> = {}): Request {
+  const all: Record<string, string> = { 'content-type': 'application/json', ...headers };
+  if (cookie !== null) all.cookie = `connect_session=${cookie}`;
+  return new Request(new URL('/connect/donate', RESOURCE), {
+    method: 'POST',
+    headers: all,
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+async function account(email: string | null = DONOR_EMAIL): Promise<number> {
+  const created = await new TenantsRepository(db()).createAccount({
+    authIssuer: 'https://accounts.google.com',
+    authSubject: `donate-test-${Math.random()}`,
+  });
+  if (email !== null) {
+    await db().prepare('UPDATE accounts SET email = ? WHERE id = ?').bind(email, created.id).run();
+  }
+  return created.id;
+}
+
+async function tenantOf(accountId: number): Promise<string> {
+  const row = await db()
+    .prepare('SELECT id FROM tenants WHERE account_id = ? ORDER BY created_at ASC, id ASC LIMIT 1')
+    .bind(accountId)
+    .first<{ id: string }>();
+  if (row === null) throw new Error('the route did not create a tenant');
+  return row.id;
+}
+
+async function invoiceRows(): Promise<{ invoice_id: string; tenant_id: string; amount: string; status: string }[]> {
+  const result = await db()
+    .prepare('SELECT invoice_id, tenant_id, amount, status FROM donation_invoices ORDER BY created_at ASC')
+    .all<{ invoice_id: string; tenant_id: string; amount: string; status: string }>();
+  return result.results;
+}
+
+function createCalls(): PayPalCall[] {
+  return paypal.calls.filter((call) => call.method === 'POST' && call.path === '/v2/invoicing/invoices');
+}
+
+async function donate(
+  cookie: string | null,
+  body: unknown,
+  env: Env,
+  headers?: Record<string, string>,
+): Promise<Response> {
+  return worker.fetch(donateRequest(cookie, body, headers), env, CTX);
+}
+
+beforeEach(async () => {
+  await resetSchema();
+  paypal = defaultPayPal();
+  vi.unstubAllGlobals();
+  stubPayPal();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('POST /connect/donate', () => {
+  it('1: one invoice, naming the session tenant and the stored address, with a pay URL', async () => {
+    const accountId = await account();
+
+    const response = await donate(LIVE_SESSION, { amount: '25.00' }, envFor({ accountId }));
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+
+    expect(body).toMatchObject({ invoiceId: 'INV2-TEST-1', amount: '25.00', reused: false });
+    expect(body.payUrl).toBe(`${PAY_URL_PREFIX}INV2-TEST-1`);
+
+    const tenantId = await tenantOf(accountId);
+    const [create] = createCalls();
+    expect(createCalls()).toHaveLength(1);
+    const payload = create?.body as {
+      detail: { reference: string; memo: string };
+      primary_recipients: { billing_info: { email_address: string } }[];
+    };
+    expect(payload.detail.reference).toBe(`eisora-tenant:${tenantId}`);
+    expect(payload.detail.memo).toBe(`eisora-tenant:${tenantId}`);
+    expect(payload.primary_recipients[0]?.billing_info.email_address).toBe(DONOR_EMAIL);
+
+    expect(await invoiceRows()).toEqual([
+      { invoice_id: 'INV2-TEST-1', tenant_id: tenantId, amount: '25.00', status: 'pending' },
+    ]);
+  });
+
+  it('2: an email or tenant in the body is ignored, and the session decides both', async () => {
+    const accountId = await account();
+
+    const response = await donate(
+      LIVE_SESSION,
+      { amount: '25.00', email: 'attacker@example.com', tenant: 'tenant-elsewhere' },
+      envFor({ accountId }),
+    );
+    expect(response.status).toBe(200);
+
+    const [create] = createCalls();
+    const sent = JSON.stringify(create?.body);
+    expect(sent).toContain(`eisora-tenant:${await tenantOf(accountId)}`);
+    expect(sent).toContain(DONOR_EMAIL);
+    expect(sent).not.toContain('attacker@example.com');
+    expect(sent).not.toContain('tenant-elsewhere');
+  });
+
+  it('3: no session is 401 and reaches PayPal not at all; a failing AUTH is 503', async () => {
+    const accountId = await account();
+    const reads: string[] = [];
+
+    const anonymous = await donate(LIVE_SESSION, { amount: '25.00' }, envFor(null, { sessionReads: reads }));
+    expect(anonymous.status).toBe(401);
+    expect(paypal.calls).toEqual([]);
+    expect(reads).toEqual([LIVE_SESSION]);
+
+    const unavailable = await donate(LIVE_SESSION, { amount: '25.00' }, envFor({ accountId }, { authThrows: true }));
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('retry-after')).toBe('5');
+    expect(paypal.calls).toEqual([]);
+  });
+
+  it('4: the amount is a bounded plain decimal, compared as integers', async () => {
+    const accountId = await account();
+    expect([DONATION_MIN_AMOUNT, DONATION_MAX_AMOUNT]).toEqual(['5.00', '500.00']);
+
+    const env = envFor({ accountId });
+    for (const amount of ['5', '25.00']) {
+      const before = (await invoiceRows()).length;
+      const response = await donate(LIVE_SESSION, { amount }, env);
+      expect(response.status, amount).toBe(200);
+      expect((await invoiceRows()).length, amount).toBe(before + 1);
+    }
+
+    for (const amount of ['4.99', '500.01', '10.999', '1e3', '-5', 25]) {
+      const before = (await invoiceRows()).length;
+      const response = await donate(LIVE_SESSION, { amount }, env);
+      const label = JSON.stringify(amount);
+      expect(response.status, label).toBe(422);
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(typeof body.error, label).toBe('string');
+      expect((await invoiceRows()).length, label).toBe(before);
+    }
+  });
+
+  it('5: two identical requests inside the window create one invoice; outside it a new one', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+
+    const first = await donate(LIVE_SESSION, { amount: '25.00' }, env);
+    const second = await donate(LIVE_SESSION, { amount: '25.00' }, env);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(createCalls()).toHaveLength(1);
+
+    const firstBody = (await first.json()) as Record<string, unknown>;
+    const secondBody = (await second.json()) as Record<string, unknown>;
+    expect(firstBody).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: false });
+    expect(secondBody).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: true });
+    expect(secondBody.payUrl).toBe(`${PAY_URL_PREFIX}INV2-TEST-1`);
+    expect(await invoiceRows()).toHaveLength(1);
+
+    // The window is a boundary, not a label: an older pending row is not resumed.
+    await db()
+      .prepare('UPDATE donation_invoices SET created_at = ?')
+      .bind(Date.now() - DONATION_RESUME_WINDOW_MS - 1)
+      .run();
+    const third = await donate(LIVE_SESSION, { amount: '25.00' }, env);
+    expect(third.status).toBe(200);
+    expect(((await third.json()) as Record<string, unknown>).reused).toBe(false);
+    expect(createCalls()).toHaveLength(2);
+  });
+
+  it('6: a foreign Origin is 403 before the session is read', async () => {
+    const accountId = await account();
+    const reads: string[] = [];
+
+    const response = await donate(LIVE_SESSION, { amount: '25.00' }, envFor({ accountId }, { sessionReads: reads }), {
+      origin: 'https://evil.example',
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    expect(reads).toEqual([]);
+    expect(paypal.calls).toEqual([]);
+  });
+
+  it('7: a PayPal failure is 502 and stores no row', async () => {
+    const accountId = await account();
+    paypal.createStatus = 500;
+
+    const response = await donate(LIVE_SESSION, { amount: '25.00' }, envFor({ accountId }));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'paypal_unavailable' });
+    expect(await invoiceRows()).toEqual([]);
+  });
+
+  it('8: the row is written only after the send is confirmed', async () => {
+    const accountId = await account();
+    paypal.sendStatus = 500;
+
+    const failed = await donate(LIVE_SESSION, { amount: '25.00' }, envFor({ accountId }));
+    expect(failed.status).toBe(502);
+    expect(await invoiceRows()).toEqual([]);
+    expect(createCalls()).toHaveLength(1);
+    expect(paypal.calls.some((call) => call.path.endsWith('/send'))).toBe(true);
+
+    paypal.sendStatus = 204;
+    const sent = await donate(LIVE_SESSION, { amount: '25.00' }, envFor({ accountId }));
+    expect(sent.status).toBe(200);
+    expect(await invoiceRows()).toHaveLength(1);
+    expect(createCalls()).toHaveLength(2);
+  });
+});
+
+// The dashboard's own origin is the one CORS allow-list; a request from it is answered like a same-origin one.
+it('accepts the dashboard origin', async () => {
+  const accountId = await account();
+  const response = await donate(LIVE_SESSION, { amount: '25.00' }, envFor({ accountId }), { origin: DASHBOARD });
+  expect(response.status).toBe(200);
+  expect(response.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+});
