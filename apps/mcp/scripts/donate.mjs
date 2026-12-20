@@ -228,13 +228,17 @@ async function jsonObject(response, action) {
 
 /** @param {Record<string, unknown>} body */
 function linksOf(body) {
+  if (body === null || typeof body !== 'object') return [];
   const links = body.links;
-  if (!Array.isArray(links)) return [];
-  return links.filter((link) => link !== null && typeof link === 'object');
+  if (Array.isArray(links)) return links.filter((link) => link !== null && typeof link === 'object');
+  // Measured against the sandbox: create and send answer a single link object,
+  // {"rel":"self","href":...}, not the `links` array the reference describes.
+  return typeof body.rel === 'string' ? [body] : [];
 }
 
 /**
- * The invoice id lives only in the self link: PayPal's create response has no
+ * The invoice id lives only in the self link, and the response may carry it as a bare
+ * link object rather than inside a `links` array (measured). PayPal's create response has no
  * top-level id, and reading one would fail on every real invoice.
  *
  * @param {Record<string, unknown>} body
@@ -360,8 +364,21 @@ export async function runDonate(options = {}) {
     if (!sent.ok) throw await paypalFailure(sent, 'send invoice');
 
     lines.push(`Invoice id: ${invoiceId}`);
-    const payerUrl = payerUrlFrom(createdBody);
-    lines.push(`Payer URL: ${payerUrl ?? '(not returned by PayPal)'}`);
+
+    // The donor's link is not on the create or send response: create answers a self link
+    // and send answers a bare payer-view link, neither carrying `detail.metadata`. Reading
+    // the invoice back is the only reliable source (measured), so an absent link falls
+    // through to it rather than printing "(not returned by PayPal)".
+    let payerUrl = payerUrlFrom(createdBody);
+    if (payerUrl === null) {
+      const fetched = await request(fetchImpl, `${base}/v2/invoicing/invoices/${encodeURIComponent(invoiceId)}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (fetched.ok) payerUrl = payerUrlFrom(await jsonObject(fetched, 'invoice read-back'));
+    }
+    lines.push(`Payer URL: ${payerUrl ?? '(PayPal returned none; the invoice exists and is sent)'}`);
 
     if (parsed.markPaid) {
       const paidOn = now().slice(0, 10);
