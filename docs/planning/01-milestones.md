@@ -1,4 +1,4 @@
-# Milestones — zotero-mcp as a multi-tenant service
+# Milestones — Eisora as a multi-tenant service
 
 Twelve weeks at roughly ten hours a week, starting Monday 2026-12-22. Every date below is the end of the week named beside it, and every milestone is gated on evidence rather than on effort spent.
 

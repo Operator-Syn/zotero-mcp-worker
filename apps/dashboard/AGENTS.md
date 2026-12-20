@@ -6,7 +6,7 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 
 ## What it will own
 
-- The user-facing app: sign-in and session handling for our users.
+- Eisora's user-facing app: sign-in and session handling for our users.
 - The one Connect page that takes a customer's Zotero key, validates it against `/keys/current`, and stores it encrypted.
 - The term and status state machine (`active`, `read_only`, `suspended`) and the prepaid-term record.
 - PayPal one-off Orders and the prepaid 3, 6 and 12 month terms.

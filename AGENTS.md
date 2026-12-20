@@ -1,6 +1,6 @@
-# zotero-mcp-worker
+# Eisora (zotero-mcp-worker)
 
-Remote MCP server for Zotero libraries, on Cloudflare Workers, split into bun workspaces.
+Eisora is the product; `zotero-mcp-worker` is this repository. A remote MCP server for Zotero libraries, on Cloudflare Workers, split into bun workspaces.
 
 ## Workspaces
 

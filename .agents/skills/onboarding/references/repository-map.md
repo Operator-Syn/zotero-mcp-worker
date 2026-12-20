@@ -1,4 +1,4 @@
-# Repository map — zotero-mcp-worker
+# Repository map — Eisora (zotero-mcp-worker)
 
 Task-oriented index. Each row names what governs the change, where it is implemented, and what proves it. Paths are repository-relative.
 
