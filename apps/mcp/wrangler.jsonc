@@ -51,14 +51,23 @@
       "migrations_dir": "../../packages/core/migrations"
     }
   ],
-  // The per-tenant render concurrency gate: one Durable Object instance per
-  // tenant, holding four slots and reclaiming an abandoned one after 120s.
-  // `new_sqlite_classes` is the storage backend available on the Workers plan;
-  // the gate itself uses the ordinary key/value storage API on top of it.
+  // Two Durable Objects with two jobs. `RENDER_GATE` is the per-tenant
+  // admission cap: one instance per tenant, four slots, reclaim after 120s.
+  // `RENDER_QUEUE` is the deployment-wide ordering queue: one instance at the
+  // fixed name `render-queue`, one render at a time on the single host, eight
+  // waiters, 45s budget, also reclaimed by an alarm. `new_sqlite_classes` is
+  // the storage backend available on the Workers plan; both objects use the
+  // ordinary key/value storage API on top of it.
   "durable_objects": {
-    "bindings": [{ "name": "RENDER_GATE", "class_name": "RenderGate" }]
+    "bindings": [
+      { "name": "RENDER_GATE", "class_name": "RenderGate" },
+      { "name": "RENDER_QUEUE", "class_name": "RenderQueue" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RenderGate"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RenderGate"] },
+    { "tag": "v2", "new_sqlite_classes": ["RenderQueue"] }
+  ],
   "vars": {
     // The one canonical identifier this Worker is a protected resource for. It
     // is what `validateToken` is asked about, what the RFC 9728 metadata
