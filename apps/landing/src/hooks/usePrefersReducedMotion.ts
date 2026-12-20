@@ -19,6 +19,11 @@ function subscribeChoice(onChange: () => void): () => void {
   };
 }
 
+/** Nothing to subscribe to: `ready` flips once, when the client takes over from the hydration render. */
+function subscribeNever(): () => void {
+  return () => {};
+}
+
 function readChoice(): MotionChoice | null {
   try {
     return parseMotionChoice(window.localStorage.getItem(MOTION_STORAGE_KEY));
@@ -46,6 +51,12 @@ export interface Motion {
   readonly reduced: boolean;
   readonly choice: MotionChoice | null;
   readonly systemAsksForLess: boolean;
+  /**
+   * False for the server render and the hydrating client render, which assume the defaults so that hydration agrees,
+   * true once the real values above are in. Anything that spends something on the answer (a download, a canvas) waits
+   * for it: acting on the defaults starts work for a visitor who turned motion off.
+   */
+  readonly ready: boolean;
 }
 
 /**
@@ -63,13 +74,19 @@ export function useMotion(): Motion {
     () => false,
   );
 
+  const ready = useSyncExternalStore(
+    subscribeNever,
+    () => true,
+    () => false,
+  );
+
   useEffect(() => {
     const root = document.documentElement;
     if (choice === null) delete root.dataset.motion;
     else root.dataset.motion = choice;
   }, [choice]);
 
-  return { reduced: isMotionReduced(choice, systemAsksForLess), choice, systemAsksForLess };
+  return { reduced: isMotionReduced(choice, systemAsksForLess), choice, systemAsksForLess, ready };
 }
 
 /** True when the page should hold still, for whatever reason. */
