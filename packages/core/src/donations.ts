@@ -125,10 +125,32 @@ function totalMinor(resource: Record<string, unknown>): bigint | null {
   return moneyMinor(resource.amount) ?? moneyMinor(resource.effective_invoice_total);
 }
 
+/**
+ * The invoice an event carries, unwrapped.
+ *
+ * PayPal wraps the object in `resource`: an invoicing event delivers
+ * `resource: { invoice: { id, status, amount, detail, payments } }`. Reading `status`,
+ * `amount` or `detail` off `resource` itself finds none of them, so a real delivery is
+ * refused for not being fully paid or for naming no tenant - which is exactly what a
+ * measured sandbox delivery did until this was found.
+ */
+export function invoiceFromEvent(eventResource: unknown): Record<string, unknown> | null {
+  const resource = asRecord(eventResource);
+  if (resource === null) return null;
+  return asRecord(resource.invoice) ?? resource;
+}
+
+/**
+ * Statuses that mean the money arrived. `PAID` is a payment through PayPal;
+ * `MARKED_AS_PAID` is the merchant recording an external payment, which is still
+ * payment received. `PARTIALLY_PAID` and `PENDING` are not in this list on purpose.
+ */
+const SETTLED_STATUSES: readonly string[] = ['PAID', 'MARKED_AS_PAID'];
+
 /** Whether this invoice represents a completed payment, not merely a PAID-labelled partial one. */
 export function isFullyPaid(invoiceResource: unknown): boolean {
   const resource = asRecord(invoiceResource);
-  if (resource === null || resource.status !== 'PAID') return false;
+  if (resource === null || !SETTLED_STATUSES.includes(String(resource.status))) return false;
   const total = totalMinor(resource);
   const paid = paidMinor(resource);
   return total !== null && paid !== null && total >= 0n && paid >= total;
