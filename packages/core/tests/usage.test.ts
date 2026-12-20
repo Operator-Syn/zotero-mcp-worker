@@ -1,7 +1,11 @@
 import { env } from 'cloudflare:test';
 import {
+  BASE_LIMITS,
+  BOOST_DURATION_DAYS,
+  BOOST_MULTIPLIER,
   consumeRate,
   consumeUsage,
+  effectiveLimits,
   RATE_BURST,
   RATE_REFILL_PER_SECOND,
   TenantsRepository,
@@ -12,6 +16,7 @@ import {
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migrationSql from '../migrations/0001_tenants.sql?raw';
+import boostMigrationSql from '../migrations/0003_tenant_boost.sql?raw';
 import rateMigrationSql from '../migrations/0006_usage_rate.sql?raw';
 
 /**
@@ -51,9 +56,13 @@ async function dropSchema(): Promise<void> {
   ]);
 }
 
-/** Both migrations, in order: `usage_rate` references `tenants`, so 0001 comes first. */
+/** The migrations, in order: 0003 alters and `usage_rate` references `tenants`, so 0001 comes first. */
 async function applySchema(): Promise<void> {
-  const statements = [...migrationStatements(migrationSql), ...migrationStatements(rateMigrationSql)];
+  const statements = [
+    ...migrationStatements(migrationSql),
+    ...migrationStatements(boostMigrationSql),
+    ...migrationStatements(rateMigrationSql),
+  ];
   await db.batch(statements.map((statement) => db.prepare(statement)));
 }
 
@@ -289,5 +298,129 @@ describe('rate limits', () => {
   it('case 8: pacing is its own row and never charges the daily counter', async () => {
     await drain('read', 5, T0);
     await expect(repository().getUsage(TENANT_A, T0)).resolves.toBe(0);
+  });
+});
+
+/**
+ * Issue #26: a donation doubles the daily cap and the pacing bucket for thirty
+ * rolling days. The multiplier is single-sourced, so the cases pin the products
+ * of the base constants rather than 20,000 or 240.
+ */
+describe('donation boost', () => {
+  const NOW = new Date('2026-12-19T12:00:00.000Z');
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const THIRTY_DAYS_MS = BOOST_DURATION_DAYS * DAY_MS;
+  // A literal instant, so the strict boundary is pinned independently of the code under test.
+  const BOUNDARY_MS = Date.parse('2027-01-18T12:00:00.000Z');
+
+  beforeEach(async () => {
+    await dropSchema();
+    await applySchema();
+    await seedTenant(repository(), TENANT_A);
+  });
+
+  async function boostUntil(tenantId: string): Promise<number | null> {
+    const row = await db
+      .prepare('SELECT boost_until FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ boost_until: number | null }>();
+    return row?.boost_until ?? null;
+  }
+
+  async function setBoost(tenantId: string, until: number | null): Promise<void> {
+    await db.prepare('UPDATE tenants SET boost_until = ? WHERE id = ?').bind(until, tenantId).run();
+  }
+
+  it('the multiplier is 2 and the boosted numbers are derived from it', () => {
+    expect(BOOST_MULTIPLIER).toBe(2);
+    expect(BOOST_DURATION_DAYS).toBe(30);
+    const boosted = effectiveLimits(NOW.getTime() + 1, NOW);
+    expect(boosted.dailyCap).toBe(USAGE_DAILY_CAP * BOOST_MULTIPLIER);
+    expect(boosted.rateBurst).toBe(RATE_BURST * BOOST_MULTIPLIER);
+    expect(boosted.rateRefillPerSecond).toBe(RATE_REFILL_PER_SECOND * BOOST_MULTIPLIER);
+  });
+
+  it('a tenant that was never boosted gets the base limits', () => {
+    expect(effectiveLimits(null, NOW)).toEqual(BASE_LIMITS);
+  });
+
+  it('is boosted for exactly as long as the clock is before boost_until', () => {
+    const boosted = effectiveLimits(BOUNDARY_MS, new Date(BOUNDARY_MS - 1));
+    expect(boosted.dailyCap).toBe(BASE_LIMITS.dailyCap * BOOST_MULTIPLIER);
+    expect(effectiveLimits(BOUNDARY_MS, new Date(BOUNDARY_MS - DAY_MS)).dailyCap).toBe(boosted.dailyCap);
+  });
+
+  it('the boundary is strict: at exactly boost_until the boost is over', () => {
+    expect(new Date(BOUNDARY_MS).toISOString()).toBe('2027-01-18T12:00:00.000Z');
+    expect(effectiveLimits(BOUNDARY_MS, new Date('2027-01-18T12:00:00.000Z'))).toEqual(BASE_LIMITS);
+    expect(effectiveLimits(BOUNDARY_MS, new Date(BOUNDARY_MS + 1))).toEqual(BASE_LIMITS);
+  });
+
+  it('a boosted charge reaches exactly the doubled cap and the next one is refused in the daily_cap shape', async () => {
+    const repo = repository();
+    const limits = effectiveLimits(NOW.getTime() + DAY_MS, NOW);
+    // One read short of the doubled cap, seeded directly rather than charged one at a time.
+    await repo.incrementUsage(TENANT_A, limits.dailyCap - 1, NOW);
+
+    await expect(consumeUsage(db, TENANT_A, 'read', NOW, limits)).resolves.toMatchObject({
+      allowed: true,
+      used: USAGE_DAILY_CAP * BOOST_MULTIPLIER,
+      limit: USAGE_DAILY_CAP * BOOST_MULTIPLIER,
+    });
+    await expect(consumeUsage(db, TENANT_A, 'read', NOW, limits)).resolves.toMatchObject({
+      allowed: false,
+      kind: 'read',
+      weight: 1,
+      limit: USAGE_DAILY_CAP * BOOST_MULTIPLIER,
+      resetAt: '2026-12-20T00:00:00.000Z',
+    });
+    await expect(repo.getUsage(TENANT_A, NOW)).resolves.toBe(USAGE_DAILY_CAP * BOOST_MULTIPLIER);
+  });
+
+  it('an unboosted tenant is still refused at the base cap, with the base limit in the refusal', async () => {
+    await repository().incrementUsage(TENANT_A, USAGE_DAILY_CAP, NOW);
+    await expect(consumeUsage(db, TENANT_A, 'read', NOW)).resolves.toMatchObject({
+      allowed: false,
+      limit: USAGE_DAILY_CAP,
+    });
+  });
+
+  it('a boosted bucket holds the doubled burst', async () => {
+    const limits = effectiveLimits(NOW.getTime() + DAY_MS, NOW);
+    await expect(
+      consumeRate(db, TENANT_A, 'read', NOW, limits.rateBurst, limits.rateRefillPerSecond),
+    ).resolves.toMatchObject({
+      allowed: true,
+      tokens: RATE_BURST * BOOST_MULTIPLIER - 1,
+      burst: RATE_BURST * BOOST_MULTIPLIER,
+    });
+  });
+
+  it('recordBoost on a tenant with no boost sets now + 30 days', async () => {
+    await expect(repository().recordBoost(TENANT_A, NOW)).resolves.toBe(NOW.getTime() + THIRTY_DAYS_MS);
+    await expect(boostUntil(TENANT_A)).resolves.toBe(NOW.getTime() + THIRTY_DAYS_MS);
+    expect((await repository().getTenant(TENANT_A))?.boostUntil).toBe(NOW.getTime() + THIRTY_DAYS_MS);
+  });
+
+  it('recordBoost on a live boost extends from its end, so time accumulates', async () => {
+    const existing = NOW.getTime() + 10 * DAY_MS;
+    await setBoost(TENANT_A, existing);
+    await expect(repository().recordBoost(TENANT_A, NOW)).resolves.toBe(existing + THIRTY_DAYS_MS);
+    await expect(boostUntil(TENANT_A)).resolves.toBe(existing + THIRTY_DAYS_MS);
+  });
+
+  it('recordBoost on an expired boost starts again from now', async () => {
+    await setBoost(TENANT_A, NOW.getTime() - DAY_MS);
+    await expect(repository().recordBoost(TENANT_A, NOW)).resolves.toBe(NOW.getTime() + THIRTY_DAYS_MS);
+  });
+
+  it('recordBoost for an unknown tenant fails loudly instead of recording nothing', async () => {
+    await expect(repository().recordBoost('nobody', NOW)).rejects.toThrow();
+  });
+
+  it('migration 0003 refuses a second application', async () => {
+    await expect(
+      db.batch(migrationStatements(boostMigrationSql).map((statement) => db.prepare(statement))),
+    ).rejects.toThrow();
   });
 });

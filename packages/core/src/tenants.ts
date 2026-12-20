@@ -28,6 +28,8 @@ export interface Tenant {
   status: TenantStatus;
   writesOptIn: boolean;
   createdAt: string;
+  /** Epoch ms when the donation boost ends; null = never boosted. See `effectiveLimits`. */
+  boostUntil: number | null;
 }
 
 export interface Credential {
@@ -151,6 +153,45 @@ export const RATE_BURST = 120;
 export const RATE_REFILL_PER_SECOND = 1;
 
 /**
+ * What a donation does to every limit: each is multiplied by this, and nothing
+ * else carries the number. The 20,000 and the 240 are derived, never written
+ * twice — a second literal is a second promise waiting to disagree with the
+ * first.
+ */
+export const BOOST_MULTIPLIER = 2;
+
+/** How long one donation boosts for, counted from the donation (rolling, not the calendar month). */
+export const BOOST_DURATION_DAYS = 30;
+const BOOST_DURATION_MS = BOOST_DURATION_DAYS * 24 * 60 * 60 * 1000;
+
+/** The numbers admission checks a tenant against: the daily cap and the pacing bucket. */
+export interface UsageLimits {
+  dailyCap: number;
+  rateBurst: number;
+  rateRefillPerSecond: number;
+}
+
+export const BASE_LIMITS: UsageLimits = {
+  dailyCap: USAGE_DAILY_CAP,
+  rateBurst: RATE_BURST,
+  rateRefillPerSecond: RATE_REFILL_PER_SECOND,
+};
+
+/**
+ * The limits for a tenant at `now`. Boosted only while the clock is strictly
+ * before `boostUntil`: at exactly that instant the boost is over. Pure — the
+ * clock is the caller's, like every function in this package.
+ */
+export function effectiveLimits(boostUntil: number | null, now: Date): UsageLimits {
+  if (boostUntil === null || !(now.getTime() < boostUntil)) return BASE_LIMITS;
+  return {
+    dailyCap: BASE_LIMITS.dailyCap * BOOST_MULTIPLIER,
+    rateBurst: BASE_LIMITS.rateBurst * BOOST_MULTIPLIER,
+    rateRefillPerSecond: BASE_LIMITS.rateRefillPerSecond * BOOST_MULTIPLIER,
+  };
+}
+
+/**
  * The `usage_daily.day` key for one kind. Reads keep the plain day key the
  * schema always wrote; every other kind suffixes the same day with `:<kind>`,
  * so two independent counters share the table's existing `(tenant_id, day)`
@@ -194,6 +235,9 @@ export type UsageDecision = UsageAllowed | UsageRefused;
  * counter where it was and two concurrent requests cannot both take the last
  * unit. A refusal carries the next boundary, never an estimate.
  *
+ * `limits` is the caller's: a boosted tenant passes `effectiveLimits(...)`, and
+ * the default is the base cap.
+ *
  * This is the only cap check. A caller consumes once, where the request is
  * admitted, before a tool runs. The deployment credential path has no tenant
  * and does not call this at all — that is a decision, documented in the Worker.
@@ -203,24 +247,25 @@ export async function consumeUsage(
   tenantId: string,
   kind: UsageKind,
   now: Date,
+  limits: UsageLimits = BASE_LIMITS,
 ): Promise<UsageDecision> {
   const weight = USAGE_WEIGHTS[kind];
   const resetAt = usageReset(now).toISOString();
   const row = await db
     .prepare(SQL.consumeUsage)
-    .bind(tenantId, usageCounterKey(now, kind), weight, USAGE_DAILY_CAP)
+    .bind(tenantId, usageCounterKey(now, kind), weight, limits.dailyCap)
     .first<{ weight: number }>();
   if (row === null) {
     return {
       allowed: false,
       kind,
       weight,
-      limit: USAGE_DAILY_CAP,
+      limit: limits.dailyCap,
       resetAt,
       retryAfterSeconds: Math.ceil((Date.parse(resetAt) - now.getTime()) / 1000),
     };
   }
-  return { allowed: true, kind, used: row.weight, limit: USAGE_DAILY_CAP, resetAt };
+  return { allowed: true, kind, used: row.weight, limit: limits.dailyCap, resetAt };
 }
 
 export interface RateAllowed {
@@ -329,10 +374,10 @@ export const SQL = {
   insertTenant: `
     INSERT INTO tenants (id, account_id, status, writes_opt_in, created_at)
     VALUES (?, ?, ?, ?, ?)
-    RETURNING id, account_id, status, writes_opt_in, created_at
+    RETURNING id, account_id, status, writes_opt_in, created_at, boost_until
   `,
   getTenant: `
-    SELECT id, account_id, status, writes_opt_in, created_at
+    SELECT id, account_id, status, writes_opt_in, created_at, boost_until
     FROM tenants
     WHERE id = ?
   `,
@@ -374,10 +419,24 @@ export const SQL = {
     RETURNING token_hash, tenant_id, created_at
   `,
   findTenantByTokenHash: `
-    SELECT k.token_hash, t.id, t.account_id, t.status, t.writes_opt_in, t.created_at
+    SELECT k.token_hash, t.id, t.account_id, t.status, t.writes_opt_in, t.created_at, t.boost_until
     FROM tenant_tokens k
     JOIN tenants t ON t.id = k.tenant_id
     WHERE k.token_hash = ?
+  `,
+  /**
+   * Extend the boost by one donation, atomically.
+   *
+   * `?1` tenant, `?2` now in epoch milliseconds, `?3` the duration. The new
+   * boundary is `MAX(existing, now) + duration`: a live boost is extended from
+   * its end, so time accumulates; an expired or absent one starts from now.
+   * One statement, so two concurrent donations both land and neither is lost.
+   */
+  recordBoost: `
+    UPDATE tenants
+    SET boost_until = MAX(COALESCE(boost_until, ?2), ?2) + ?3
+    WHERE id = ?1
+    RETURNING boost_until
   `,
   incrementUsage: `
     INSERT INTO usage_daily (tenant_id, day, weight)
@@ -446,6 +505,7 @@ interface TenantRow {
   status: string;
   writes_opt_in: number;
   created_at: string;
+  boost_until: number | null;
 }
 
 interface CredentialRow {
@@ -492,6 +552,7 @@ function toTenant(row: TenantRow): Tenant {
     status: row.status,
     writesOptIn: row.writes_opt_in === 1,
     createdAt: row.created_at,
+    boostUntil: row.boost_until,
   };
 }
 
@@ -542,6 +603,20 @@ export class TenantsRepository {
   async getTenant(id: string): Promise<Tenant | null> {
     const row = await this.db.prepare(SQL.getTenant).bind(id).first<TenantRow>();
     return row === null ? null : toTenant(row);
+  }
+
+  /**
+   * Record one donation: boost the tenant for `BOOST_DURATION_DAYS` from the
+   * later of its current boundary and `now`. Returns the new `boost_until`
+   * instant (epoch ms). Until a payment provider exists the operator calls this.
+   */
+  async recordBoost(tenantId: string, now: Date): Promise<number> {
+    const row = await this.db
+      .prepare(SQL.recordBoost)
+      .bind(tenantId, now.getTime(), BOOST_DURATION_MS)
+      .first<{ boost_until: number }>();
+    if (row === null) throw new Error('tenants: recordBoost matched no tenant');
+    return row.boost_until;
   }
 
   async createCredential(input: CreateCredentialInput): Promise<Credential> {

@@ -3,6 +3,7 @@ import { encryptKey, type MasterKeyring, TenantsRepository, USAGE_DAILY_CAP, USA
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
+import migration0003 from '../../../packages/core/migrations/0003_tenant_boost.sql?raw';
 import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import worker from '../src/index';
 import { acquireRender, RENDER_SLOT_TTL_MS } from '../src/rendergate';
@@ -111,9 +112,12 @@ async function resetSchema(): Promise<void> {
     db.prepare('DROP TABLE IF EXISTS accounts'),
   ]);
   await db.batch(
-    [...statements(migration0001), ...statements(migration0002), ...statements(migration0006)].map((sql) =>
-      db.prepare(sql),
-    ),
+    [
+      ...statements(migration0001),
+      ...statements(migration0003),
+      ...statements(migration0002),
+      ...statements(migration0006),
+    ].map((sql) => db.prepare(sql)),
   );
 }
 

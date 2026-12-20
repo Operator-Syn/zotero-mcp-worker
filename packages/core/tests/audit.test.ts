@@ -9,6 +9,7 @@ import {
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migrationSql from '../migrations/0001_tenants.sql?raw';
+import boostMigrationSql from '../migrations/0003_tenant_boost.sql?raw';
 import auditMigrationSql from '../migrations/0007_audit_events.sql?raw';
 
 /**
@@ -40,7 +41,11 @@ function checkList(column: string): string[] {
 }
 
 async function applySchema(): Promise<void> {
-  const statements = [...migrationStatements(migrationSql), ...migrationStatements(auditMigrationSql)];
+  const statements = [
+    ...migrationStatements(migrationSql),
+    ...migrationStatements(boostMigrationSql),
+    ...migrationStatements(auditMigrationSql),
+  ];
   await db.batch(statements.map((statement) => db.prepare(statement)));
 }
 

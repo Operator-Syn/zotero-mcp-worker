@@ -1,0 +1,24 @@
+-- 0003_tenant_boost.sql
+-- When a tenant's donation boost ends (issue #26).
+--
+-- `boost_until` is epoch milliseconds, the same unit as `usage_rate.updated_at`.
+-- NULL means the tenant has never been boosted; there is no separate flag
+-- column. A tenant is boosted while the clock is strictly before this instant,
+-- so at exactly `boost_until` the boost is over.
+--
+-- Rolling thirty days from the donation, not the calendar month: a donation on
+-- the 31st would otherwise buy one day, which is the worst deal for the person
+-- who just gave. A repeat donation extends from the later of the existing
+-- boundary and now, so time accumulates and nobody loses what they had. That
+-- arithmetic lives in `TenantsRepository.recordBoost`, in one statement.
+--
+-- Expiry suspends nothing: the limits revert to the base at the boundary and
+-- the tenant keeps reading.
+--
+-- 0003 was reserved for this and applied after 0004-0007 had shipped, so it is
+-- a plain ALTER on `tenants` and depends on nothing but 0001.
+--
+-- Not idempotent, like the rest: a second application must fail loudly (SQLite
+-- refuses a duplicate column).
+
+ALTER TABLE tenants ADD COLUMN boost_until INTEGER;

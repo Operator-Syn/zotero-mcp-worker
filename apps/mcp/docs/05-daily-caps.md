@@ -59,6 +59,15 @@ a counter mis-set for a customer must not be able to shut the deployment down.
 tool call with the operator token; it succeeds. Only the tenant paths
 (`TENANCY_MODE=on`, a tenant token or an OAuth subject) are charged.
 
+## A boosted tenant
+
+A tenant with a donation boost (`tenants.boost_until` in the future) gets double
+the cap: **20,000** read-equivalents a day. `continueWithTenant` computes
+`effectiveLimits(tenant.boostUntil, now)` once and passes it to `consumeUsage`;
+the number comes from `BOOST_MULTIPLIER`, not a second literal, and the refusal
+keeps its `429 daily_cap` shape with the doubled `limit`. At exactly
+`boost_until` the boost is over. See `packages/core/docs/05-boost.md`.
+
 ## Tests
 
 - `packages/core/tests/usage.test.ts` — the counter and reset (in `@zmcp/core`).
