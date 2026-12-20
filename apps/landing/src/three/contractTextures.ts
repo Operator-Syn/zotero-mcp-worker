@@ -70,38 +70,78 @@ export function sealTexture(): CanvasTexture | null {
   const made = canvas(256, 256);
   if (made === null) return null;
   const [element, c] = made;
-  const body = c.createRadialGradient(100, 96, 8, 128, 128, 140);
-  body.addColorStop(0, '#d2473a');
-  body.addColorStop(0.55, '#a8271e');
-  body.addColorStop(1, '#6e150f');
-  c.fillStyle = body;
+  const random = mulberry32(0x5ea1);
+
+  // The material does not blend alpha, so every pixel of this texture is drawn: a transparent corner would come out
+  // black and ring the seal with a black halo. The corners are the wax's shadowed edge instead.
+  c.fillStyle = '#5c1009';
   c.fillRect(0, 0, 256, 256);
 
-  c.strokeStyle = 'rgba(255, 190, 170, 0.28)';
-  c.lineWidth = 4;
+  // Wax pressed by hand: the edge wanders a little all the way round rather than being a printed disc.
+  c.fillStyle = '#7d1710';
   c.beginPath();
-  c.arc(128, 128, 96, 0, Math.PI * 2);
+  for (let step = 0; step <= 96; step += 1) {
+    const angle = (step / 96) * Math.PI * 2;
+    const radius = 108 + Math.sin(angle * 5) * 3.5 + (random() - 0.5) * 5;
+    const x = 128 + Math.cos(angle) * radius;
+    const y = 128 + Math.sin(angle) * radius;
+    if (step === 0) c.moveTo(x, y);
+    else c.lineTo(x, y);
+  }
+  c.closePath();
+  c.fill();
+
+  // The pressed face: lit from the top left, falling away to the bottom right.
+  const body = c.createRadialGradient(104, 100, 6, 128, 128, 104);
+  body.addColorStop(0, '#c8402f');
+  body.addColorStop(0.55, '#aa291f');
+  body.addColorStop(1, '#7d1810');
+  c.fillStyle = body;
+  c.beginPath();
+  c.arc(128, 128, 92, 0, Math.PI * 2);
+  c.fill();
+
+  // The rim the die left. Light, not black: a dark ring at this size reads as a hole.
+  c.lineWidth = 6;
+  c.strokeStyle = 'rgba(255, 198, 178, 0.3)';
+  c.beginPath();
+  c.arc(128, 128, 84, Math.PI * 1.02, Math.PI * 1.98);
   c.stroke();
-  c.strokeStyle = 'rgba(50, 6, 4, 0.42)';
-  c.lineWidth = 3;
+  c.lineWidth = 5;
+  c.strokeStyle = 'rgba(96, 18, 12, 0.45)';
   c.beginPath();
-  c.arc(128, 128, 104, 0, Math.PI * 2);
+  c.arc(128, 128, 84, Math.PI * 0.02, Math.PI * 0.98);
   c.stroke();
 
-  const mark = new Path2D('M5 36 L18 14 L31 36 M30 8 v12 M24 14 h12');
-  const press = (dx: number, dy: number, colour: string) => {
+  /**
+   * The die's letter, pressed into the wax: three bars and a stem with slab feet, wide enough to survive being drawn
+   * about 34 pixels across. Drawn three times, offset, as the lit edge and the shadow it casts.
+   */
+  const letter = (colour: string, weight: number, dx: number, dy: number) => {
     c.save();
-    c.translate(128 + dx - 22 * 3.2, 128 + dy - 22 * 3.2);
-    c.scale(3.2, 3.2);
+    c.translate(128 + dx, 128 + dy);
+    // A cylinder's cap maps the texture across the cap's own axes, which turns it a quarter turn on screen; the die's
+    // letter is drawn against that so the E stands upright.
+    c.rotate(-Math.PI / 2);
     c.strokeStyle = colour;
-    c.lineWidth = 4.2;
-    c.lineCap = 'round';
-    c.lineJoin = 'round';
-    c.stroke(mark);
+    c.fillStyle = colour;
+    c.lineCap = 'butt';
+    c.lineJoin = 'miter';
+    c.lineWidth = weight;
+    c.beginPath();
+    c.moveTo(-30, -54);
+    c.lineTo(-30, 54);
+    c.moveTo(-30, -54);
+    c.lineTo(34, -54);
+    c.moveTo(-30, 0);
+    c.lineTo(26, 0);
+    c.moveTo(-30, 54);
+    c.lineTo(34, 54);
+    c.stroke();
     c.restore();
   };
-  press(2.5, 2.5, 'rgba(255, 196, 178, 0.45)');
-  press(-1.6, -1.6, 'rgba(46, 5, 3, 0.7)');
-  press(0, 0, 'rgba(120, 24, 16, 0.95)');
+  letter('rgba(255, 205, 186, 0.42)', 14, -2.5, -2.5);
+  letter('rgba(58, 7, 4, 0.6)', 14, 2.5, 2.5);
+  letter('rgba(112, 20, 14, 1)', 14, 0, 0);
   return texture(element);
 }
