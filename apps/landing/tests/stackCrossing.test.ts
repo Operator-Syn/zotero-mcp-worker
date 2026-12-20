@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LAYOUT, type Layout, SHEET_COUNT, sheetPose } from '~/lib/stack';
+import { DESKTOP_ASPECT, DESKTOP_SHEET_SCALE, layoutFor } from '~/lib/stackLayout';
 
 /**
  * No two sheets may pass through each other. The scene draws with a depth buffer, so where one sheet's surface crosses
@@ -18,7 +19,6 @@ const SHEET_HEIGHT = 1.55;
 const SEGMENTS_X = 18;
 const SEGMENTS_Y = 26;
 const CAMERA_Z = 4;
-const SHEET_SCALE = 1.05;
 const CURL_PER_BEND = 2.4;
 const GRID_X = 160;
 const GRID_Y = 120;
@@ -158,18 +158,20 @@ describe('the replay uses the numbers the scene draws with', () => {
     expect(number('SEGMENTS_X')).toBe(SEGMENTS_X);
     expect(number('SEGMENTS_Y')).toBe(SEGMENTS_Y);
     expect(number('CAMERA_Z')).toBe(CAMERA_Z);
-    expect(number('SHEET_SCALE')).toBe(SHEET_SCALE);
     expect(shader).toContain(`float k=uBend*${CURL_PER_BEND};`);
+    // The scale the replay multiplies by now comes from the layout, as it does in the scene: hold that pairing here.
+    expect(layoutFor(DESKTOP_ASPECT).scale).toBe(DESKTOP_SHEET_SCALE);
   });
 });
 
 describe('no sheet passes through another', () => {
-  it.each([0.9, 1.0, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
-    expect(crossings(DEFAULT_LAYOUT, aspect, SHEET_SCALE, 0.05)).toEqual([]);
+  it.each([0.4, 0.46, 0.9, 1.0, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
+    const { layout, scale } = layoutFor(aspect);
+    expect(crossings(layout, aspect, scale, 0.05)).toEqual([]);
   });
 
   it('can see a crossing when there is one (a read sheet that drifts out too slowly)', () => {
     const swapping: Layout = { ...DEFAULT_LAYOUT, drift: 0.5 };
-    expect(crossings(swapping, 1.6, SHEET_SCALE, 0.05).length).toBeGreaterThan(0);
+    expect(crossings(swapping, 1.6, layoutFor(1.6).scale, 0.05).length).toBeGreaterThan(0);
   });
 });

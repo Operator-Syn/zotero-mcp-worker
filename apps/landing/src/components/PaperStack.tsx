@@ -41,7 +41,6 @@ export function PaperStack() {
     let working = false;
     let dead = false;
     let ticket = 0;
-    const wide = window.matchMedia(`(min-width: ${MIN_VIEWPORT_WIDTH}px)`);
 
     const stop = () => {
       ticket += 1;
@@ -90,9 +89,7 @@ export function PaperStack() {
 
     const evaluate = () => {
       if (dead) return;
-      const reason = whyNot3d(
-        environmentFrom(reduced, window.innerWidth, hasWebGL2Api(), readNavigatorHints(window.navigator)),
-      );
+      const reason = whyNot3d(environmentFrom(reduced, hasWebGL2Api(), readNavigatorHints(window.navigator)));
       if (reason !== null) {
         stop();
         setView({ status: 'withheld', reason });
