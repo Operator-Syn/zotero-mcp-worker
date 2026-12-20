@@ -23,6 +23,9 @@ import {
  * green. Written out, an intended change to a default has to edit this object in the same commit and an accidental one
  * fails here.
  */
+/** The scene, read as text: workerd has no canvas, so its one sizing call is checked at the source. */
+const scene = readFileSync(fileURLToPath(new URL('../src/three/scene.ts', import.meta.url)), 'utf8');
+
 const DESKTOP_PINNED: Layout = {
   xFocus: 0.78,
   pull: 0.18,
@@ -46,7 +49,7 @@ const DESKTOP_PINNED: Layout = {
 const PHONE_PINNED: Layout = {
   xFocus: 1.2,
   pull: 0.1,
-  drift: 0.5,
+  drift: 1.5,
   lift: 0.3,
   yAhead: 0.06,
   depthAhead: 0.5,
@@ -196,9 +199,12 @@ describe('canvasSizing', () => {
   it('is the only way the scene sizes the canvas, flag included', () => {
     // The helper is worth nothing if its one caller passes a literal: three.js would own the CSS box again and the
     // stale-box bug would come back with every test above still green. Read the call site, since workerd has no canvas.
-    const scene = readFileSync(fileURLToPath(new URL('../src/three/scene.ts', import.meta.url)), 'utf8');
-    expect(scene).toContain('renderer.setSize(canvasSize.width, canvasSize.height, canvasSize.updateStyle);');
-    expect(scene).not.toMatch(/setSize\([^)]*\btrue\b/);
+    const calls = scene.match(/renderer\.setSize\([^)]*\)/g) ?? [];
+    expect(calls).toEqual(['renderer.setSize(canvasSize.width, canvasSize.height, canvasSize.updateStyle)']);
+    // And nothing else may write the box: a direct style write would bypass the helper just as quietly.
+    expect(scene).not.toMatch(/\.style\.(width|height)/);
+    expect(scene).not.toMatch(/canvas\.width\s*=/);
+    expect(scene).not.toMatch(/canvas\.height\s*=/);
   });
 });
 

@@ -165,21 +165,40 @@ describe('the replay uses the numbers the scene draws with', () => {
 });
 
 describe('no sheet passes through another', () => {
-  // The blend between the phone and desktop silhouettes swaps depth order later than either end, so sweep it densely
-  // rather than naming a few aspects: a single aspect can sit between two crossings and report none.
-  const BAND = Array.from({ length: 34 }, (_, index) => Number((0.5 + index * 0.025).toFixed(3)));
+  // Two resolutions, because one is not enough to be honest. A swap window is narrow in scroll: at the phone drift this
+  // slice found, the crossings below aspect 0.7 are invisible at a 0.05 step of scroll and clear at 0.025, so the phone
+  // end and the blend are sampled at the finer step. Naming aspects alone is also not enough — a single aspect can sit
+  // between two windows — so the blend is swept rather than sampled.
+  const PHONE_ASPECTS = [0.3, 0.4, 0.46, 0.5, 0.6];
+  const BLEND = Array.from({ length: 19 }, (_, index) => Number((0.7 + index * 0.05).toFixed(2)));
+  const FINE = 0.025;
 
-  it.each([0.4, 0.46, 1.2, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
+  const sweep = (aspects: number[], step: number, edit?: (layout: Layout) => Layout) =>
+    aspects.flatMap((aspect) => {
+      const { layout, scale } = layoutFor(aspect);
+      return crossings(edit === undefined ? layout : edit(layout), aspect, scale, step);
+    });
+
+  // The floor is aspect 0.2, and it is a floor on geometry rather than on sampling: below it the frame is narrower than
+  // one sheet's fanned footprint, and no depth setting clears the crossings (drift 2.5 still crosses at 0.15, drift 8
+  // still at 0.05). A 0.2 frame is 390 x 1950 pixels; the narrowest real phone is about 0.4.
+  it.each([0.25, 1.2, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
     const { layout, scale } = layoutFor(aspect);
     expect(crossings(layout, aspect, scale, 0.05)).toEqual([]);
   });
 
+  it('has no crossing on a phone, sampled finely enough to see one', () => {
+    expect(sweep(PHONE_ASPECTS, FINE)).toEqual([]);
+  });
+
   it('has no crossing anywhere between the phone silhouette and the desktop one', () => {
-    const found = BAND.flatMap((aspect) => {
-      const { layout, scale } = layoutFor(aspect);
-      return crossings(layout, aspect, scale, 0.05);
-    });
-    expect(found).toEqual([]);
+    expect(sweep(BLEND, 0.05)).toEqual([]);
+  });
+
+  it('holds the phone drift at the value the phone needs, and can see it when it is not', () => {
+    // The phone silhouette's own drift. At 0.5 the phone end crosses in twenty places at this step and nowhere at the
+    // coarser one, which is how the first version of this test passed while the phone still crossed.
+    expect(sweep(PHONE_ASPECTS, FINE, (layout) => ({ ...layout, drift: 0.5 })).length).toBeGreaterThan(0);
   });
 
   it('can see a crossing when there is one (a read sheet that drifts out too slowly)', () => {

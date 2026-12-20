@@ -26,7 +26,7 @@ export const PHONE_SHEET_SCALE = 0.5;
 export const PHONE_LAYOUT: Layout = {
   xFocus: 1.2,
   pull: 0.1,
-  drift: 0.5,
+  drift: 1.5,
   lift: 0.3,
   yAhead: 0.06,
   depthAhead: 0.5,
