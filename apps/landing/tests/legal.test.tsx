@@ -68,7 +68,12 @@ describe('the privacy policy states what the code stores', () => {
     const connect = read('apps/mcp/src/connect.ts');
     expect(connect).toContain('DELETE FROM zotero_credentials');
     expect(connect).not.toMatch(/DELETE FROM (accounts|tenants|usage_daily|tenant_tokens)/);
-    expect(privacy).toMatch(/Disconnecting does not remove your Google identifier or your email/);
+    expect(privacy).toMatch(/Disconnecting does not remove your Google identifier, your email or your usage counts/);
+  });
+
+  it('counts usage only where the Worker consumes it, and the schema stores a weight, not content', () => {
+    expect(read('apps/mcp/src/principal.ts')).toContain('consumeUsage(');
+    expect(read('packages/core/src/tenants.ts')).toMatch(/INSERT INTO usage_daily \(tenant_id, day, weight\)/);
   });
 
   it('encrypts the key before it is stored, with the tenant bound in, and never writes the plaintext', () => {
@@ -197,6 +202,7 @@ describe('the sentences a mutation once changed without a test noticing', () => 
     ['privacy', 'no library content is kept', 'We do not keep a copy'],
     ['privacy', 'disconnect deletes the key', 'It deletes your stored Zotero key'],
     ['privacy', 'there is a disconnect button', 'has a disconnect button'],
+    ['privacy', 'a usage count exists and holds no content', 'a running total of the requests made that day'],
     ['terms', 'the trash is reversible', 'the trash can be undone'],
     ['terms', 'the service is not open to everyone', 'not open to everyone yet'],
   ];

@@ -38,6 +38,10 @@ export function PrivacyPolicy() {
             hashes, so we cannot read them back.
           </li>
           <li>
+            <strong>A daily usage count.</strong> For each connection, a running total of the requests made that day,
+            used to apply a daily limit. It holds no content.
+          </li>
+          <li>
             <strong>Your assistant&apos;s registration and its grant.</strong> To recognise your assistant when it
             returns, the service keeps what the assistant told it about itself (its name, its redirect address and any
             contact details it gave) and the grant you approved: your account number, the permissions you agreed to and
@@ -120,8 +124,8 @@ export function PrivacyPolicy() {
             disconnect.
           </li>
           <li>
-            <strong>Your account record.</strong> Disconnecting does not remove your Google identifier or your email. To
-            have them deleted, write to the address above and we will delete them.
+            <strong>Your account record.</strong> Disconnecting does not remove your Google identifier, your email or
+            your usage counts. To have them deleted, write to the address above and we will delete them.
           </li>
         </ul>
       </LegalSection>
