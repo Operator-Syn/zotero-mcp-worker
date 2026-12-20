@@ -30,7 +30,8 @@ import {
   TenantsRepository,
   type UsageRefused,
 } from '@zmcp/core';
-import { acquireRender, concurrencyRefused, releaseRender } from './rendergate';
+import { acquireRender, concurrencyRefused, type RenderLease, releaseRender } from './rendergate';
+import { acquireHostSlot, type HostLease, releaseHostSlot } from './renderqueue';
 import { findTool, RENDER_TOOL_NAME } from './tools';
 import { resolveWriteConcurrency, tenantReach, type ZoteroAccess, ZoteroError } from './zotero';
 
@@ -255,13 +256,22 @@ async function requestedToolCalls(request: Request): Promise<string[]> {
 }
 
 /**
- * `release` is present only for a request that reserved a render slot. The
- * caller that dispatches the request must call it in a `finally`; the gate
- * releases the slot itself on every refusal after the acquire, and never hands
- * one out on a failed admission.
+ * `release` and `releaseHost` are present only for a render that reserved the
+ * per-tenant slot and the global host slot. The caller that dispatches the
+ * request must call both in a `finally`, host slot first; the gate returns
+ * them itself on every refusal after the acquire, and never hands either out
+ * on a failed admission.
  */
 export type GateOutcome =
-  { ok: true; access: ZoteroAccess; release?: () => Promise<void> } | { ok: false; response: Response };
+  | {
+      ok: true;
+      access: ZoteroAccess;
+      /** Returns the global render host slot; present exactly when `release` is. */
+      releaseHost?: () => Promise<void>;
+      /** Returns the per-tenant render slot. */
+      release?: () => Promise<void>;
+    }
+  | { ok: false; response: Response };
 
 /** The scope one request needs: any write tool needs `zotero.write`, everything else `zotero.read`. */
 function requiredScope(toolNames: string[]): string {
@@ -270,6 +280,41 @@ function requiredScope(toolNames: string[]): string {
     return tool !== undefined && tool.annotations.readOnlyHint !== true;
   });
   return writes ? WRITE_SCOPE : READ_SCOPE;
+}
+
+/** A render's two reservations: the tenant's admission slot, then the global host slot. */
+interface RenderReservation {
+  lease: RenderLease;
+  host: HostLease;
+}
+
+/**
+ * Take the per-tenant slot (admission), then the global host slot (ordering).
+ *
+ * `null` is the per-tenant refusal, which never reaches the queue. A host
+ * refusal returns its response and hands the per-tenant slot back before it
+ * leaves: a leaked admission slot would hold that tenant at four until the
+ * alarm, so a busy host would starve the tenant it merely made wait.
+ */
+async function reserveRender(env: Env, tenantId: string): Promise<RenderReservation | { response: Response } | null> {
+  const lease = await acquireRender(env, tenantId);
+  if (lease === null) return null;
+
+  let host: HostLease | null = null;
+  try {
+    const outcome = await acquireHostSlot(env, tenantId);
+    if (!outcome.ok) return { response: outcome.response };
+    host = outcome.lease;
+    return { lease, host };
+  } finally {
+    if (host === null) {
+      await releaseRender(env, tenantId, lease).catch((failure) => {
+        // The alarm is the backstop; losing the original refusal to a cleanup
+        // error would be worse than leaking the slot for 120 seconds.
+        console.error('render slot release failed; the alarm will reclaim it', failure);
+      });
+    }
+  }
 }
 
 /**
@@ -333,16 +378,19 @@ async function continueWithTenant(
 
   const kind = calledTools.includes(RENDER_TOOL_NAME) ? 'render' : 'read';
 
-  // The concurrency slot is reserved before the daily charge and before any
-  // upstream request. A refusal here is a queue wait, not work done, so it
-  // spends no daily budget; the two refusals are distinguishable by status and
-  // by `code`. The operator path never reaches this function and is uncapped.
-  const lease = kind === 'render' ? await acquireRender(env, tenant.id) : null;
-  if (kind === 'render' && lease === null) return { ok: false, response: concurrencyRefused() };
+  // Admission first, ordering second. The per-tenant ceiling is admission and
+  // it never waits: a fifth render is refused before it can take a place in
+  // the global queue. Past it, `reserveRender` waits (briefly) for the single
+  // render host. Neither refusal is work done, so the daily counter is not
+  // touched; the operator path never reaches this function and is uncapped.
+  const reservation = kind === 'render' ? await reserveRender(env, tenant.id) : null;
+  if (reservation !== null && 'response' in reservation) return { ok: false, response: reservation.response };
+  if (kind === 'render' && reservation === null) return { ok: false, response: concurrencyRefused() };
 
-  // From here the slot must be returned on every path that does not hand it to
-  // the dispatcher. `handedOff` is what makes that exact: a successful return
-  // transfers the release to `index.ts`, which owns the dispatch boundary.
+  // From here both slots must be returned on every path that does not hand
+  // them to the dispatcher. `handedOff` is what makes that exact: a successful
+  // return transfers the releases to `index.ts`, which owns the dispatch
+  // boundary, host slot first because it was taken second.
   let handedOff = false;
   try {
     // Consume the tenant's daily budget before any Zotero or renderer request:
@@ -365,13 +413,21 @@ async function continueWithTenant(
     }
 
     handedOff = true;
-    if (lease === null) return { ok: true, access };
-    return { ok: true, access, release: () => releaseRender(env, tenant.id, lease) };
+    if (reservation === null) return { ok: true, access };
+    return {
+      ok: true,
+      access,
+      release: () => releaseRender(env, tenant.id, reservation.lease),
+      releaseHost: () => releaseHostSlot(env, reservation.host),
+    };
   } finally {
-    if (lease !== null && !handedOff) {
-      await releaseRender(env, tenant.id, lease).catch((failure) => {
+    if (reservation !== null && !handedOff) {
+      await releaseHostSlot(env, reservation.host).catch((failure) => {
         // The alarm is the backstop; losing the original refusal to a cleanup
-        // error would be worse than leaking the slot for 120 seconds.
+        // error would be worse than leaking the host for 120 seconds.
+        console.error('render host slot release failed; the alarm will reclaim it', failure);
+      });
+      await releaseRender(env, tenant.id, reservation.lease).catch((failure) => {
         console.error('render slot release failed; the alarm will reclaim it', failure);
       });
     }

@@ -12,6 +12,10 @@ They are separate limits with separate remedies:
 A client that backs off on `429`/`daily_cap` should not wait until tomorrow for
 a queue slot, which is why the concurrency refusal is not another `429`.
 
+This page owns **admission**: whether a tenant may start a render. The single
+render host's **ordering** — who among the admitted renders goes first — is a
+separate, global limit in `09-render-queue.md`, with its own two codes.
+
 ## The count lives in a Durable Object, one per tenant
 
 The Worker is stateless and runs in many isolates, so a module-scope counter
