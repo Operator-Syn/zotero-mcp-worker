@@ -205,3 +205,63 @@ describe('the sentences a mutation once changed without a test noticing', () => 
     expect(text).toContain(fragment);
   });
 });
+
+describe('the pages are read, not scanned: structure and prose', () => {
+  const documents = [
+    ['privacy', '/privacy', renderToStaticMarkup(<PrivacyPolicy />)],
+    ['terms', '/terms', renderToStaticMarkup(<TermsOfService />)],
+  ] as const;
+  const articleOf = (markup: string) => markup.slice(markup.indexOf('<article'), markup.indexOf('</article>'));
+
+  it.each(documents)('%s: the text is prose, with no bullet list in it', (_name, _path, markup) => {
+    expect(articleOf(markup)).not.toMatch(/<(ul|ol|li)[\s>]/);
+  });
+
+  it.each(documents)(
+    '%s: every contents link leads to a section, and every section has one',
+    (_name, _path, markup) => {
+      const contents = markup.slice(
+        markup.indexOf('aria-label="On this page"'),
+        markup.indexOf('</nav>', markup.indexOf('aria-label="On this page"')),
+      );
+      const linked = [...contents.matchAll(/href="#([^"]+)"/g)].map((match) => match[1]);
+      const sections = [...articleOf(markup).matchAll(/<section id="([^"]+)"/g)].map((match) => match[1]);
+      expect(linked.length).toBeGreaterThan(5);
+      expect(linked).toEqual(sections);
+      for (const id of sections) expect(markup).toContain(`id="${id}-title"`);
+    },
+  );
+
+  it.each(documents)(
+    '%s: one h1, and the open document is the one tab marked as the current page',
+    (_name, path, markup) => {
+      expect(markup.match(/<h1[\s>]/g)).toHaveLength(1);
+      const current = [...markup.matchAll(/<a href="([^"]+)" aria-current="page"/g)].map((match) => match[1]);
+      expect(current).toEqual([path]);
+    },
+  );
+
+  it.each(documents)(
+    '%s: the highlighter marks one to three sentences, never the whole page',
+    (_name, _path, markup) => {
+      const marks = markup.match(/<mark class="marker/g)?.length ?? 0;
+      expect(marks).toBeGreaterThanOrEqual(1);
+      expect(marks).toBeLessThanOrEqual(3);
+    },
+  );
+
+  it('highlights the sentences a reader must not miss', () => {
+    expect(renderToStaticMarkup(<PrivacyPolicy />)).toMatch(/<mark[^>]*>We do not sell your data/);
+    expect(renderToStaticMarkup(<TermsOfService />)).toMatch(/<mark[^>]*>Keep your own backups/);
+  });
+
+  it.each(documents)(
+    '%s: carries the unrolling contract, anchored to the sheet it stands beside',
+    (_name, _path, markup) => {
+      expect(markup).toContain('data-paper-stack="pending"');
+      expect(markup).toContain('data-scene="contract"');
+      expect(markup.match(/<article data-contract-anchor/g)).toHaveLength(1);
+      expect(markup).not.toContain('data-beat');
+    },
+  );
+});
