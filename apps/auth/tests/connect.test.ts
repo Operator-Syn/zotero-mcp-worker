@@ -2,7 +2,7 @@ import { env, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
-import { encodeBase64url } from '../src/base64url';
+import { decodeBase64url, encodeBase64url } from '../src/base64url';
 import AuthWorker from '../src/index';
 import { signValue } from '../src/state';
 
@@ -120,21 +120,53 @@ function callbackUrl(state: string): string {
   return `${ISSUER}/connect/callback?${new URLSearchParams({ code: 'test-code', state }).toString()}`;
 }
 
-async function signIn(
+function decodeState(state: string): { id: string; nonce: string; exp: number } {
+  const body = state.split('.')[0] ?? '';
+  return JSON.parse(new TextDecoder().decode(decodeBase64url(body))) as { id: string; nonce: string; exp: number };
+}
+
+async function hashNonce(value: string): Promise<string> {
+  return encodeBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));
+}
+
+async function startSignIn(
   query = '',
-): Promise<{ cookie: string; sessionId: string; accountId: number; destination: string }> {
+): Promise<{ state: string; nonce: string; nonceCookie: string; browserNonce: string }> {
   const start = await SELF.fetch(`${ISSUER}/connect/signin${query}`, { redirect: 'manual' });
   expect(start.status).toBe(302);
   const location = new URL(start.headers.get('location') ?? '');
   expect(location.origin).toBe('https://accounts.google.com');
 
-  const state = location.searchParams.get('state');
-  const nonce = location.searchParams.get('nonce');
+  const state = location.searchParams.get('state') ?? '';
+  const nonce = location.searchParams.get('nonce') ?? '';
   expect(state).toBeTruthy();
   expect(nonce).toBeTruthy();
-  nonceForToken = nonce ?? '';
+  expect(decodeState(state).nonce).toBe(nonce);
+  nonceForToken = nonce;
 
-  const callback = await SELF.fetch(callbackUrl(state ?? ''), { redirect: 'manual' });
+  const setCookie = start.headers.get('set-cookie') ?? '';
+  expect(setCookie).toMatch(/HttpOnly/i);
+  expect(setCookie).toMatch(/Secure/i);
+  expect(setCookie).toMatch(/SameSite=Lax/i);
+  expect(setCookie).toMatch(/Path=\/connect/i);
+  expect(setCookie).toMatch(/Max-Age=600/i);
+  const nonceCookie = setCookie.split(';')[0] ?? '';
+  expect(nonceCookie.startsWith('connect_nonce=')).toBe(true);
+
+  return { state, nonce, nonceCookie, browserNonce: nonceCookie.slice('connect_nonce='.length) };
+}
+
+async function signIn(query = ''): Promise<{
+  cookie: string;
+  sessionId: string;
+  accountId: number;
+  destination: string;
+  state: string;
+  nonceCookie: string;
+}> {
+  const { state, nonceCookie } = await startSignIn(query);
+
+  const callback = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
   expect(callback.status).toBe(302);
 
   const setCookie = callback.headers.get('set-cookie');
@@ -154,7 +186,14 @@ async function signIn(
   const account = await db.prepare('SELECT id FROM accounts ORDER BY id DESC LIMIT 1').first<{ id: number }>();
   expect(account).not.toBeNull();
 
-  return { cookie, sessionId, accountId: account?.id ?? 0, destination: callback.headers.get('location') ?? '' };
+  return {
+    cookie,
+    sessionId,
+    accountId: account?.id ?? 0,
+    destination: callback.headers.get('location') ?? '',
+    state,
+    nonceCookie,
+  };
 }
 
 beforeEach(async () => {
@@ -243,15 +282,29 @@ describe('connect sign-in', () => {
   });
 
   it('follows a return URL only if it is still allowed when the callback arrives', async () => {
-    // A state signed for this purpose that names a foreign URL, as a bug or a leaked secret could produce.
+    // A record and signed state naming a foreign URL, as a bug or a leaked secret could produce.
+    const id = 'forged-state-id-0001';
     const nonce = 'forged-nonce';
+    const browserNonce = 'forged-browser-nonce';
     nonceForToken = nonce;
+    await env.OAUTH_KV.put(
+      `connect_state:${id}`,
+      JSON.stringify({
+        returnTo: 'https://evil.example/',
+        nonceHash: await hashNonce(browserNonce),
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      }),
+      { expirationTtl: 600 },
+    );
     const state = await signValue(STATE_SECRET, 'connect_session', {
+      id,
       nonce,
       exp: Math.floor(Date.now() / 1000) + 600,
-      returnTo: 'https://evil.example/',
     });
-    const response = await SELF.fetch(callbackUrl(state), { redirect: 'manual' });
+    const response = await SELF.fetch(callbackUrl(state), {
+      headers: { cookie: `connect_nonce=${browserNonce}` },
+      redirect: 'manual',
+    });
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${ISSUER}/connect`);
   });
@@ -312,5 +365,118 @@ describe('connect sign-in', () => {
     );
     await expect(worker.validateConnectSession(expiredId)).resolves.toBeNull();
     await expect(worker.validateConnectSession('unknown-session-id-0001')).resolves.toBeNull();
+  });
+
+  it('completes a valid sign-in and sets the session cookie', async () => {
+    const { cookie, sessionId } = await signIn();
+    expect(sessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(cookie.startsWith('connect_session=')).toBe(true);
+    await expect(accountCount()).resolves.toBe(1);
+
+    const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie }, redirect: 'manual' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ signedIn: true });
+  });
+
+  it('refuses a replayed state and writes nothing the second time', async () => {
+    const { state, nonceCookie } = await startSignIn();
+
+    const first = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
+    expect(first.status).toBe(302);
+    expect(first.headers.get('set-cookie')).toMatch(/^connect_session=/);
+    await expect(accountCount()).resolves.toBe(1);
+
+    const second = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
+    expect(second.status).toBe(400);
+    expect(second.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(1);
+  });
+
+  it('refuses a callback with no connect_nonce cookie even when the state is valid', async () => {
+    const { state } = await startSignIn();
+
+    const response = await SELF.fetch(callbackUrl(state), { redirect: 'manual' });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('refuses a connect_nonce cookie minted by a different sign-in', async () => {
+    const first = await startSignIn();
+    const second = await startSignIn();
+
+    const response = await SELF.fetch(callbackUrl(first.state), {
+      headers: { cookie: second.nonceCookie },
+      redirect: 'manual',
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('refuses a connect_nonce cookie that does not match the state, before any exchange', async () => {
+    const start = await startSignIn();
+    // Same length, same alphabet, different value: only the hash comparison can refuse this.
+    const wrongFirst = start.browserNonce[0] === 'A' ? 'B' : 'A';
+    const wrongCookie = `connect_nonce=${wrongFirst}${start.browserNonce.slice(1)}`;
+
+    const response = await SELF.fetch(callbackUrl(start.state), {
+      headers: { cookie: wrongCookie },
+      redirect: 'manual',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+
+    // The refusal has to come from the cookie check, not from a later upstream failure:
+    // a 400 that both paths produce would keep passing with the comparison deleted.
+    const tokenCalls = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
+      .filter((url) => url === 'https://oauth2.googleapis.com/token');
+    expect(tokenCalls).toHaveLength(0);
+  });
+
+  it('refuses a connect_state record that is expired or absent', async () => {
+    const expiredStart = await startSignIn();
+    const expiredId = decodeState(expiredStart.state).id;
+    await env.OAUTH_KV.put(
+      `connect_state:${expiredId}`,
+      JSON.stringify({
+        returnTo: null,
+        nonceHash: await hashNonce(expiredStart.browserNonce),
+        expiresAt: Math.floor(Date.now() / 1000) - 1,
+      }),
+    );
+    const expired = await SELF.fetch(callbackUrl(expiredStart.state), {
+      headers: { cookie: expiredStart.nonceCookie },
+      redirect: 'manual',
+    });
+    expect(expired.status).toBe(400);
+    expect(expired.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+
+    // The same absence the replay path relies on, refused on its own.
+    const missingStart = await startSignIn();
+    await env.OAUTH_KV.delete(`connect_state:${decodeState(missingStart.state).id}`);
+    const absent = await SELF.fetch(callbackUrl(missingStart.state), {
+      headers: { cookie: missingStart.nonceCookie },
+      redirect: 'manual',
+    });
+    expect(absent.status).toBe(400);
+    expect(absent.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+  });
+
+  it('deletes the connect_state record on a successful callback', async () => {
+    const { state, nonceCookie } = await startSignIn();
+    const key = `connect_state:${decodeState(state).id}`;
+    await expect(env.OAUTH_KV.get(key)).resolves.not.toBeNull();
+
+    const response = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('set-cookie')).toMatch(/^connect_session=/);
+    await expect(env.OAUTH_KV.get(key)).resolves.toBeNull();
   });
 });
