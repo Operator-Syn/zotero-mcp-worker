@@ -3,7 +3,8 @@
  *
  * The vocabulary is enumerated on purpose, in two places that a test pins to
  * each other: `AUDIT_ACTIONS` and `AUDIT_FIELDS` here, and the CHECK
- * constraints in `migrations/0007_audit_events.sql`. An event outside the
+ * constraints in `migrations/0007_audit_events.sql` as rebuilt by
+ * `migrations/0008_donations.sql`. An event outside the
  * vocabulary cannot be stored, so a library read, a search or a document title
  * cannot be written down as an "event" by a caller that means well. The audit
  * says what happened to a tenant, never what is in the tenant's library:
@@ -16,10 +17,10 @@
  * this module reads neither the clock nor the environment.
  */
 
-export const AUDIT_ACTIONS = ['connect', 'disconnect', 'key_rotation', 'term_granted', 'resumed', 'suspended'] as const;
+export const AUDIT_ACTIONS = ['connect', 'disconnect', 'donation_received', 'donation_refunded'] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
-export const AUDIT_FIELDS = ['credential', 'status', 'paid_until', 'permissions'] as const;
+export const AUDIT_FIELDS = ['credential', 'donation'] as const;
 export type AuditField = (typeof AUDIT_FIELDS)[number];
 
 export const AUDIT_ACTOR_KINDS = ['account', 'operator', 'system'] as const;
@@ -32,6 +33,10 @@ export interface AuditEvent {
   actorId: string | null;
   action: AuditAction;
   field: AuditField;
+  /** PayPal's event id for a donation, null for every other action. */
+  eventId?: string | null;
+  /** PayPal's money string for a donation, null for every other action. */
+  amount?: string | null;
   /** Epoch milliseconds, supplied by the caller. */
   at: number;
 }
@@ -42,6 +47,8 @@ interface AuditRow {
   actor_id: string | null;
   action: AuditAction;
   field: AuditField;
+  event_id: string | null;
+  amount: string | null;
   at: number;
 }
 
@@ -51,9 +58,9 @@ interface AuditRow {
  */
 export const AUDIT_SQL = {
   insertAuditEvent:
-    'INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, at) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, event_id, amount, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   listAuditEvents:
-    'SELECT tenant_id, actor_kind, actor_id, action, field, at FROM audit_events WHERE tenant_id = ? ORDER BY at ASC, id ASC',
+    'SELECT tenant_id, actor_kind, actor_id, action, field, event_id, amount, at FROM audit_events WHERE tenant_id = ? ORDER BY at ASC, id ASC',
 } as const;
 
 export class AuditRepository {
@@ -62,7 +69,16 @@ export class AuditRepository {
   async record(event: AuditEvent): Promise<void> {
     await this.db
       .prepare(AUDIT_SQL.insertAuditEvent)
-      .bind(event.tenantId, event.actorKind, event.actorId, event.action, event.field, event.at)
+      .bind(
+        event.tenantId,
+        event.actorKind,
+        event.actorId,
+        event.action,
+        event.field,
+        event.eventId ?? null,
+        event.amount ?? null,
+        event.at,
+      )
       .run();
   }
 
@@ -74,6 +90,8 @@ export class AuditRepository {
       actorId: row.actor_id,
       action: row.action,
       field: row.field,
+      eventId: row.event_id,
+      amount: row.amount,
       at: row.at,
     }));
   }

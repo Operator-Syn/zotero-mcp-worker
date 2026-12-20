@@ -1,26 +1,46 @@
 # The audit: what happened to a tenant
 
-`audit_events` (migration `0007_audit_events.sql`, module `src/audit.ts`) is a
-record of tenant-level actions: who did what to which part of a tenant, and
-when. One row is `(tenant_id, actor_kind, actor_id, action, field, at)`, where
-`at` is epoch milliseconds passed in by the caller, as in `usage_rate`.
+`audit_events` (migration `0007_audit_events.sql`, rebuilt with the donation
+vocabulary by `0008_donations.sql`, module `src/audit.ts`) is a record of
+tenant-level actions: who did what to which part of a tenant, and when. One row
+is `(tenant_id, actor_kind, actor_id, action, field, event_id, amount, at)`,
+where `at` is epoch milliseconds passed in by the caller, as in `usage_rate`,
+and `event_id`/`amount` carry the donation's own facts and are NULL for every
+other action.
 
 ## What it records
 
-Two actions exist today and are written by `apps/mcp/src/connect.ts`: `connect`
-(after the credential is stored) and `disconnect` (after the credential row is
-deleted), both on field `credential`, both by an `account` actor whose
-`actor_id` is the account id as text. The vocabulary also names
-`key_rotation`, `term_granted`, `resumed` and `suspended`, and the fields
-`status`, `paid_until` and `permissions`, so the later slices (a paid term needs
-`paid_until` from another migration; suspension is issue #27) add code and not a
-schema change to a table that already holds history.
+`apps/mcp/src/connect.ts` writes `connect` (after the credential is stored) and
+`disconnect` (after the credential row is deleted), both on field `credential`,
+both by an `account` actor whose `actor_id` is the account id as text.
+`apps/mcp/src/donations.ts` writes `donation_received` and `donation_refunded`
+on field `donation`, by a `system` actor, with PayPal's event id and money
+string. Nothing else is in the vocabulary: the retired `key_rotation`,
+`term_granted`, `resumed` and `suspended` actions named states the donation
+model removed, and the retired `status`, `paid_until` and `permissions` fields
+had no caller.
 
-| Column       | Values                                                                          |
-| ------------ | ------------------------------------------------------------------------------- |
-| `actor_kind` | `account`, `operator`, `system`; an `account` actor must carry an `actor_id`    |
-| `action`     | `connect`, `disconnect`, `key_rotation`, `term_granted`, `resumed`, `suspended` |
-| `field`      | `credential`, `status`, `paid_until`, `permissions`                             |
+| Column       | Values                                                                       |
+| ------------ | ---------------------------------------------------------------------------- |
+| `actor_kind` | `account`, `operator`, `system`; an `account` actor must carry an `actor_id` |
+| `action`     | `connect`, `disconnect`, `donation_received`, `donation_refunded`            |
+| `field`      | `credential`, `donation`                                                     |
+
+## Applying 0008 over existing rows
+
+SQLite cannot alter a CHECK, so 0008 creates `audit_events_new`, copies, drops
+and renames, then recreates `audit_events_by_tenant`. The copy uses the new
+CHECK: if any row still holds a retired action the `INSERT` fails, the
+migration stops, and the row is not silently dropped. Check before applying:
+
+```sh
+bunx wrangler d1 execute zotero-mcp-tenants --remote --command \
+  "SELECT action, COUNT(*) AS n FROM audit_events GROUP BY action"
+```
+
+A result naming anything outside the four values above must be resolved by hand
+before the migration is applied; the migration is deliberately not written to
+discard history.
 
 ## Why the vocabulary is a CHECK
 

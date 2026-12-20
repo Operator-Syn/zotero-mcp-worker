@@ -34,6 +34,13 @@ export default defineConfig({
           // bound here so a test never depends on (or calls) the deployed one.
           RENDER_URL: 'https://pdf-render.example',
           RENDER_TOKEN: 'test-render-token',
+          // PayPal verification. The API base is deliberately not paypal.com:
+          // a test that forgets its fetch stub fails on DNS instead of reaching
+          // the real service.
+          PAYPAL_API_BASE: 'https://api-m.paypal.test',
+          PAYPAL_CLIENT_ID: 'test-paypal-client',
+          PAYPAL_CLIENT_SECRET: 'test-paypal-secret',
+          PAYPAL_WEBHOOK_ID: 'WH-TEST-0001',
         },
       },
     }),

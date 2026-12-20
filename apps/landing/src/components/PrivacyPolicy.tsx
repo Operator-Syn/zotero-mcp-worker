@@ -43,9 +43,10 @@ const SECTIONS: readonly LegalSectionSpec[] = [
         </Item>
         <Item title="A record of what happened to your connection">
           For each connection we keep a short log of the changes made to it: that a key was connected or disconnected,
-          which account did it and when. It names the kind of change and never what was in your library, so no title,
-          note, search or file is ever written into it. It is kept after you disconnect, and we delete it when you ask
-          us to delete your account record.
+          which account did it and when, including whether a donation was received or refunded. A donation record keeps
+          PayPal&apos;s event identifier, its amount and when it arrived. It names the kind of change and never what was
+          in your library, so no title, note, search or file is ever written into it. It is kept after you disconnect,
+          and we delete it when you ask us to delete your account record.
         </Item>
         <Item title="Your assistant and what you let it do">
           So that we recognise your assistant when it returns, we keep what it told us about itself: its name, its
@@ -113,6 +114,10 @@ const SECTIONS: readonly LegalSectionSpec[] = [
         <p>
           <strong className="font-bold italic">Zotero</strong> receives the requests we make to its API with your key,
           and returns your library data.
+        </p>
+        <p>
+          <strong className="font-bold italic">PayPal</strong> handles a donation if you choose to make one, and tells
+          us when its invoice is paid or refunded. It handles the payment under its own policy.
         </p>
         <p>
           <strong className="font-bold italic">A page-rendering service we run</strong> receives a PDF when your
