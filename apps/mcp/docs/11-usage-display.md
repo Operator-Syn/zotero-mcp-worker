@@ -22,7 +22,7 @@ The dashboard shows a signed-in person their daily allowance, what they have spe
 | Field            | Meaning                                                                                                                               |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `limit`          | `effectiveLimits(tenant.boostUntil, now).dailyCap`: 10,000 for everyone, doubled while a donation boost is live. Never a literal here |
-| `used`           | `readCalls + renderUnits`: everything spent today, in requests                                                                        |
+| `used`           | `readCalls + renderUnits`: the whole pool, the one budget `consumeUsage` refuses against                                              |
 | `readCalls`      | The read counter for the current usage day. A read costs 1, so this is also the number of calls                                       |
 | `pages`          | `Math.floor(renderUnits / USAGE_RENDER_WEIGHT)`: scanned pages rendered today, from the `<day>:render` counter                        |
 | `remaining`      | `Math.max(0, limit - used)`; never negative                                                                                           |
@@ -32,31 +32,31 @@ The dashboard shows a signed-in person their daily allowance, what they have spe
 
 The clock is read once per request, so the eight fields describe one instant. The tenant is found by the same lookup `/connect/state` uses (`tenantForAccount`). An account that has signed in but never stored a key has no tenant, and the route answers `404` with a sentence saying so rather than inventing a zero; the dashboard only asks once a key is stored.
 
-## Units, and why the two counters are separate
+## Units, and why the two rows are reported apart
 
-Any admitted call costs 1; a page render costs `USAGE_RENDER_WEIGHT` (20), because the renderer is the scarce resource. Reads are stored under the plain day key and renders under `<day>:render` (`usageCounterKey`), and `usageToday` returns the two apart (`{ readCalls, renderUnits }`) from one statement, with conditional sums over `day = ?2` and `day = ?2 || ':render'` rather than a `LIKE`. The Worker turns them into `used`, `pages` and the two remainders using `USAGE_RENDER_WEIGHT` from `@zmcp/core`, never a literal 20.
+Any admitted call costs 1; a page render costs `USAGE_RENDER_WEIGHT` (20), because the renderer is the scarce resource. The charge and the meter both work over one pool: reads are stored under the plain day key and renders under `<day>:render` (`usageCounterKey`), and `usageToday` returns the two apart (`{ readCalls, renderUnits }`) from one statement, with conditional sums over `day = ?2` and `day = ?2 || ':render'` rather than a `LIKE`. The Worker turns them into `used`, `pages` and the two remainders using `USAGE_RENDER_WEIGHT` from `@zmcp/core`, never a literal 20.
 
-They are separate because one total hides which kind is eating the day: a scanned page is 20 requests, so 400 units could be 400 questions or 20 pages, and the person can only act on the difference. The dashboard therefore says a share (`used / limit`), the two counters (`readCalls` requests, `pages` scanned pages) and `pagesRemaining`, which is the number that tells them whether another scan fits. It carries no footnote about units; the one sentence it keeps (one request is one question, a scanned page counts as 20) is checked against the core constant by `apps/dashboard/tests/jsdom/usage.test.tsx`, which reads `USAGE_RENDER_WEIGHT` from the core source.
+They are reported apart because one total hides which kind is eating the day: a scanned page is 20 requests, so 400 units could be 400 questions or 20 pages, and the person can only act on the difference. The dashboard therefore says a share (`used / limit`), the two counters (`readCalls` requests, `pages` scanned pages) and `pagesRemaining`, which is the number that tells them whether another scan fits. It carries no footnote about units; the one sentence it keeps (one request is one question, a scanned page counts as 20) is checked against the core constant by `apps/dashboard/tests/jsdom/usage.test.tsx`, which reads `USAGE_RENDER_WEIGHT` from the core source.
 
-## The cap is two budgets; the share reports one
+## The cap is one pool over two rows, and the share reports it
 
-`limit` is a single number and `used` is the sum of two counters, but the charge caps **each counter
-separately**: `consumeUsage` compares `usage_daily.weight + excluded.weight` against `limits.dailyCap`
-on that row alone, and reads and renders are separate rows (`<day>`, `<day>:render`).
+`limit` is a single number and `used` is the sum of two counters, and the charge caps **that sum**:
+`consumeUsage` compares `(SELECT SUM(weight) FROM usage_daily WHERE tenant_id = ? AND (day = ?d OR day = ?d || ':render')) + excluded.weight`
+against `limits.dailyCap`. One budget of 10,000 read-equivalents, spendable in any mix of reads and
+renders; the `<day>` and `<day>:render` rows exist only so this route can report the breakdown, and
+`used` is their sum at every instant.
 
-Two consequences, both visible to a customer:
+What a customer sees follows from that, and it is the property #114 asked for:
 
-- **`used` can exceed `limit` with nothing refused.** 6,000 reads plus 6,000 render units is
-  `used = 12,000` against `limit = 10,000`, while each counter it is actually held to still has 40%
-  left.
-- **The panel is more misleading than the API.** `UsagePanel` clamps the percentage at 100 and derives
-  `remaining = max(0, limit - used)`, so that same tenant is told **"No scanned pages left today"**
-  with 200 pages still in their render budget. A tenant can also be refused on one counter while the
-  share says there is room on the other.
+- **A refusal is exactly 100%.** When a charge is turned away, `used === limit`. The share can never
+  pass 100% with nothing refused, and a tenant refused on one kind cannot be told there is room on the
+  other, because there is only one allowance and it is spent.
+- **The two counters are a breakdown, not two budgets.** `readCalls` and `pages` still say which kind
+  is eating the day — a page costs `USAGE_RENDER_WEIGHT` read-equivalents — and `pagesRemaining` still
+  answers whether another scan fits.
 
-Do not compute a percentage of the allowance from these two fields until **#114** decides whether the
-cap is one pooled budget or two. The warning thresholds (#113, #115, #116) are blocked on that, because
-an alert that reports 90% while the refusal happens at 60% is worse than no alert.
+A percentage of the allowance from `used / limit` is therefore sound, including for the warning
+thresholds (#113, #115, #116): an alert at 90% now means 90% of one pool with 10% left to spend.
 
 ## It charges nothing
 

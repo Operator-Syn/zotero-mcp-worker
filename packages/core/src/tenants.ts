@@ -216,10 +216,11 @@ export function effectiveLimits(boostUntil: number | null, now: Date): UsageLimi
 
 /**
  * The `usage_daily.day` key for one kind. Reads keep the plain day key the
- * schema always wrote; every other kind suffixes the same day with `:<kind>`,
- * so two independent counters share the table's existing `(tenant_id, day)`
- * primary key without a migration. Both roll at the same boundary because the
- * date prefix is still `usageDay()`.
+ * schema always wrote; every other kind suffixes the same day with `:<kind>`.
+ * The rows are not separate budgets: they are the breakdown of one daily pool
+ * (see `consumeUsage`), sharing the table's existing `(tenant_id, day)` primary
+ * key without a migration. Both roll at the same boundary because the date
+ * prefix is still `usageDay()`.
  */
 export function usageCounterKey(now: Date, kind: UsageKind, offsetMinutes: number = USAGE_DAY_OFFSET_MINUTES): string {
   const day = usageDay(now, offsetMinutes);
@@ -229,7 +230,11 @@ export function usageCounterKey(now: Date, kind: UsageKind, offsetMinutes: numbe
 export interface UsageAllowed {
   allowed: true;
   kind: UsageKind;
-  /** The counter after this charge, in read-equivalents. */
+  /**
+   * The pool after this charge, in read-equivalents: both rows for the day added
+   * together, not this charge's own row. So at the moment a charge is refused,
+   * `used` reads exactly `limit` — never above it.
+   */
   used: number;
   /** The per-tenant daily cap, in read-equivalents. */
   limit: number;
@@ -251,12 +256,21 @@ export interface UsageRefused {
 export type UsageDecision = UsageAllowed | UsageRefused;
 
 /**
- * Consume one request's daily budget for `tenantId`.
+ * Consume one request's daily budget for `tenantId`, from the one pool reads and
+ * renders share.
+ *
+ * Reads are charged to the plain day key and renders to `<day>:render`, so the
+ * meter can report the two apart, but the budget is their sum: a tenant may
+ * spend 10,000 read-equivalents in any mix of reads and renders, and the 10,001st
+ * is refused whichever kind it is. The consequence the API relies on is that
+ * `used` equals `limit` at a refusal — never above it, and never a share that
+ * says there is room while a charge is being turned away.
  *
  * The charge is one atomic statement: the row is inserted or incremented only
- * while the resulting total stays at or under the cap, so a refusal leaves the
- * counter where it was and two concurrent requests cannot both take the last
- * unit. A refusal carries the next boundary, never an estimate.
+ * while the pool — both rows — plus this weight stays at or under the cap, so a
+ * refusal leaves both rows where they were and two concurrent requests cannot
+ * both take the last unit. A refusal carries the next boundary, never an
+ * estimate.
  *
  * `limits` is the caller's: a boosted tenant passes `effectiveLimits(...)`, and
  * the default is the base cap.
@@ -273,11 +287,13 @@ export async function consumeUsage(
   limits: UsageLimits = BASE_LIMITS,
 ): Promise<UsageDecision> {
   const weight = USAGE_WEIGHTS[kind];
-  const resetAt = usageReset(now).toISOString();
+  // The plain day is bound apart from the counter key, because a render's key already ends `:render`
+  // and the guard's predicate compares against the day itself.
   const row = await db
     .prepare(SQL.consumeUsage)
-    .bind(tenantId, usageCounterKey(now, kind), weight, limits.dailyCap)
-    .first<{ weight: number }>();
+    .bind(tenantId, usageCounterKey(now, kind), weight, usageDay(now), limits.dailyCap)
+    .first<{ used: number }>();
+  const resetAt = usageReset(now).toISOString();
   if (row === null) {
     return {
       allowed: false,
@@ -288,7 +304,7 @@ export async function consumeUsage(
       retryAfterSeconds: Math.ceil((Date.parse(resetAt) - now.getTime()) / 1000),
     };
   }
-  return { allowed: true, kind, used: row.weight, limit: limits.dailyCap, resetAt };
+  return { allowed: true, kind, used: row.used, limit: limits.dailyCap, resetAt };
 }
 
 /** What a tenant has spent today, split by kind. See `usageToday`. */
@@ -303,8 +319,9 @@ export interface UsageToday {
  * What the tenant has spent today, the two kinds kept apart: the read counter and
  * the render counter for the current usage day. They live under two keys
  * (`<day>` and `<day>:render`, see `usageCounterKey`), and a page costs
- * `USAGE_RENDER_WEIGHT` calls, so one summed total would hide which kind is
- * eating the day.
+ * `USAGE_RENDER_WEIGHT` calls. The two are the breakdown of one budget — their
+ * sum is what `consumeUsage` refuses against — because a single total would hide
+ * which kind is eating the day.
  *
  * A read of the meter, not a charge: one statement, it never inserts, increments
  * or consumes anything, and a missing row reads as `0`.
@@ -537,13 +554,35 @@ export const SQL = {
     FROM usage_daily
     WHERE tenant_id = ?1 AND (day = ?2 OR day = ?2 || ':render')
   `,
+  /**
+   * Charge one request against the tenant's one daily pool.
+   *
+   * `?1` tenant, `?2` the counter key this charge lands on (`<day>` or
+   * `<day>:render`), `?3` the weight, `?4` the plain usage day, `?5` the cap.
+   *
+   * Reads and renders keep their own rows — that is the breakdown the meter
+   * reports — but they share one budget, so the guard is the sum over both rows
+   * for the day (`day = ?4 OR day = ?4 || ':render'`, the same predicate
+   * `usageToday` uses) plus the incoming weight, which must stay at or under the
+   * cap. The sum is in the same statement as the write, so two concurrent
+   * requests cannot both take the last unit, whichever kinds they are.
+   *
+   * The insert branch is guarded too: `INSERT ... SELECT ... WHERE` writes no row
+   * when the pool is already full, so a day whose renders spent the budget
+   * cannot be joined by the day's first read. `RETURNING` still answers the
+   * post-charge pool, and a refusal yields no row at all.
+   */
   consumeUsage: `
     INSERT INTO usage_daily (tenant_id, day, weight)
-    VALUES (?, ?, ?)
+    SELECT ?1, ?2, ?3
+    WHERE (SELECT COALESCE(SUM(weight), 0) FROM usage_daily
+           WHERE tenant_id = ?1 AND (day = ?4 OR day = ?4 || ':render')) + ?3 <= ?5
     ON CONFLICT (tenant_id, day) DO UPDATE
     SET weight = usage_daily.weight + excluded.weight
-    WHERE usage_daily.weight + excluded.weight <= ?
-    RETURNING weight
+    WHERE (SELECT COALESCE(SUM(weight), 0) FROM usage_daily
+           WHERE tenant_id = ?1 AND (day = ?4 OR day = ?4 || ':render')) + excluded.weight <= ?5
+    RETURNING (SELECT COALESCE(SUM(weight), 0) FROM usage_daily
+               WHERE tenant_id = ?1 AND (day = ?4 OR day = ?4 || ':render')) AS used
   `,
   /**
    * Top the bucket up by the elapsed time and take the weight, or take nothing.
