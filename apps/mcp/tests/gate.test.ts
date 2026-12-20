@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository } from '@zmcp/core';
+import { encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository, USAGE_DAILY_CAP } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
@@ -212,6 +212,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -438,6 +439,71 @@ describe('/health under tenancy', () => {
       expect(JSON.stringify(payload)).not.toContain(TOKEN_A);
     }
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('daily caps', () => {
+  it('refuses a read at the read cap with 429 and the next boundary, without calling Zotero', async () => {
+    await seedTenant({ credential: 'plain' });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date('2026-12-20T00:00:00.000Z');
+    vi.setSystemTime(now);
+    const repo = new TenantsRepository(db);
+    await repo.incrementUsage(TENANT_A, USAGE_DAILY_CAP, now);
+    stubFetch(() => {
+      throw new Error('a capped call must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_search', {}));
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('86400');
+    const body = (await response.json()) as { error?: string; resetAt?: string };
+    expect(body.resetAt).toBe('2026-12-21T00:00:00.000Z');
+    expect(body.error).toContain('resets at 2026-12-21T00:00:00.000Z');
+    expect(await repo.getUsage(TENANT_A, now)).toBe(USAGE_DAILY_CAP);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('charges a render at the render weight and refuses it before either upstream', async () => {
+    // The render tool is a copy (it writes R2, not Zotero), so the tenant must
+    // also pass the write opt-in before the cap is reached.
+    await seedTenant({ credential: 'plain', writesOptIn: true });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date('2026-12-20T00:00:00.000Z');
+    vi.setSystemTime(now);
+    const repo = new TenantsRepository(db);
+    // 10,000 read-equivalents at 20 each: 500 renders, the approved ceiling.
+    await repo.incrementUsage(TENANT_A, USAGE_DAILY_CAP, now, 'render');
+    stubFetch(() => {
+      throw new Error('a capped render must not reach Zotero or the renderer');
+    });
+
+    const response = await run(toolCall('zotero_pdf_pages', { attachmentKey: 'AAAA' }));
+
+    expect(response.status).toBe(429);
+    expect(calls).toHaveLength(0);
+    expect(await repo.getUsage(TENANT_A, now, 'render')).toBe(USAGE_DAILY_CAP);
+  });
+
+  it('does not cap the deployment credential path, which names no tenant', async () => {
+    // A tenant sits at its ceiling; the operator's shared token is not that tenant.
+    await seedTenant();
+    await new TenantsRepository(db).incrementUsage(TENANT_A, USAGE_DAILY_CAP, new Date());
+    stubFetch((call) => {
+      if (call.url.pathname === '/groups/6767052/items/top') {
+        return Response.json([], { headers: { 'Total-Results': '0' } });
+      }
+      throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+    });
+
+    const response = await run(mcpRequest('tools/call', { name: 'zotero_search', arguments: {} }, OPERATOR_TOKEN), {
+      ...(env as unknown as Env),
+      TENANCY_MODE: 'off',
+    } as Env);
+
+    expect(response.status).toBe(200);
+    expect(await resultText(response)).toContain('No items matched');
   });
 });
 
