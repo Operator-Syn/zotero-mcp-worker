@@ -13,6 +13,8 @@ Plain-node Vitest, not workerd: nothing here touches a binding, so the Workers r
 | `tilt.test.ts`          | The lean toward the pointer: centre flat, edge at the maximum, outside held, no divide by zero                                      |
 | `motionChoice.test.ts`  | The motion switch rules: choice beats system, no choice follows it, garbage storage is no choice                                    |
 | `stack.test.ts`         | The paper stack's maths: scroll to beat to sheet pose, when the 3D is withheld, damping, pixel budget                               |
+| `stackLayout.test.ts`   | The silhouette and canvas the scene gets from an aspect: the desktop and phone defaults written out, the blend, the CSS box rule    |
+| `stackCrossing.test.ts` | No two sheets pass through each other, replayed on a depth buffer at every aspect from phone to wide, and at every scroll position  |
 | `threeBoundary.test.ts` | three.js is imported only inside src/three, and only reached from outside through a guarded dynamic import                          |
 | `motion.test.ts`        | The motion scale stays quick, and the reduced-motion and no-script fallbacks lift every property a reveal hides                     |
 

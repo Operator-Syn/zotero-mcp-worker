@@ -165,9 +165,21 @@ describe('the replay uses the numbers the scene draws with', () => {
 });
 
 describe('no sheet passes through another', () => {
-  it.each([0.4, 0.46, 0.75, 0.9, 1.0, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
+  // The blend between the phone and desktop silhouettes swaps depth order later than either end, so sweep it densely
+  // rather than naming a few aspects: a single aspect can sit between two crossings and report none.
+  const BAND = Array.from({ length: 34 }, (_, index) => Number((0.5 + index * 0.025).toFixed(3)));
+
+  it.each([0.4, 0.46, 1.2, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
     const { layout, scale } = layoutFor(aspect);
     expect(crossings(layout, aspect, scale, 0.05)).toEqual([]);
+  });
+
+  it('has no crossing anywhere between the phone silhouette and the desktop one', () => {
+    const found = BAND.flatMap((aspect) => {
+      const { layout, scale } = layoutFor(aspect);
+      return crossings(layout, aspect, scale, 0.05);
+    });
+    expect(found).toEqual([]);
   });
 
   it('can see a crossing when there is one (a read sheet that drifts out too slowly)', () => {
