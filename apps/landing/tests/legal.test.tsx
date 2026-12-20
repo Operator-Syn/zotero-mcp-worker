@@ -1,0 +1,207 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { longDate } from '~/components/LegalPage';
+import { PrivacyPolicy } from '~/components/PrivacyPolicy';
+import { Colophon } from '~/components/Submit';
+import { TermsOfService } from '~/components/TermsOfService';
+import { COOKIES, FILE_COPY_DAYS, GOVERNING_LAW, LAST_UPDATED, openFacts, UNSET } from '~/content/legal';
+
+/** A file elsewhere in the repository, as text. The pages state facts those files establish, so the test reads them. */
+const read = (relative: string) =>
+  readFileSync(fileURLToPath(new URL(`../../../${relative}`, import.meta.url)), 'utf8');
+
+/** What a reader sees: tags gone, the few entities React writes decoded, white space collapsed. */
+function textOf(markup: string): string {
+  return markup
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&#x27;|&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const privacy = textOf(renderToStaticMarkup(<PrivacyPolicy />));
+const terms = textOf(renderToStaticMarkup(<TermsOfService />));
+
+const ready = { operator: 'A. Person', contacts: ['a@example.com'], expiryEnforced: true };
+
+describe('the privacy policy states what the code stores', () => {
+  const schema = readdirSync(fileURLToPath(new URL('../../../packages/core/migrations/', import.meta.url)))
+    .filter((name) => name.endsWith('.sql'))
+    .map((name) => read(`packages/core/migrations/${name}`))
+    .join('\n');
+  const tables = [...schema.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/g)].map((match) => match[1]).sort();
+
+  it('covers every table the database has, and so must be revisited when a new one appears', () => {
+    // The page says nothing of a stored library, a message or a document because none of these tables holds one.
+    // A new table fails here until someone has read it against the policy.
+    expect(tables).toEqual(['accounts', 'tenant_tokens', 'tenants', 'usage_daily', 'zotero_credentials']);
+  });
+
+  it('says the Zotero key is encrypted the way the crypto module says it is', () => {
+    expect(read('packages/core/src/crypto.ts')).toContain('AES-256-GCM');
+    expect(privacy).toContain('AES-256-GCM');
+  });
+
+  it('asks Google for the identifier and the email, and the code asks for exactly that', () => {
+    expect(read('apps/auth/src/google.ts')).toContain("'openid email'");
+    expect(privacy).toMatch(/identifier and your email/);
+  });
+
+  it('names the two cookies with the lifetimes the authorization Worker sets', () => {
+    const session = read('apps/auth/src/session.ts');
+    for (const cookie of COOKIES) {
+      expect(session).toContain(`'${cookie.name}'`);
+      expect(privacy).toContain(cookie.name);
+      expect(privacy).toContain(cookie.lifetime);
+    }
+    const minutesIn = (constant: string) => Number(session.match(new RegExp(`${constant} = (\\d+) \\* 60`))?.[1]);
+    expect(COOKIES.map((cookie) => cookie.lifetimeSeconds / 60)).toEqual([
+      minutesIn('CONNECT_SESSION_TTL_SECONDS'),
+      minutesIn('CONNECT_STATE_TTL_SECONDS'),
+    ]);
+  });
+
+  it('says disconnect removes the key and nothing else, and that is all disconnect does', () => {
+    const connect = read('apps/mcp/src/connect.ts');
+    expect(connect).toContain('DELETE FROM zotero_credentials');
+    expect(connect).not.toMatch(/DELETE FROM (accounts|tenants|usage_daily|tenant_tokens)/);
+    expect(privacy).toMatch(/Disconnecting does not remove your Google identifier, your email or your usage counts/);
+  });
+
+  it('counts usage only where the Worker consumes it, and the schema stores a weight, not content', () => {
+    expect(read('apps/mcp/src/principal.ts')).toContain('consumeUsage(');
+    expect(read('packages/core/src/tenants.ts')).toMatch(/INSERT INTO usage_daily \(tenant_id, day, weight\)/);
+  });
+
+  it('encrypts the key before it is stored, with the tenant bound in, and never writes the plaintext', () => {
+    const connect = read('apps/mcp/src/connect.ts');
+    expect(connect).toMatch(/encryptKey\(\{[^}]*plaintext[^}]*tenantId[^}]*\}\)/s);
+    const insert = connect.slice(
+      connect.indexOf('SQL.insertCredential'),
+      connect.indexOf('SQL.insertCredential') + 260,
+    );
+    expect(insert).toContain('encrypted.ciphertext');
+    expect(insert).not.toMatch(/plaintext|\bkey\b/);
+    expect(read('packages/core/src/crypto.ts')).toMatch(/\[domain, tenantId, keyVersion\]|tenantId/);
+  });
+
+  it('runs the gate before every deploy, by hand or from CI', () => {
+    expect(read('apps/landing/package.json')).toMatch(
+      /"deploy":\s*"bun scripts\/legalReady\.ts && vite build && wrangler deploy"/,
+    );
+    expect(read('apps/landing/scripts/legalReady.ts')).toContain('unsetFields()');
+  });
+
+  it('keeps copies of files in the bucket the Worker binds, and states the number of days once, from the constant', () => {
+    expect(read('apps/mcp/wrangler.jsonc')).toContain('PDF_BUCKET');
+    expect(privacy.match(new RegExp(`${FILE_COPY_DAYS} days`, 'g'))?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("is run by the owner: the renderer it names is on the owner's own host", () => {
+    expect(read('apps/mcp/wrangler.jsonc')).toContain('https://pdf-render.yashindo.syn-forge.com');
+    expect(privacy).toContain('page-rendering service we run');
+  });
+});
+
+describe('the terms promise only what the product does', () => {
+  it('names no price, currency or limit, because none has been decided', () => {
+    expect(terms).not.toMatch(/[$€£₱]|\bper (month|year|day)\b|\b\d+\s*(requests|calls|GB|MB)\b/i);
+  });
+
+  it('never says Zotero has agreed to anything', () => {
+    expect(terms).not.toMatch(/\b(endorsed|approved|authori[sz]ed|licensed|partner(ed)?)\s+(by|with)\s+Zotero/i);
+    expect(terms).toContain('is not affiliated with Zotero');
+  });
+
+  it('is governed by the law the owner chose', () => {
+    expect(GOVERNING_LAW).toBe('the Republic of the Philippines');
+    expect(terms).toContain(`governed by the laws of ${GOVERNING_LAW}`);
+  });
+
+  it('describes the delete safeguard the Worker enforces', () => {
+    expect(read('apps/mcp/AGENTS.md')).toMatch(/require a `confirm` argument that must match the target exactly/);
+    expect(terms).toContain('refuses a permanent delete unless the request names the exact item');
+  });
+});
+
+describe('both pages', () => {
+  it('carry the date the text last changed, spelled the same on both', () => {
+    expect(longDate('2026-12-20')).toBe('20 December 2026');
+    expect(privacy).toContain(`Last updated ${longDate(LAST_UPDATED)}`);
+    expect(terms).toContain(`Last updated ${longDate(LAST_UPDATED)}`);
+  });
+
+  it('link to each other and back to the page, as plain anchors that work without script', () => {
+    const privacyMarkup = renderToStaticMarkup(<PrivacyPolicy />);
+    const termsMarkup = renderToStaticMarkup(<TermsOfService />);
+    expect(privacyMarkup).toContain('href="/terms"');
+    expect(termsMarkup).toContain('href="/privacy"');
+    for (const markup of [privacyMarkup, termsMarkup]) expect(markup).toContain('href="/"');
+  });
+
+  it('are linked from the footer of the landing page', () => {
+    const footer = renderToStaticMarkup(<Colophon />);
+    expect(footer).toContain('href="/privacy"');
+    expect(footer).toContain('href="/terms"');
+  });
+
+  it('name the operator and the contact the same way', () => {
+    expect(privacy).toMatch(/is operated by .+\. Write to /);
+    expect(terms).toMatch(/is operated by .+\. Write to /);
+  });
+});
+
+describe('the deploy gate', () => {
+  it('opens only when the operator, the contact and the file expiry are all settled', () => {
+    expect(openFacts(ready)).toEqual([]);
+  });
+
+  it.each([
+    ['an operator left at the placeholder', { ...ready, operator: UNSET }, ['OPERATOR_NAME']],
+    ['a blank operator', { ...ready, operator: '   ' }, ['OPERATOR_NAME']],
+    ['a contact left at the placeholder', { ...ready, contacts: [UNSET] }, ['CONTACT_EMAILS']],
+    ['one good contact and one placeholder', { ...ready, contacts: ['a@example.com', UNSET] }, ['CONTACT_EMAILS']],
+    ['no contact at all', { ...ready, contacts: [] }, ['CONTACT_EMAILS']],
+    ['a file expiry nothing enforces', { ...ready, expiryEnforced: false }, ['FILE_EXPIRY_ENFORCED']],
+    [
+      'all three open',
+      { operator: UNSET, contacts: [UNSET], expiryEnforced: false },
+      ['OPERATOR_NAME', 'CONTACT_EMAILS', 'FILE_EXPIRY_ENFORCED'],
+    ],
+  ])('stays shut for %s', (_label, facts, expected) => {
+    expect(openFacts(facts)).toEqual(expected);
+  });
+
+  it('is the gate the deploy job runs, before it publishes', () => {
+    const workflow = read('.github/workflows/landing.yml');
+    const gate = workflow.indexOf('check:legal');
+    expect(gate).toBeGreaterThan(-1);
+    expect(gate).toBeLessThan(workflow.indexOf('bun run --cwd apps/landing deploy'));
+    expect(read('apps/landing/package.json')).toContain('"check:legal"');
+  });
+
+  it('is not part of `check`, so work that has nothing to do with these pages is not blocked by them', () => {
+    expect(read('apps/landing/package.json')).toMatch(/"check": "bun run typecheck && bun run lint && bun run test"/);
+  });
+});
+
+describe('the sentences a mutation once changed without a test noticing', () => {
+  const pinned: ReadonlyArray<readonly [string, string, string]> = [
+    ['privacy', 'asks Google for nothing beyond the id and email', 'and for nothing else'],
+    ['privacy', 'the email is not what identifies you', 'not used to decide who'],
+    ['privacy', 'tokens are unreadable', 'so we cannot read them back'],
+    ['privacy', 'no library content is kept', 'We do not keep a copy'],
+    ['privacy', 'disconnect deletes the key', 'It deletes your stored Zotero key'],
+    ['privacy', 'there is a disconnect button', 'has a disconnect button'],
+    ['privacy', 'a usage count exists and holds no content', 'a running total of the requests made that day'],
+    ['terms', 'the trash is reversible', 'the trash can be undone'],
+    ['terms', 'the service is not open to everyone', 'not open to everyone yet'],
+  ];
+  it.each(pinned)('%s page keeps: %s', (page, _why, fragment) => {
+    const text = (page === 'privacy' ? privacy : terms).replace(/\s+/g, ' ');
+    expect(text).toContain(fragment);
+  });
+});
