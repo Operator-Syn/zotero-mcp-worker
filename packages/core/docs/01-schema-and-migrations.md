@@ -49,4 +49,10 @@ The sending side's own record, keyed by PayPal's invoice id (`invoice_id`, parse
 
 `file_links` maps the SHA-256 of an opaque `zmcpf_` token to one tenant's one stored object (`object_key`, `filename`) and an `expires_at` in epoch milliseconds, ten minutes after it was made (issue #90). The token is never stored. Expired rows are deleted when a new link is made and, with the rest of the tenant's links, on disconnect; there is no job. `tenant_id` has no foreign key. The behaviour is owned by `apps/mcp` (see its `AGENTS.md`); this file records only the schema. Not idempotent, like the rest.
 
-> > > > > > > origin/main
+## `0013_admissions.sql`: the beta allow-list
+
+`tenant_admissions` is the operator's decision that one tenant may use the product (issue #30): `tenant_id` primary key, `admitted_at` in epoch milliseconds, `admitted_by` as an operator label, and a nullable `note`. An index on `admitted_at DESC` is for the operator reading the list, not for the gate. A tenant without a row signs in and uses nothing; `packages/core/src/admissions.ts` is its repository, and `apps/mcp/src/principal.ts` is the one place that refuses.
+
+It is not a term and not a payment: the donation model replaced prepaid terms, so nothing here expires and there is no grant. `tenant_id` has no foreign key, deliberately — an operator may admit the id a person's first connect will create (`acct_<account id>`) before the `tenants` row exists.
+
+The migration backfills every tenant that already exists at a fixed instant (`1767225600000`, 2026-01-01T00:00:00Z) with `admitted_by = 'backfill'`. That is not tidiness: every tenant that was operating before the gate was in the product, and `acct_1` is the operator's own account. A literal is used rather than `strftime('now')` so SQLite, D1 and a rebuilt test schema all store the same value. The behaviour is owned by `apps/mcp` (see its `AGENTS.md` and `docs/13-admission.md`); this file records only the schema. Not idempotent, like the rest.

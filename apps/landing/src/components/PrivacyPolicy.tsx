@@ -45,6 +45,11 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           sign-in is under way we also keep, for ten minutes at most, where you will land afterwards and a one-way hash
           of a value held by your browser; finishing the sign-in deletes it.
         </Item>
+        <Item title="Whether you are in the beta">
+          Admission is decided by a person, not by signing in. For each connection we keep whether it was admitted,
+          when, a label naming the operator who decided and an optional note: nothing about what your library contains.
+          It is kept after you disconnect.
+        </Item>
         <Item title="Download links">
           When an assistant stores a copy of a PDF for you, we also make a link to that copy. We keep a one-way hash of
           the link, which copy it opens and when it ends, ten minutes after it was made, and nothing from which the link

@@ -1,4 +1,5 @@
 import {
+  AdmissionRepository,
   BOOST_MULTIPLIER,
   decryptKey,
   FileLinksRepository,
@@ -122,11 +123,17 @@ function postKey(cookie: string | null, key: string): Request {
   });
 }
 
+/**
+ * A signed-in account, already admitted. The tenant these cases exercise is one
+ * the operator let in; the admission cases live in `admission.test.ts` and pass
+ * `{ admitted: false }` through the shared fixture instead.
+ */
 async function account(): Promise<number> {
   const created = await new TenantsRepository(db()).createAccount({
     authIssuer: 'https://accounts.google.com',
     authSubject: 'connect-test-subject',
   });
+  await new AdmissionRepository(db()).admit({ tenantId: `acct_${created.id}`, at: Date.now(), by: 'test' });
   return created.id;
 }
 
@@ -1028,6 +1035,7 @@ describe('access tokens for agents that cannot complete OAuth (issue #83)', () =
       authIssuer: 'https://accounts.google.com',
       authSubject: subject,
     });
+    await new AdmissionRepository(db()).admit({ tenantId: `acct_${created.id}`, at: Date.now(), by: 'test' });
     const env = tenantsOn({ accountId: created.id });
     expect((await worker.fetch(postKey(session, ZOTERO_KEY), env, CTX)).status).toBe(200);
     const row = await db()
