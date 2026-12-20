@@ -5,7 +5,6 @@ import {
   damp,
   type Environment,
   focusFor,
-  MIN_VIEWPORT_WIDTH,
   POSE_KEYS,
   pixelRatioFor,
   SHEET_COUNT,
@@ -227,7 +226,6 @@ describe('settled', () => {
 describe('whyNot3d', () => {
   const capable: Environment = {
     motionReduced: false,
-    viewportWidth: 1440,
     hasWebGL2: true,
     saveData: false,
     deviceMemoryGb: 8,
@@ -250,9 +248,10 @@ describe('whyNot3d', () => {
     expect(whyNot3d({ ...capable, hasWebGL2: false })).toBe('no-webgl2');
   });
 
-  it('keeps phones on the plain page: the stack sits behind content a narrow screen has no room to show', () => {
-    expect(whyNot3d({ ...capable, viewportWidth: MIN_VIEWPORT_WIDTH - 1 })).toBe('narrow-viewport');
-    expect(whyNot3d({ ...capable, viewportWidth: MIN_VIEWPORT_WIDTH })).toBeNull();
+  it('does not turn a phone away for being a phone: only its motion, WebGL2, data-saver and hardware decide', () => {
+    // An iPhone-class profile: no deviceMemory (Safari does not expose it), six threads, no data-saver request.
+    expect(whyNot3d({ ...capable, deviceMemoryGb: null, cpuThreads: 6 })).toBeNull();
+    expect(Object.keys(capable)).not.toContain('viewportWidth');
   });
 
   it('respects a request to save data, and weak hardware', () => {
@@ -264,12 +263,17 @@ describe('whyNot3d', () => {
   });
 
   it('reports the first reason when there are several, motion first', () => {
-    expect(whyNot3d({ ...capable, motionReduced: true, hasWebGL2: false, viewportWidth: 300 })).toBe('motion-reduced');
-    expect(whyNot3d({ ...capable, hasWebGL2: false, viewportWidth: 300 })).toBe('no-webgl2');
+    expect(whyNot3d({ ...capable, motionReduced: true, hasWebGL2: false })).toBe('motion-reduced');
+    expect(whyNot3d({ ...capable, hasWebGL2: false })).toBe('no-webgl2');
   });
 });
 
 describe('pixelRatioFor', () => {
+  it('holds a three-times phone screen to the budget instead of drawing nine pixels per CSS pixel', () => {
+    expect(pixelRatioFor(3, 390)).toBe(1.5);
+    expect(pixelRatioFor(2, 360)).toBe(1.5);
+  });
+
   it('never goes below 1 or above the budget', () => {
     expect(pixelRatioFor(0.5, 1440)).toBe(1);
     expect(pixelRatioFor(1, 1440)).toBe(1);

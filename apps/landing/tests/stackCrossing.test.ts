@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LAYOUT, type Layout, SHEET_COUNT, sheetPose } from '~/lib/stack';
+import { DESKTOP_ASPECT, DESKTOP_SHEET_SCALE, layoutFor } from '~/lib/stackLayout';
 
 /**
  * No two sheets may pass through each other. The scene draws with a depth buffer, so where one sheet's surface crosses
@@ -18,7 +19,6 @@ const SHEET_HEIGHT = 1.55;
 const SEGMENTS_X = 18;
 const SEGMENTS_Y = 26;
 const CAMERA_Z = 4;
-const SHEET_SCALE = 1.05;
 const CURL_PER_BEND = 2.4;
 const GRID_X = 160;
 const GRID_Y = 120;
@@ -158,18 +158,93 @@ describe('the replay uses the numbers the scene draws with', () => {
     expect(number('SEGMENTS_X')).toBe(SEGMENTS_X);
     expect(number('SEGMENTS_Y')).toBe(SEGMENTS_Y);
     expect(number('CAMERA_Z')).toBe(CAMERA_Z);
-    expect(number('SHEET_SCALE')).toBe(SHEET_SCALE);
     expect(shader).toContain(`float k=uBend*${CURL_PER_BEND};`);
+    // The scale the replay multiplies by now comes from the layout, as it does in the scene: hold that pairing here.
+    expect(layoutFor(DESKTOP_ASPECT).scale).toBe(DESKTOP_SHEET_SCALE);
+  });
+
+  it('is fed the layout and the scale the scene actually draws with', () => {
+    // The replay proves `layoutFor`, never the scene's use of it. Reverting the scene to the default layout (the first
+    // version's defect) or to a literal scale kept every other test green, so the wiring is held here at the call site.
+    // Comments are stripped first, because a guard that reads raw source is satisfied by a comment that quotes the
+    // right call. It is a tripwire on names: renaming `arrangement` or `aspect` in the scene means updating it here.
+    const code = scene.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    const count = (pattern: RegExp) => [...code.matchAll(pattern)].length;
+    // one pose call, fed the arrangement's layout and the same aspect the camera uses
+    expect(count(/\bsheetPose\(/g)).toBe(1);
+    expect(code).toMatch(/sheetPose\(\s*index,\s*focus,\s*aspect,\s*arrangement\.layout\s*\)/);
+    expect(code).toMatch(/aspect = canvasSize\.width \/ canvasSize\.height;/);
+    expect(count(/^\s*aspect = /gm)).toBe(1);
+    // the arrangement is only ever laid out from that aspect: the first sheet and every resize
+    expect(count(/\blayoutFor\(/g)).toBe(2);
+    expect(count(/\blayoutFor\(aspect\)/g)).toBe(2);
+    // one scale site, from the arrangement, and a resize at start-up so the first frame is laid out
+    expect(count(/\.setScalar\(/g)).toBe(1);
+    expect(code).toMatch(/mesh\.scale\.setScalar\(\s*arrangement\.scale\s*\)/);
+    expect(count(/^\s*resize\(\);\s*$/gm)).toBe(2);
+    expect(code).not.toContain('DEFAULT_LAYOUT');
   });
 });
 
 describe('no sheet passes through another', () => {
-  it.each([0.9, 1.0, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
-    expect(crossings(DEFAULT_LAYOUT, aspect, SHEET_SCALE, 0.05)).toEqual([]);
+  // Two resolutions, because one is not enough to be honest. A swap window is narrow in scroll: at the phone drift this
+  // slice found, the crossings below aspect 0.7 are invisible at a 0.05 step of scroll and show at 0.025, so the phone
+  // end is sampled at the finer step. The blend is swept at 0.05; the same sweep at 0.0125 was run once and also finds
+  // nothing, so the coarser step is not hiding anything there. Naming aspects alone is not enough either — a single
+  // aspect can sit between two windows — so the blend is swept rather than sampled.
+  const PHONE_ASPECTS = [0.3, 0.4, 0.46, 0.5, 0.6];
+  const BLEND = Array.from({ length: 19 }, (_, index) => Number((0.7 + index * 0.05).toFixed(2)));
+  const FINE = 0.025;
+
+  const sweep = (aspects: number[], step: number, edit?: (layout: Layout) => Layout) =>
+    aspects.flatMap((aspect) => {
+      const { layout, scale } = layoutFor(aspect);
+      return crossings(edit === undefined ? layout : edit(layout), aspect, scale, step);
+    });
+
+  // The floor is aspect 0.25, measured. The edge depends on the scroll step, because a swap window a few thousandths
+  // of a focus wide is invisible to a coarser one: the shipped phone layout is clean from 0.248 up at steps down to
+  // 0.0015625, but at 0.003125 it still crosses at 0.244 and 0.246, and further down at the coarser steps (four
+  // windows at each aspect from about 0.19 to 0.236, more below). 0.25 is a 390 x 1560 window; the narrowest real
+  // phone is about 0.4, so what lies below is a tall, narrow desktop window and nothing a handset reaches. More drift
+  // moves the band down and does not remove it (2.0 clears 0.2 and still crosses at 0.15; 8 clears 0.15 and still
+  // crosses at 0.05). Both sides of the edge are held, so a regression above it and an improvement below it are noticed.
+  const PHONE_FLOOR = 0.25;
+  const EDGE = 0.003125;
+  it.each([1.2, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
+    const { layout, scale } = layoutFor(aspect);
+    expect(crossings(layout, aspect, scale, 0.05)).toEqual([]);
+  });
+
+  it('is clean at the floor and just above it, at a scroll step fine enough to see the edge', {
+    timeout: 60000,
+  }, () => {
+    expect(sweep([PHONE_FLOOR, 0.26, 0.3], EDGE)).toEqual([]);
+  });
+
+  it('crosses below the floor at the step that can see it, so the floor stays a measured edge', () => {
+    // 0.05 is blind here (it finds nothing at 0.2); 0.025 sees four windows. If this starts passing with no crossing,
+    // the layout got better: lower PHONE_FLOOR and the design doc's number, do not delete the test.
+    const { layout, scale } = layoutFor(0.2);
+    expect(crossings(layout, 0.2, scale, FINE).length).toBeGreaterThan(0);
+  });
+
+  it('has no crossing on a phone, sampled finely enough to see one', () => {
+    expect(sweep(PHONE_ASPECTS, FINE)).toEqual([]);
+  });
+
+  it('has no crossing anywhere between the phone silhouette and the desktop one', () => {
+    expect(sweep(BLEND, 0.05)).toEqual([]);
+  });
+
+  it('holds the phone drift at the value the phone needs, and can see it when it is not', () => {
+    // The phone silhouette's own drift. At 0.5 the phone end crosses in twenty places at this step and nowhere at the
+    // coarser one, which is how the first version of this test passed while the phone still crossed.
+    expect(sweep(PHONE_ASPECTS, FINE, (layout) => ({ ...layout, drift: 0.5 })).length).toBeGreaterThan(0);
   });
 
   it('can see a crossing when there is one (a read sheet that drifts out too slowly)', () => {
     const swapping: Layout = { ...DEFAULT_LAYOUT, drift: 0.5 };
-    expect(crossings(swapping, 1.6, SHEET_SCALE, 0.05).length).toBeGreaterThan(0);
+    expect(crossings(swapping, 1.6, layoutFor(1.6).scale, 0.05).length).toBeGreaterThan(0);
   });
 });

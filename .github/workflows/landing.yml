@@ -1,5 +1,5 @@
 # Build, check and deploy the landing page (apps/landing). See apps/landing/docs/deploy/01-ci-cd.md.
-# The repo-wide map and link checks are not here: they scan the whole repository, so they belong to a
+# The repo-wide map, link and conflict-marker checks are not here: they scan the whole repository, so they belong to a
 # repo-wide workflow, which does not exist yet. A pull request runs the check job only. Deploy runs on main, after the check, and is the only job
 # that can see the Cloudflare credentials. Actions are pinned to full commit SHAs, and a test holds that.
 name: landing

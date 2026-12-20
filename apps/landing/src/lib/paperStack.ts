@@ -42,13 +42,8 @@ export function readNavigatorHints(nav: unknown): NavigatorHints {
   };
 }
 
-export function environmentFrom(
-  motionReduced: boolean,
-  viewportWidth: number,
-  hasWebGL2: boolean,
-  hints: NavigatorHints,
-): Environment {
-  return { motionReduced, viewportWidth, hasWebGL2, ...hints };
+export function environmentFrom(motionReduced: boolean, hasWebGL2: boolean, hints: NavigatorHints): Environment {
+  return { motionReduced, hasWebGL2, ...hints };
 }
 
 /** `settled` from `stack.ts` without the per-call closure, so the frame loop allocates nothing. */

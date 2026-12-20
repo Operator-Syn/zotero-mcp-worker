@@ -11,18 +11,8 @@ import {
   WebGLRenderer,
 } from 'three';
 import { createTrailing, poseSettled, shouldIdle } from '~/lib/paperStack';
-import {
-  beatPosition,
-  DEFAULT_LAYOUT,
-  damp,
-  focusFor,
-  type Layout,
-  type MutablePose,
-  POSE_KEYS,
-  pixelRatioFor,
-  SHEET_COUNT,
-  sheetPose,
-} from '~/lib/stack';
+import { beatPosition, damp, focusFor, type MutablePose, POSE_KEYS, SHEET_COUNT, sheetPose } from '~/lib/stack';
+import { canvasSizing, layoutFor, type StackLayout, stackPixelRatio, viewportChanged } from '~/lib/stackLayout';
 import { paperTexture } from './paperTexture';
 import { FRAGMENT, VERTEX } from './shaders';
 
@@ -47,10 +37,6 @@ const SEGMENTS_Y = 26;
 /** The camera sits here; the shader fades sheets past this plus 0.2 (see shaders.ts). */
 const CAMERA_Z = 4;
 const FOV_DEGREES = (2 * Math.atan(1 / CAMERA_Z) * 180) / Math.PI;
-
-/** Sheets are drawn larger than the page's own so the pile reads in the desk gaps and the margins. */
-const SHEET_SCALE = 1.05;
-const LAYOUT: Layout = { ...DEFAULT_LAYOUT };
 
 const POSE_RATE = 5;
 const LEAN_RATE = 6;
@@ -120,7 +106,6 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
       uniforms: { uMap: { value: texture }, uBend: bend },
     });
     const mesh = new Mesh(geometry, material);
-    mesh.scale.setScalar(SHEET_SCALE);
     stack.add(mesh);
     return { mesh, material, bend, pose: blankPose(), goal: blankPose() };
   });
@@ -131,6 +116,8 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
 
   let centres: number[] = [];
   let aspect = 1;
+  let arrangement: StackLayout = layoutFor(aspect);
+  let laidOut = { width: 0, height: 0 };
   let disposed = false;
   let looping = false;
   let reported: 'running' | 'idle' | null = null;
@@ -141,7 +128,7 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
     const beat = beatPosition(centres, window.scrollY + window.innerHeight / 2);
     const focus = focusFor(beat, centres.length, SHEET_COUNT);
     sheets.forEach((sheet, index) => {
-      copyPose(sheetPose(index, focus, aspect, LAYOUT), sheet.goal);
+      copyPose(sheetPose(index, focus, aspect, arrangement.layout), sheet.goal);
     });
   };
 
@@ -199,13 +186,18 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
   };
 
   const resize = () => {
-    const width = Math.max(host.clientWidth, 1);
-    const height = Math.max(host.clientHeight, 1);
-    aspect = width / height;
+    laidOut = { width: window.innerWidth, height: window.innerHeight };
+    const canvasSize = canvasSizing({ width: host.clientWidth, height: host.clientHeight });
+    aspect = canvasSize.width / canvasSize.height;
+    arrangement = layoutFor(aspect);
+    for (const sheet of sheets) sheet.mesh.scale.setScalar(arrangement.scale);
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(pixelRatioFor(window.devicePixelRatio, window.innerWidth));
-    renderer.setSize(width, height, false);
+    renderer.setPixelRatio(stackPixelRatio(window.devicePixelRatio, window.innerWidth, window.innerHeight));
+    // Only the drawing buffer is sized here. The canvas's CSS box is the host's (`[&_canvas]:size-full` in
+    // `PaperStack.tsx`), so a viewport that changes without a layout (a URL bar sliding away) never shows a stale box.
+    renderer.setSize(canvasSize.width, canvasSize.height, canvasSize.updateStyle);
+    retarget();
   };
 
   const remeasure = createTrailing(
@@ -222,6 +214,7 @@ export function startScene(host: HTMLElement, hooks: SceneHooks): SceneHandle | 
     touch();
   };
   const onResize = () => {
+    if (!viewportChanged(laidOut, { width: window.innerWidth, height: window.innerHeight })) return;
     resize();
     remeasure.call();
     touch();

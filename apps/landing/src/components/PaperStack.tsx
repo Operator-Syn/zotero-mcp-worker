@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMotion } from '~/hooks/usePrefersReducedMotion';
 import { environmentFrom, PENDING, readNavigatorHints, type StackView } from '~/lib/paperStack';
-import { MIN_VIEWPORT_WIDTH, whyNot3d } from '~/lib/stack';
+import { whyNot3d } from '~/lib/stack';
 import type { SceneHandle } from '~/three/scene';
 
-/** Fixed behind the page: the desk is painted by <html> (app.css), so z-index -1 sits above it and below the content. */
-const LIVE = 'pointer-events-none fixed inset-0 -z-10 [&_canvas]:block [&_canvas]:size-full';
+/**
+ * Fixed behind the page: the desk is painted by <html> (app.css), so z-index -1 sits above it and below the content.
+ * The canvas fills the host through CSS and the scene sizes only its drawing buffer, so the box cannot go stale when a
+ * resize is too small to re-lay out (the URL bar sliding on a phone).
+ */
+const LIVE = 'pointer-events-none fixed inset-0 -z-10 h-lvh [&_canvas]:block [&_canvas]:size-full';
 
 /** The scene is a separate chunk, and the server build never sees it: this is the only place that asks for it. */
 async function loadScene(): Promise<typeof import('~/three/scene') | null> {
@@ -41,7 +45,6 @@ export function PaperStack() {
     let working = false;
     let dead = false;
     let ticket = 0;
-    const wide = window.matchMedia(`(min-width: ${MIN_VIEWPORT_WIDTH}px)`);
 
     const stop = () => {
       ticket += 1;
@@ -90,9 +93,7 @@ export function PaperStack() {
 
     const evaluate = () => {
       if (dead) return;
-      const reason = whyNot3d(
-        environmentFrom(reduced, window.innerWidth, hasWebGL2Api(), readNavigatorHints(window.navigator)),
-      );
+      const reason = whyNot3d(environmentFrom(reduced, hasWebGL2Api(), readNavigatorHints(window.navigator)));
       if (reason !== null) {
         stop();
         setView({ status: 'withheld', reason });
@@ -101,10 +102,8 @@ export function PaperStack() {
       if (handle === null && !working) begin();
     };
 
-    wide.addEventListener('change', evaluate);
     evaluate();
     return () => {
-      wide.removeEventListener('change', evaluate);
       stop();
     };
   }, [reduced, ready]);

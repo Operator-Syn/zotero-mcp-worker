@@ -10,9 +10,6 @@
 /** How many sheets the stack holds. */
 export const SHEET_COUNT = 6;
 
-/** Below this viewport width the page stays plain: the stack sits behind content a narrow screen has no room to show. */
-export const MIN_VIEWPORT_WIDTH = 768;
-
 export const POSE_KEYS = ['x', 'y', 'z', 'rotX', 'rotY', 'rotZ', 'bend'] as const;
 export type PoseKey = (typeof POSE_KEYS)[number];
 export type Pose = Readonly<Record<PoseKey, number>>;
@@ -151,7 +148,6 @@ export function settled(a: Pose, b: Pose, epsilon: number): boolean {
 
 export interface Environment {
   readonly motionReduced: boolean;
-  readonly viewportWidth: number;
   readonly hasWebGL2: boolean;
   /** `navigator.connection.saveData`. */
   readonly saveData: boolean;
@@ -161,7 +157,7 @@ export interface Environment {
   readonly cpuThreads: number | null;
 }
 
-export type Withheld = 'motion-reduced' | 'no-webgl2' | 'narrow-viewport' | 'save-data' | 'low-memory' | 'few-cores';
+export type Withheld = 'motion-reduced' | 'no-webgl2' | 'save-data' | 'low-memory' | 'few-cores';
 
 /**
  * The first reason the stack should not run, or null when it should. The plain page is always the fallback, so
@@ -170,7 +166,6 @@ export type Withheld = 'motion-reduced' | 'no-webgl2' | 'narrow-viewport' | 'sav
 export function whyNot3d(env: Environment): Withheld | null {
   if (env.motionReduced) return 'motion-reduced';
   if (!env.hasWebGL2) return 'no-webgl2';
-  if (env.viewportWidth < MIN_VIEWPORT_WIDTH) return 'narrow-viewport';
   if (env.saveData) return 'save-data';
   if (env.deviceMemoryGb !== null && env.deviceMemoryGb <= 2) return 'low-memory';
   if (env.cpuThreads !== null && env.cpuThreads <= 2) return 'few-cores';
