@@ -89,6 +89,53 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * Issue #4: a signed-in visitor must never be shown the signed-out form while `GET /connect/state` is in flight.
+ * The server render and the first client render are both `checking`, and only the answer moves the page off it —
+ * whichever of the three answers arrives. The signed-out outcome is held below, in section 1.
+ */
+describe('0. while the state resolves', () => {
+  function deferredState() {
+    let answer: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    return { pending, answer: (response: Response) => answer(response) };
+  }
+
+  /** The whole signed-out form, not just its button: the link and the sentence that introduces it. */
+  function expectNoSignedOutForm() {
+    expect(screen.queryByRole('link', { name: 'Sign in with Google' })).toBeNull();
+    expect(screen.queryByText(/then give Eisora a Zotero API key/)).toBeNull();
+  }
+
+  it('shows the checking line, and no way to sign in, for a signed-in visitor with no key', async () => {
+    const { pending, answer } = deferredState();
+    render(stubApi({ 'GET /connect/state': () => pending }).view());
+
+    expect(screen.getByText(/Checking whether you are signed in/)).toBeTruthy();
+    expectNoSignedOutForm();
+    expect(screen.queryByLabelText('Zotero API key')).toBeNull();
+
+    answer(NO_KEY());
+    await screen.findByLabelText('Zotero API key');
+    expectNoSignedOutForm();
+  });
+
+  it('shows the checking line, and no way to sign in, for a signed-in visitor with a key', async () => {
+    const { pending, answer } = deferredState();
+    render(stubApi({ 'GET /connect/state': () => pending }).view());
+
+    expect(screen.getByText(/Checking whether you are signed in/)).toBeTruthy();
+    expectNoSignedOutForm();
+    expect(screen.queryByText(/Zotero user ID/)).toBeNull();
+
+    answer(Response.json(CONNECTED));
+    await screen.findByText('Zotero user ID 12345');
+    expectNoSignedOutForm();
+  });
+});
+
 describe('1. not signed in', () => {
   it('shows one sentence and one way in, and no form', async () => {
     const { view } = stubApi({ 'GET /connect/state': SIGNED_OUT });
