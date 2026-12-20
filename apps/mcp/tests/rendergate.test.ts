@@ -18,7 +18,15 @@ import {
  * `idFromName` is caught here rather than in production.
  */
 
-const now = () => new Date('2026-12-20T12:00:00.000Z');
+/**
+ * The instant these tests freeze `Date` at. It must be one real time can never reach. `useFakeTimers({ toFake:
+ * ['Date'] })` moves `Date` only; the runtime fires a Durable Object alarm by the real clock, so an alarm scheduled at
+ * "frozen now + a window" is overdue, and fires on its own, once real time passes that instant. A literal such as
+ * 2026-12-20T12:00:00Z worked until the afternoon it named and then failed every run (issue #44). Far in the future,
+ * the alarm stays pending until `runDurableObjectAlarm` runs it.
+ */
+const FROZEN_AT = '2100-01-01T00:00:00.000Z';
+const now = () => new Date(FROZEN_AT);
 
 /** Acquire exactly four, asserting each one succeeded, and return the leases. */
 async function holdFour(tenantId: string): Promise<RenderLease[]> {

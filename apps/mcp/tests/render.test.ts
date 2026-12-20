@@ -19,6 +19,8 @@ import { clearLibraryCache } from '../src/zotero';
  */
 
 const CTX = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+/** Where `Date` is frozen. Far in the future on purpose: see `FROZEN_AT` in `rendergate.test.ts` for why a near-now instant fails. */
+const FROZEN_AT = '2100-01-01T00:00:00.000Z';
 const db = env.DB as D1Database;
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
@@ -270,7 +272,7 @@ describe('render concurrency', () => {
   it('lets the tenant render again after an abandoned slot passes the TTL', async () => {
     const token = await seedTenant('tenant-abandoned');
     vi.useFakeTimers({ toFake: ['Date'] });
-    const acquiredAt = new Date('2026-12-20T12:00:00.000Z');
+    const acquiredAt = new Date(FROZEN_AT);
     vi.setSystemTime(acquiredAt);
     await holdFour('tenant-abandoned');
     expect(await acquireRender(tenancyEnv(), 'tenant-abandoned')).toBeNull();
