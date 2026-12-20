@@ -7,6 +7,7 @@
  * (the optional `library` argument) and passes it explicitly to each client call.
  */
 
+import { createFileLink, FILE_LINK_MINUTES } from './filelinks';
 import {
   DEFAULT_RENDER_DPI,
   encodeBase64,
@@ -60,7 +61,8 @@ import {
 export type ToolContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; data: string; mimeType: string }
-  | { type: 'resource'; resource: { uri: string; mimeType: string; blob: string } };
+  | { type: 'resource'; resource: { uri: string; mimeType: string; blob: string } }
+  | { type: 'resource_link'; uri: string; name: string; mimeType: string; size: number };
 
 /**
  * A tool answers with text by default. A tool that shows the model something it
@@ -1169,22 +1171,65 @@ function objectNamespace(credential: ZoteroAccess): string {
 }
 
 /**
- * The `inline` answer of `zotero_download_pdf`: the summary, then the file as an MCP embedded resource. Whether a client
- * passes that to the model is the client's decision (see issue #61), so the text says what to do when it does not.
- * A file over `MAX_INLINE_PDF_BYTES` is not read at all: `bytes` is null and the answer is the summary plus the reason.
+ * What `zotero_download_pdf` answers once the copy is stored: the summary, a download link when one can be made, and,
+ * when `inline` was asked for, the whole file as an embedded resource. Whether a client passes an embedded file to the
+ * model is the client's decision (issue #61), so the text names every other way to the paper. A file over
+ * `MAX_INLINE_PDF_BYTES` is never read for the purpose: `bytes` is null and the text says why. The link is made for
+ * tenants only and a failure to make it is not a failure of the download (issue #90).
  */
-function inlinePdfResult(summary: string, uri: string, size: number, bytes: Uint8Array | null): ToolResult {
+async function pdfResult(
+  env: Env,
+  credential: ZoteroAccess,
+  copy: { summary: string; uri: string; objectKey: string; filename: string; size: number },
+  inline: boolean,
+  bytes: Uint8Array | null,
+): Promise<ToolResult> {
+  const link =
+    credential.mode === 'tenant' ? await createFileLink(env, credential.tenantId, copy.objectKey, copy.filename) : null;
   const limit = `${MAX_INLINE_PDF_BYTES / (1024 * 1024)} MB`;
-  if (bytes === null) {
-    return `${summary}\n\nNot attached: the file is ${size} bytes, over the ${limit} inline limit. It is stored under the key above; use zotero_fulltext for its text or zotero_pdf_pages to see pages.`;
+
+  const notes: string[] = [];
+  if (link !== null) {
+    notes.push(
+      `Download link (the PDF itself, ${copy.size} bytes, no sign-in needed, valid ${FILE_LINK_MINUTES} minutes): ${link.url}`,
+    );
   }
-  return [
-    {
-      type: 'text',
-      text: `${summary}\n\nThe PDF (${size} bytes) is attached below as an embedded resource. Not every client hands an embedded file to the model; if you cannot read it, use zotero_fulltext for the text or zotero_pdf_pages with inline to see pages.`,
-    },
-    { type: 'resource', resource: { uri, mimeType: 'application/pdf', blob: encodeBase64(bytes) } },
-  ];
+  if (!inline) {
+    notes.push(
+      'The file is not attached to this result. Call again with inline: true to attach it as an embedded resource, ' +
+        'or use zotero_fulltext for its text or zotero_pdf_pages with inline to see pages.',
+    );
+  } else if (bytes === null) {
+    notes.push(
+      `Not attached: the file is ${copy.size} bytes, over the ${limit} inline limit. Use the link above, zotero_fulltext ` +
+        'for its text or zotero_pdf_pages to see pages.',
+    );
+  } else {
+    notes.push(
+      `The PDF (${copy.size} bytes) is attached below as an embedded resource. Not every client hands an embedded file to ` +
+        'the model; if you cannot read it, use zotero_fulltext for the text or zotero_pdf_pages with inline to see pages.',
+    );
+  }
+  const text = [copy.summary, ...notes].join('\n\n');
+
+  if (link === null && !(inline && bytes !== null)) return text;
+  const blocks: ToolContentBlock[] = [{ type: 'text', text }];
+  if (link !== null) {
+    blocks.push({
+      type: 'resource_link',
+      uri: link.url,
+      name: copy.filename,
+      mimeType: 'application/pdf',
+      size: copy.size,
+    });
+  }
+  if (inline && bytes !== null) {
+    blocks.push({
+      type: 'resource',
+      resource: { uri: copy.uri, mimeType: 'application/pdf', blob: encodeBase64(bytes) },
+    });
+  }
+  return blocks;
 }
 
 const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
@@ -1192,13 +1237,15 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
   title: 'Store a copy of a Zotero PDF',
   annotations: { ...COPY_HINTS, title: 'Store a copy of a Zotero PDF' },
   description:
-    "Download a PDF attachment's bytes and store them in the server's own object storage (an R2 bucket), returning the object " +
-    'key and byte size instead of the file itself. This changes nothing in Zotero: the library record is untouched and the copy ' +
-    "is only in the server's storage, retrievable by key. The key is deterministic: a copy still inside its retention window is " +
-    'returned rather than downloaded again, and an expired one is deleted and fetched afresh. Refuses a linked (not imported) file, a non-PDF attachment, a body over 50 MB, a missing file ' +
-    '(404) and a key without file read access (403), each with its own message. With `inline: true` a file up to ' +
-    `${MAX_INLINE_PDF_BYTES / (1024 * 1024)} MB is also attached to the result as an embedded PDF resource; whether the client shows that to the ` +
-    'model depends on the client, so the text names the fallbacks (zotero_fulltext, zotero_pdf_pages).',
+    'To get the PDF itself, pass `inline: true`: a file up to ' +
+    `${MAX_INLINE_PDF_BYTES / (1024 * 1024)} MB is attached as an embedded PDF resource. Every call also stores a copy and returns ` +
+    "a ten-minute download link to it. Downloads a PDF attachment's bytes and stores them in the server's own object storage (an R2 " +
+    'bucket), returning the object key and byte size. This changes nothing in Zotero: the library record is untouched and the copy ' +
+    "is only in the server's storage. The key is deterministic: a copy still inside its retention window is " +
+    'returned rather than downloaded again, and an expired one is deleted and fetched afresh. Refuses a linked (not imported) file, ' +
+    'a non-PDF attachment, a body over 50 MB, a missing file (404) and a key without file read access (403), each with its own ' +
+    'message. Whether a client shows an embedded file or follows the link depends on the client, so the text names the fallbacks ' +
+    '(zotero_fulltext, zotero_pdf_pages).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1274,12 +1321,12 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
         `Object key: ${objectKey}`,
         "A copy inside its retention window is already in the server's R2 bucket, retrievable by that key; nothing in Zotero changed.",
       ].join('\n');
-      if (!inline) return summary;
-      if (cached.size > MAX_INLINE_PDF_BYTES) return inlinePdfResult(summary, resourceUri, cached.size, null);
+      const copy = { summary, uri: resourceUri, objectKey, filename, size: cached.size };
+      if (!inline || cached.size > MAX_INLINE_PDF_BYTES) return pdfResult(env, credential, copy, inline, null);
       // A racing delete between the read above and this one is a miss: fall through and fetch it again.
       const body = await env.PDF_BUCKET.get(objectKey);
       if (body !== null) {
-        return inlinePdfResult(summary, resourceUri, cached.size, new Uint8Array(await body.arrayBuffer()));
+        return pdfResult(env, credential, copy, true, new Uint8Array(await body.arrayBuffer()));
       }
     }
 
@@ -1301,8 +1348,13 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
       `Object key: ${objectKey}`,
       "This is a copy in the server's R2 bucket, retrievable by that key; nothing in Zotero changed.",
     ].join('\n');
-    if (!inline) return summary;
-    return inlinePdfResult(summary, resourceUri, stored.size, stored.size > MAX_INLINE_PDF_BYTES ? null : file.bytes);
+    return pdfResult(
+      env,
+      credential,
+      { summary, uri: resourceUri, objectKey, filename, size: stored.size },
+      inline,
+      inline && stored.size <= MAX_INLINE_PDF_BYTES ? file.bytes : null,
+    );
   },
 };
 

@@ -20,6 +20,7 @@ import {
 } from '@cloudflare/workers-oauth-provider';
 import { handleConnect } from './connect';
 import { handleDonationWebhook } from './donations';
+import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
 import { handleMcpPost, methodNotAllowed } from './mcp';
 import {
   authorized,
@@ -216,6 +217,10 @@ export default {
     if (url.pathname === PROTECTED_RESOURCE_PREFIX || url.pathname.startsWith(`${PROTECTED_RESOURCE_PREFIX}/`)) {
       return resourceServer(env).fetch(request, env, _ctx);
     }
+
+    // A download link is its own credential (an opaque, ten-minute token naming one stored copy), so it is answered
+    // before the bearer gate and sets no CORS header: a browser on another origin cannot read it from script.
+    if (url.pathname.startsWith(FILE_LINK_ROUTE)) return handleFileLink(request, env);
 
     if (url.pathname !== '/mcp') return notFound();
 
