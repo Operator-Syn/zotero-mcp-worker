@@ -1,0 +1,437 @@
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { PRODUCT_NAME, ZOTERO_KEYS_URL } from '~/content/site';
+import type { Account, ConnectApi, StateResult } from '~/lib/api';
+import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/permissions';
+import { Colophon } from './Colophon';
+import { Masthead } from './Masthead';
+import { DashMark, SquiggleMark, TickMark } from './marks';
+import { Sheet } from './Sheet';
+
+type FormStatus =
+  | { readonly status: 'idle' }
+  | { readonly status: 'submitting' }
+  | { readonly status: 'refused'; readonly message: string }
+  | { readonly status: 'failed'; readonly message: string };
+
+type DisconnectStatus =
+  | { readonly status: 'idle' }
+  | { readonly status: 'confirming' }
+  | { readonly status: 'working' }
+  | { readonly status: 'failed'; readonly message: string };
+
+/** The page is in exactly one of these. Nothing else is shown, and nothing is shown that the server did not say. */
+type View =
+  | { readonly phase: 'checking' }
+  | { readonly phase: 'unavailable'; readonly message: string }
+  | { readonly phase: 'signed-out'; readonly message: string | null }
+  | { readonly phase: 'no-key'; readonly form: FormStatus }
+  | { readonly phase: 'connected'; readonly account: Account; readonly disconnect: DisconnectStatus };
+
+const IDLE_FORM: FormStatus = { status: 'idle' };
+const IDLE_DISCONNECT: DisconnectStatus = { status: 'idle' };
+
+const REMOVED_NOTICE = 'Your key was removed from Eisora. It remains valid at zotero.org until you delete it there.';
+
+function viewFor(result: StateResult): View {
+  switch (result.kind) {
+    case 'signed-out':
+      return { phase: 'signed-out', message: null };
+    case 'no-key':
+      return { phase: 'no-key', form: IDLE_FORM };
+    case 'connected':
+      return { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT };
+    case 'failed':
+      return { phase: 'unavailable', message: result.message };
+  }
+}
+
+interface ConnectPageProps {
+  readonly api: ConnectApi;
+  /** Where "Sign in with Google" goes. */
+  readonly signInHref: string;
+}
+
+/**
+ * The Connect page: sign in, paste a Zotero key, see what it reaches, disconnect.
+ *
+ * Who is signed in is learned in the browser, from `GET /connect/state` on the MCP origin, because the session cookie
+ * belongs to that origin family and this Worker holds nothing. The server render and the hydrating render are both
+ * "checking", so they agree; the form is never in the server's HTML, which is also what keeps a key from ever being
+ * submitted by a browser that has not run this script (an unhandled form would put it in a URL).
+ */
+export function ConnectPage({ api, signInHref }: ConnectPageProps) {
+  const [view, setView] = useState<View>({ phase: 'checking' });
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    void api.state().then((result) => {
+      if (current) setView(viewFor(result));
+    });
+    return () => {
+      current = false;
+    };
+  }, [api]);
+
+  async function retry() {
+    setView({ phase: 'checking' });
+    setView(viewFor(await api.state()));
+  }
+
+  async function submitKey(key: string) {
+    setNotice(null);
+    setView({ phase: 'no-key', form: { status: 'submitting' } });
+    const result = await api.submitKey(key);
+    switch (result.kind) {
+      case 'refused':
+        setView({ phase: 'no-key', form: { status: 'refused', message: result.message } });
+        return;
+      case 'failed':
+        setView({ phase: 'no-key', form: { status: 'failed', message: result.message } });
+        return;
+      case 'signed-out':
+        setView({ phase: 'signed-out', message: result.message });
+        return;
+      case 'connected': {
+        // The submit answer carries permissions but no libraries; the state route is the one that lists them.
+        const state = await api.state();
+        if (state.kind === 'connected') {
+          setView(viewFor(state));
+          return;
+        }
+        setView({
+          phase: 'connected',
+          account: {
+            zoteroUserId: result.zoteroUserId,
+            permissions: result.permissions,
+            libraries: null,
+            error: state.kind === 'failed' ? state.message : null,
+          },
+          disconnect: IDLE_DISCONNECT,
+        });
+      }
+    }
+  }
+
+  function setDisconnect(disconnect: DisconnectStatus) {
+    setView((previous) => (previous.phase === 'connected' ? { ...previous, disconnect } : previous));
+  }
+
+  async function disconnect() {
+    setDisconnect({ status: 'working' });
+    const result = await api.disconnect();
+    switch (result.kind) {
+      case 'failed':
+        setDisconnect({ status: 'failed', message: result.message });
+        return;
+      case 'signed-out':
+        setView({ phase: 'signed-out', message: result.message });
+        return;
+      case 'disconnected':
+        // Ask again rather than assume: the server decides what the person is now, signed in without a key or not.
+        setNotice(REMOVED_NOTICE);
+        setView(viewFor(await api.state()));
+    }
+  }
+
+  return (
+    <>
+      <Masthead />
+      <main className="mx-auto max-w-[44rem] px-5 py-14 lg:py-20">
+        <Sheet tilt={-0.5} tape={['top-left', 'bottom-right']} className="px-6 pb-10 pt-10 sm:px-10">
+          {/* A new phase is a new element, so each one arrives with the same short rise. */}
+          <div key={view.phase} className="animate-rise" aria-busy={view.phase === 'checking'}>
+            {notice !== null && view.phase !== 'checking' && (
+              <p role="status" className="mb-6 border-l-4 border-blue-pen pl-4 text-ink">
+                {notice}
+              </p>
+            )}
+            {view.phase === 'checking' && <Checking signInHref={signInHref} />}
+            {view.phase === 'unavailable' && <Unavailable message={view.message} onRetry={retry} />}
+            {view.phase === 'signed-out' && <SignedOut message={view.message} signInHref={signInHref} />}
+            {view.phase === 'no-key' && <NoKey form={view.form} onSubmit={submitKey} />}
+            {view.phase === 'connected' && (
+              <Connected
+                account={view.account}
+                disconnect={view.disconnect}
+                onAsk={() => setDisconnect({ status: 'confirming' })}
+                onCancel={() => setDisconnect(IDLE_DISCONNECT)}
+                onConfirm={disconnect}
+              />
+            )}
+          </div>
+        </Sheet>
+      </main>
+      <Colophon />
+    </>
+  );
+}
+
+function Heading({ children }: { readonly children: string }) {
+  return (
+    <>
+      <h1 className="font-serif text-[clamp(1.9rem,4.4vw,2.9rem)] font-bold leading-[1.05] tracking-tight">
+        {children}
+      </h1>
+      <SquiggleMark className="mt-3 h-4 w-44 text-red-pen" />
+    </>
+  );
+}
+
+function SignInLink({ href }: { readonly href: string }) {
+  return (
+    <a href={href} className="pen-button mt-8 no-underline">
+      Sign in with Google
+    </a>
+  );
+}
+
+function Checking({ signInHref }: { readonly signInHref: string }) {
+  return (
+    <>
+      <Heading>Connect your Zotero library</Heading>
+      <p role="status" data-needs-script className="mt-6 text-[1.1rem] text-ink-soft">
+        Checking whether you are signed in…
+      </p>
+      <noscript>
+        <p className="mt-6 text-[1.1rem] text-ink-soft">
+          This page reads your session with a script, so it needs JavaScript to show your connection. You can still{' '}
+          <a href={signInHref} className="underline decoration-blue-pen decoration-2 underline-offset-4">
+            sign in with Google
+          </a>
+          ; pasting a key needs script too.
+        </p>
+      </noscript>
+    </>
+  );
+}
+
+function Unavailable({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
+  return (
+    <>
+      <Heading>Connect your Zotero library</Heading>
+      <p role="alert" className="mt-6 text-[1.1rem] text-red-pen">
+        {message}
+      </p>
+      <button type="button" onClick={onRetry} className="pen-button pen-button-blue pen-button-small mt-6">
+        Try again
+      </button>
+    </>
+  );
+}
+
+function SignedOut({ message, signInHref }: { readonly message: string | null; readonly signInHref: string }) {
+  return (
+    <>
+      <Heading>Connect your Zotero library</Heading>
+      {message !== null && (
+        <p role="alert" className="mt-6 text-[1.1rem] text-red-pen">
+          {message}
+        </p>
+      )}
+      <p className="mt-6 max-w-xl text-[1.1rem] text-ink-soft">
+        Sign in with Google, then give {PRODUCT_NAME} a Zotero API key, and your AI assistant can read the libraries
+        that key reaches.
+      </p>
+      <SignInLink href={signInHref} />
+    </>
+  );
+}
+
+function NoKey({ form, onSubmit }: { readonly form: FormStatus; readonly onSubmit: (key: string) => void }) {
+  const busy = form.status === 'submitting';
+  const message = form.status === 'refused' || form.status === 'failed' ? form.message : null;
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    // Always: a form that navigates would put the key in the address bar. The key is read once, from the field, and
+    // handed to `onSubmit`; it is never copied into state, storage or a URL.
+    event.preventDefault();
+    const field = event.currentTarget.elements.namedItem('key');
+    if (!(field instanceof HTMLInputElement)) return;
+    const key = field.value.trim();
+    if (key === '') return;
+    onSubmit(key);
+  }
+
+  return (
+    <>
+      <Heading>Give Eisora a Zotero key</Heading>
+      <p className="mt-6 max-w-xl text-[1.1rem] text-ink-soft">
+        Signed in. Paste a Zotero API key and {PRODUCT_NAME} will check it with Zotero and show you the libraries it
+        reaches.
+      </p>
+      <form method="post" onSubmit={handleSubmit} className="mt-8 max-w-xl">
+        <label htmlFor="zotero-key" className="font-pen text-[2rem] leading-none text-blue-pen">
+          Zotero API key
+        </label>
+        <input
+          id="zotero-key"
+          name="key"
+          type="password"
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          required
+          readOnly={busy}
+          aria-invalid={message !== null}
+          aria-describedby={message === null ? 'key-help' : 'key-help key-error'}
+          className="mt-2 block w-full border-0 border-b-2 border-ink bg-transparent px-1 py-2 font-code text-[1.05rem] text-ink focus:outline-none focus-visible:border-blue-pen"
+        />
+        <p id="key-help" className="mt-3 text-[0.95rem] leading-relaxed text-ink-soft">
+          Create one at{' '}
+          <a
+            href={ZOTERO_KEYS_URL}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="underline decoration-blue-pen decoration-2 underline-offset-4"
+          >
+            zotero.org/settings/keys
+          </a>
+          . A read-only key is enough. The key is stored encrypted.
+        </p>
+        {message !== null && (
+          <p id="key-error" role="alert" className="mt-4 text-[1.05rem] text-red-pen">
+            {message}
+          </p>
+        )}
+        <button type="submit" disabled={busy} className="pen-button mt-8">
+          {busy ? 'Checking with Zotero…' : 'Connect this key'}
+        </button>
+      </form>
+    </>
+  );
+}
+
+interface ConnectedProps {
+  readonly account: Account;
+  readonly disconnect: DisconnectStatus;
+  readonly onAsk: () => void;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}
+
+function Connected({ account, disconnect, onAsk, onCancel, onConfirm }: ConnectedProps) {
+  const working = disconnect.status === 'working';
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <Heading>{account.permissions === null ? 'A Zotero key is stored' : 'Your Zotero key is connected'}</Heading>
+        {account.permissions !== null && account.error === null && (
+          <p className="stamp animate-stamp text-[0.8rem] text-blue-pen">Connected</p>
+        )}
+      </div>
+      <p className="mt-4 text-[0.95rem] text-ink-soft">Zotero user ID {account.zoteroUserId}</p>
+
+      {account.error !== null && (
+        <p role="alert" className="mt-6 text-[1.05rem] text-red-pen">
+          {account.error}
+        </p>
+      )}
+
+      {account.permissions !== null && (
+        <section aria-labelledby="grants-title" className="mt-8">
+          <h2 id="grants-title" className="font-pen text-[2rem] leading-none text-blue-pen">
+            what this key may do
+          </h2>
+          <ul className="mt-4 space-y-2">
+            {describeGrants(account.permissions).map((grant) => (
+              <li key={grant.label} className="flex items-center gap-3">
+                {grant.allowed ? (
+                  <TickMark className="size-6 shrink-0 text-blue-pen" />
+                ) : (
+                  <DashMark className="size-6 shrink-0 text-ink-soft" />
+                )}
+                <span className={grant.allowed ? 'text-ink' : 'text-ink-soft'}>
+                  {grant.label}
+                  <span className="sr-only">{grant.allowed ? ': allowed' : ': not allowed'}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {account.libraries !== null && (
+        <section aria-labelledby="libraries-title" className="mt-8">
+          <h2 id="libraries-title" className="font-pen text-[2rem] leading-none text-blue-pen">
+            libraries it reaches
+          </h2>
+          {account.libraries.length === 0 ? (
+            <p className="mt-4 text-ink-soft">No libraries are reachable with this key.</p>
+          ) : (
+            <ul className="mt-4 divide-y divide-ink/20 border-y border-ink/20">
+              {account.libraries.map((library) => (
+                <li
+                  key={`${library.type}:${library.id}`}
+                  className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-3"
+                >
+                  <span className="font-bold">{libraryName(library)}</span>
+                  <span className="text-[0.9rem] text-ink-soft">
+                    {libraryKind(library)} · {libraryAccess(library)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      <div className="mt-10 border-t-2 border-dashed border-ink/30 pt-6">
+        {disconnect.status === 'confirming' || disconnect.status === 'working' || disconnect.status === 'failed' ? (
+          <Confirm disconnect={disconnect} working={working} onCancel={onCancel} onConfirm={onConfirm} />
+        ) : (
+          <button type="button" onClick={onAsk} className="pen-button pen-button-small">
+            Disconnect Zotero key
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+interface ConfirmProps {
+  readonly disconnect: DisconnectStatus;
+  readonly working: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}
+
+/** The confirmation names what disconnecting does and what it does not. */
+function Confirm({ disconnect, working, onCancel, onConfirm }: ConfirmProps) {
+  const keepRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    keepRef.current?.focus();
+  }, []);
+
+  return (
+    <fieldset aria-labelledby="confirm-title" className="m-0 min-w-0 border-0 p-0">
+      <legend id="confirm-title" className="p-0 font-serif text-[1.3rem] font-bold">
+        Remove this key from {PRODUCT_NAME}?
+      </legend>
+      <p className="mt-2 max-w-xl text-ink-soft">
+        {PRODUCT_NAME} will delete its encrypted copy of the key. The key itself remains valid at zotero.org until you
+        delete it there.
+      </p>
+      {disconnect.status === 'failed' && (
+        <p role="alert" className="mt-3 text-red-pen">
+          {disconnect.message}
+        </p>
+      )}
+      <div className="mt-5 flex flex-wrap items-center gap-6">
+        <button type="button" onClick={onConfirm} disabled={working} className="pen-button pen-button-small">
+          {working ? 'Removing…' : `Remove the key from ${PRODUCT_NAME}`}
+        </button>
+        <button
+          ref={keepRef}
+          type="button"
+          onClick={onCancel}
+          disabled={working}
+          className="font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+        >
+          Keep it
+        </button>
+      </div>
+    </fieldset>
+  );
+}

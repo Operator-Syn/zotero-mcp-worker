@@ -1,0 +1,341 @@
+@import "tailwindcss";
+
+/* Libre Caslon Text sets the chapter; Reenie Beanie is the pen. Both are self-hosted from public/fonts. */
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-400-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+2C60-2C7F;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-700-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-700-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+2C60-2C7F;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-400-italic-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/libre-caslon-text-400-italic-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+2C60-2C7F;
+}
+@font-face {
+  font-family: "Reenie Beanie";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/reenie-beanie-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
+}
+
+@theme {
+  --font-serif: "Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-pen: "Reenie Beanie", "Segoe Print", "Bradley Hand", cursive;
+  --font-code: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --color-desk: #d8d1bd;
+  --color-desk-deep: #c6bda3;
+  --color-paper: #f8f5ec;
+  --color-paper-old: #efe9d8;
+  --color-ink: #1d1b18;
+  --color-ink-soft: #4a463f;
+  --color-red-pen: #bf352b;
+  --color-blue-pen: #25408a;
+  --color-marker: #ffe566;
+  --color-manila: #e3c887;
+  --color-manila-deep: #cfae63;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  /* A spring that overshoots by about 14% and settles. The cubic-bezier is the fallback for engines without linear(). */
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-snap: cubic-bezier(0.2, 0.9, 0.1, 1);
+
+  /* The motion scale, the same as apps/landing. tests/jsdom/theme.test.ts holds the copy to it. */
+  --dur-tick: 140ms;
+  --dur-fast: 240ms;
+  --dur-base: 420ms;
+  --dur-slow: 560ms;
+
+  --animate-stamp: stamp 460ms var(--ease-snap) both;
+  --animate-rise: rise 420ms var(--ease-spring) both;
+
+  @keyframes stamp {
+    0% {
+      opacity: 0;
+      scale: 3.6;
+      rotate: -30deg;
+    }
+    52% {
+      opacity: 1;
+      scale: 0.86;
+      rotate: -5deg;
+    }
+    74% {
+      scale: 1.08;
+      rotate: -9.5deg;
+    }
+    100% {
+      opacity: 0.92;
+      scale: 1;
+      rotate: -8deg;
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      translate: 0 44px;
+    }
+    to {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --ease-spring: linear(
+      0,
+      0.18 4%,
+      0.55 10%,
+      0.9 17%,
+      1.08 23%,
+      1.14 28%,
+      1.11 34%,
+      1.04 43%,
+      0.99 55%,
+      0.995 70%,
+      1
+    );
+  }
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--color-desk);
+    background-image: var(--grain);
+    color: var(--color-ink);
+    font-family: var(--font-serif);
+    -webkit-text-size-adjust: 100%;
+    scrollbar-color: var(--color-red-pen) var(--color-desk-deep);
+  }
+  html {
+    overflow-x: clip;
+  }
+  body {
+    min-height: 100dvh;
+    overflow-x: clip;
+    font-size: 1.0625rem;
+    line-height: 1.7;
+  }
+  ::selection {
+    background: var(--color-red-pen);
+    color: var(--color-paper);
+  }
+  :focus-visible {
+    outline: 3px dashed var(--color-blue-pen);
+    outline-offset: 4px;
+    border-radius: 4px;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  :root {
+    --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .25  0 0 0 0 .18  0 0 0 0 .1  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)' opacity='.28'/></svg>");
+  }
+}
+
+@layer components {
+  /* A sheet of paper lying on the desk. --tilt is its resting angle. */
+  .sheet {
+    position: relative;
+    background-color: var(--color-paper);
+    background-image: var(--grain);
+    rotate: var(--tilt, 0deg);
+    box-shadow:
+      0 1px 0 rgb(0 0 0 / 0.06),
+      0 18px 30px -12px rgb(70 48 12 / 0.38),
+      0 3px 8px rgb(70 48 12 / 0.14);
+  }
+  .sheet-old {
+    background-color: var(--color-paper-old);
+  }
+  .sheet-ruled {
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 2.04rem,
+      rgb(37 64 138 / 0.16) 2.04rem,
+      rgb(37 64 138 / 0.16) calc(2.04rem + 1px)
+    );
+  }
+
+  /* Translucent tape holding a corner down. */
+  .tape {
+    position: absolute;
+    width: 5.5rem;
+    height: 1.7rem;
+    background: rgb(255 240 168 / 0.62);
+    box-shadow: 0 1px 3px rgb(70 48 12 / 0.22);
+    rotate: var(--tape-tilt, -36deg);
+    pointer-events: none;
+  }
+
+  /* A button drawn the way a reviewer circles a word: double ring, uneven. */
+  .pen-button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.35rem 1.5rem 0.5rem;
+    font-family: var(--font-pen);
+    font-size: 2rem;
+    line-height: 1;
+    color: var(--color-red-pen);
+    border: 3px solid currentColor;
+    border-radius: 62% 38% 54% 46% / 52% 58% 42% 48%;
+    background: transparent;
+    rotate: var(--ring-tilt, -2deg);
+    transition:
+      background-color var(--dur-tick) ease,
+      color var(--dur-tick) ease,
+      scale var(--dur-base) var(--ease-spring),
+      rotate var(--dur-base) var(--ease-spring);
+  }
+  .pen-button::after {
+    content: "";
+    position: absolute;
+    inset: -7px -9px -5px -6px;
+    border: 2px solid currentColor;
+    border-radius: 46% 54% 40% 60% / 58% 44% 56% 42%;
+    opacity: 0.55;
+    rotate: 3deg;
+    pointer-events: none;
+    transition: inset var(--dur-base) var(--ease-spring);
+  }
+  .pen-button:disabled {
+    opacity: 0.55;
+  }
+  .pen-button:hover:not(:disabled) {
+    background-color: var(--color-red-pen);
+    color: var(--color-paper);
+    scale: 1.1;
+    rotate: 0deg;
+  }
+  .pen-button:hover:not(:disabled)::after {
+    inset: -12px -16px -10px -12px;
+  }
+  .pen-button:active:not(:disabled) {
+    scale: 0.9;
+    rotate: calc(var(--ring-tilt, -2deg) * -1.5);
+    transition-duration: var(--dur-tick);
+  }
+  .pen-button-blue {
+    color: var(--color-blue-pen);
+  }
+  .pen-button-blue:hover:not(:disabled) {
+    background-color: var(--color-blue-pen);
+  }
+  .pen-button-small {
+    font-size: 1.5rem;
+    padding: 0.2rem 1rem 0.35rem;
+  }
+  /* A rubber stamp striking the page. */
+  .stamp {
+    display: inline-block;
+    padding: 0.15em 0.6em;
+    border: 4px double currentColor;
+    border-radius: 6px;
+    font-family: var(--font-serif);
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    mix-blend-mode: multiply;
+    opacity: 0.92;
+    rotate: -8deg;
+  }
+}
+
+/* Motion is on by default. Under a system request for less it is off until the visitor turns it back on
+   (html[data-motion="on"], set by the toggle); a visitor's own "off" (html[data-motion="off"]) applies the same rules
+   whatever the system says. The two blocks must stay identical; tests/jsdom/theme.test.ts compares them. */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="on"]) {
+    scroll-behavior: auto;
+  }
+  html:not([data-motion="on"]) *,
+  html:not([data-motion="on"]) *::before,
+  html:not([data-motion="on"]) *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    animation-delay: 0ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    transition-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+    transition-delay: 0ms !important;
+  }
+}
+
+html[data-motion="off"] {
+  scroll-behavior: auto;
+}
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  animation-duration: 0.01ms !important;
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  animation-iteration-count: 1 !important;
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  animation-delay: 0ms !important;
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  transition-duration: 0.01ms !important;
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  transition-delay: 0ms !important;
+}

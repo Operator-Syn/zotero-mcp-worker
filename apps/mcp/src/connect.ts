@@ -17,7 +17,17 @@
  * `TENANCY_MODE`: a person with a browser session is the credential.
  */
 
-import { decryptKey, encryptKey, type MasterKeyring, SQL, type Tenant, TenantsRepository } from '@zmcp/core';
+import {
+  allowedDashboardOrigin,
+  dashboardPreflight,
+  decryptKey,
+  encryptKey,
+  type MasterKeyring,
+  SQL,
+  type Tenant,
+  TenantsRepository,
+  withDashboardCors,
+} from '@zmcp/core';
 import { parseKeyring } from './principal';
 
 const ZOTERO_API = 'https://api.zotero.org';
@@ -427,8 +437,13 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
   return response;
 }
 
-/** Every Connect route that belongs to this Worker. The caller checks the prefix. */
-export async function handleConnect(request: Request, env: Env): Promise<Response> {
+const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
+  '/connect/key': 'POST',
+  '/connect/state': 'GET',
+  '/connect/disconnect': 'POST',
+};
+
+async function route(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
   switch (pathname) {
     case '/connect/key':
@@ -440,4 +455,52 @@ export async function handleConnect(request: Request, env: Env): Promise<Respons
     default:
       return textResponse(404, 'Not found');
   }
+}
+
+/**
+ * Every Connect route that belongs to this Worker. The caller checks the prefix.
+ *
+ * These routes are credentialed (the session cookie) and state-changing, and the
+ * dashboard calls them from its own origin, so the origin policy lives here and
+ * is deliberately narrow:
+ *
+ * - The dashboard origin is answered with CORS: its own `Origin` echoed back,
+ *   `Access-Control-Allow-Credentials: true`, `Vary: Origin`, and a preflight.
+ *   It is never `*`: a wildcard cannot be combined with credentials, and
+ *   answering any origin would let any site the signed-in person visits read
+ *   their libraries or delete their key.
+ * - Any other `Origin` is `403`, with no CORS headers. For a state-changing
+ *   `POST` that refusal is also the CSRF defence: a cross-site form or a
+ *   `fetch` from a page we did not list is stopped before the session is read.
+ * - No `Origin` (a same-origin request, or a caller that is not a browser) is
+ *   answered as before.
+ *
+ * The `/mcp` resource path never reaches this module and these routes never
+ * reach the resource server: `index.ts` dispatches `/connect` ahead of both, and
+ * `oauthHandler` serves nothing but `/mcp`. A bearer token is not accepted
+ * here and a session cookie is not accepted there.
+ */
+export async function handleConnect(request: Request, env: Env): Promise<Response> {
+  const issuer = env.AUTH_ISSUER;
+  const origin = request.headers.get('origin');
+  const dashboard = allowedDashboardOrigin(origin, issuer);
+
+  if (origin !== null && dashboard === null && origin !== new URL(request.url).origin) {
+    return withDashboardCors(
+      request,
+      new Response(JSON.stringify({ error: 'Forbidden origin' }), {
+        status: 403,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+      }),
+      issuer,
+    );
+  }
+
+  const method = ROUTE_METHODS[new URL(request.url).pathname];
+  if (method !== undefined) {
+    const preflight = dashboardPreflight(request, issuer, `${method}, OPTIONS`);
+    if (preflight !== null) return preflight;
+  }
+
+  return withDashboardCors(request, await route(request, env), issuer);
 }

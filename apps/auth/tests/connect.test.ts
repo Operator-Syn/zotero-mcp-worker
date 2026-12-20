@@ -17,6 +17,7 @@ import { signValue } from '../src/state';
 const ISSUER = 'https://auth.syn-forge.com';
 const CLIENT_ID = 'test-client.apps.googleusercontent.com';
 const STATE_SECRET = 'test-client-secret';
+const DASHBOARD = 'https://dashboard.syn-forge.com/';
 
 const db = env.DB;
 const worker = new AuthWorker({} as ExecutionContext, env as unknown as Env);
@@ -119,8 +120,10 @@ function callbackUrl(state: string): string {
   return `${ISSUER}/connect/callback?${new URLSearchParams({ code: 'test-code', state }).toString()}`;
 }
 
-async function signIn(): Promise<{ cookie: string; sessionId: string; accountId: number }> {
-  const start = await SELF.fetch(`${ISSUER}/connect/signin`, { redirect: 'manual' });
+async function signIn(
+  query = '',
+): Promise<{ cookie: string; sessionId: string; accountId: number; destination: string }> {
+  const start = await SELF.fetch(`${ISSUER}/connect/signin${query}`, { redirect: 'manual' });
   expect(start.status).toBe(302);
   const location = new URL(start.headers.get('location') ?? '');
   expect(location.origin).toBe('https://accounts.google.com');
@@ -151,7 +154,7 @@ async function signIn(): Promise<{ cookie: string; sessionId: string; accountId:
   const account = await db.prepare('SELECT id FROM accounts ORDER BY id DESC LIMIT 1').first<{ id: number }>();
   expect(account).not.toBeNull();
 
-  return { cookie, sessionId, accountId: account?.id ?? 0 };
+  return { cookie, sessionId, accountId: account?.id ?? 0, destination: callback.headers.get('location') ?? '' };
 }
 
 beforeEach(async () => {
@@ -208,6 +211,93 @@ describe('connect sign-in', () => {
     const response = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie: altered }, redirect: 'manual' });
     expect(response.status).toBe(302);
     expect(new URL(response.headers.get('location') ?? '', ISSUER).pathname).toBe('/connect/signin');
+  });
+
+  it('sends the browser back to the dashboard when sign-in carried an allowed return URL', async () => {
+    const { destination, cookie } = await signIn(`?return=${encodeURIComponent(DASHBOARD)}`);
+    expect(destination).toBe(DASHBOARD);
+    expect(cookie.startsWith('connect_session=')).toBe(true);
+  });
+
+  it('ignores a return URL that is not on the allow-list and lands on /connect instead', async () => {
+    for (const hostile of [
+      'https://evil.example/',
+      'https://dashboard.syn-forge.com.evil.example/',
+      'https://dashboard.syn-forge.com@evil.example/',
+      'http://127.0.0.1:3101/',
+      '/connect',
+      'javascript:alert(1)',
+    ]) {
+      await resetSchema();
+      const { destination } = await signIn(`?return=${encodeURIComponent(hostile)}`);
+      expect(destination, hostile).toBe(`${ISSUER}/connect`);
+    }
+  });
+
+  it('does not put an unlisted return URL into the state it sends to Google', async () => {
+    const start = await SELF.fetch(`${ISSUER}/connect/signin?return=${encodeURIComponent('https://evil.example/')}`, {
+      redirect: 'manual',
+    });
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    expect(atob(state.split('.')[0]?.replaceAll('-', '+').replaceAll('_', '/') ?? '')).not.toContain('evil.example');
+  });
+
+  it('follows a return URL only if it is still allowed when the callback arrives', async () => {
+    // A state signed for this purpose that names a foreign URL, as a bug or a leaked secret could produce.
+    const nonce = 'forged-nonce';
+    nonceForToken = nonce;
+    const state = await signValue(STATE_SECRET, 'connect_session', {
+      nonce,
+      exp: Math.floor(Date.now() / 1000) + 600,
+      returnTo: 'https://evil.example/',
+    });
+    const response = await SELF.fetch(callbackUrl(state), { redirect: 'manual' });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(`${ISSUER}/connect`);
+  });
+
+  it('answers CORS on /connect for the dashboard origin only, with credentials', async () => {
+    const { cookie } = await signIn();
+
+    const allowed = await SELF.fetch(`${ISSUER}/connect`, {
+      headers: { cookie, origin: 'https://dashboard.syn-forge.com' },
+      redirect: 'manual',
+    });
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dashboard.syn-forge.com');
+    expect(allowed.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(allowed.headers.get('vary')).toMatch(/Origin/);
+
+    for (const origin of ['https://evil.example', 'http://127.0.0.1:3101', 'null']) {
+      const refused = await SELF.fetch(`${ISSUER}/connect`, { headers: { cookie, origin }, redirect: 'manual' });
+      expect(refused.headers.get('access-control-allow-origin'), origin).toBeNull();
+      expect(refused.headers.get('access-control-allow-credentials'), origin).toBeNull();
+      expect(refused.headers.get('vary')).toMatch(/Origin/);
+    }
+  });
+
+  it('answers the /connect preflight for the dashboard and gives any other origin nothing', async () => {
+    const allowed = await SELF.fetch(`${ISSUER}/connect`, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://dashboard.syn-forge.com', 'access-control-request-method': 'GET' },
+    });
+    expect(allowed.status).toBe(204);
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://dashboard.syn-forge.com');
+    expect(allowed.headers.get('access-control-allow-credentials')).toBe('true');
+
+    const refused = await SELF.fetch(`${ISSUER}/connect`, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://evil.example', 'access-control-request-method': 'GET' },
+    });
+    expect(refused.status).toBe(405);
+    expect(refused.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('puts no CORS headers on the sign-in navigation', async () => {
+    const response = await SELF.fetch(`${ISSUER}/connect/signin`, {
+      headers: { origin: 'https://dashboard.syn-forge.com' },
+      redirect: 'manual',
+    });
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
   });
 
   it('validateConnectSession returns the account for a live id and null after expiry', async () => {

@@ -1,6 +1,6 @@
 # packages/core — the shared layer
 
-Request-time logic both Workers need. `apps/mcp` calls it today; `apps/dashboard` will call the same functions, because the Worker resolves reach and decrypts credentials per request and cannot import from another app.
+Request-time logic both Workers need. `apps/mcp` and `apps/auth` call it, because a Worker resolves reach and decrypts credentials per request and cannot import from another app. `apps/dashboard` does not import it: it binds no database or keyring and calls the Workers over HTTPS.
 
 Shared rules — take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`, keep secrets out of the repository — are owned by the root `AGENTS.md`; this file only adds what this package enforces.
 
@@ -10,6 +10,7 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 - `src/tenants.ts` — the D1 repository for accounts, tenants, credentials and daily usage.
 - `src/accounts.ts` — the sign-in upsert: one account per `(issuer, subject)`, email refreshed on each sign-in.
 - `src/reach.ts` — selector → library resolution against a key's reachable set.
+- `src/dashboard.ts` — the one allow-list of dashboard origins: which `return` URL sign-in may follow and which origin the Connect JSON answers CORS for. Exact strings keyed on the issuer, never a pattern or a wildcard; both Workers call it so the decision cannot drift.
 - `src/index.ts` — the package's single export surface; there is no build step and no `dist`.
 - `migrations/` — the D1 schema this package owns and applies once.
 

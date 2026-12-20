@@ -12,7 +12,7 @@
  * receives cannot be read, altered or forged into an account.
  */
 
-import { AccountsRepository } from '@zmcp/core';
+import { AccountsRepository, dashboardPreflight, dashboardReturnUrl, withDashboardCors } from '@zmcp/core';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
 import {
   connectSessionAccountId,
@@ -63,7 +63,11 @@ function connectCallbackUri(env: Env): string {
 async function handleSignIn(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET') return methodNotAllowed('GET');
 
-  const { state, nonce } = await signConnectState(sessionSecret(env));
+  // `return` is followed only when it lies on an allowed dashboard origin; anything else is ignored, not
+  // rejected, so a stale or hostile link still signs the person in and lands them on `/connect`. Following an
+  // arbitrary URL here would make this route an open redirect behind a real Google sign-in.
+  const returnTo = dashboardReturnUrl(new URL(request.url).searchParams.get('return'), env.ISSUER);
+  const { state, nonce } = await signConnectState(sessionSecret(env), returnTo);
   return redirect(
     googleAuthorizeUrl({
       clientId: env.GOOGLE_CLIENT_ID,
@@ -81,8 +85,9 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
   const stateParam = url.searchParams.get('state');
   if (!stateParam) return textResponse(400, 'The sign-in callback carried no state. Start again.');
 
-  const nonce = await verifyConnectState(sessionSecret(env), stateParam);
-  if (nonce === null) return textResponse(400, 'This sign-in could not be verified. Start again.');
+  const verified = await verifyConnectState(sessionSecret(env), stateParam);
+  if (verified === null) return textResponse(400, 'This sign-in could not be verified. Start again.');
+  const { nonce } = verified;
 
   if (url.searchParams.has('error')) return textResponse(400, 'Sign-in was cancelled.');
 
@@ -114,7 +119,9 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
   });
 
   const sessionId = await createConnectSession(env.OAUTH_KV, account.id);
-  return redirect(new URL('/connect', env.ISSUER).toString(), {
+  // Checked again: the state is signed, but the allow-list is what authorizes a redirect, not the signature.
+  const destination = dashboardReturnUrl(verified.returnTo, env.ISSUER) ?? new URL('/connect', env.ISSUER).toString();
+  return redirect(destination, {
     'set-cookie': sessionCookie(env.ISSUER, sessionId),
     'referrer-policy': 'no-referrer',
   });
@@ -131,12 +138,21 @@ async function handleConnectRoot(request: Request, env: Env): Promise<Response> 
   return json({ signedIn: true });
 }
 
-/** The sign-in half of `/connect`. The key endpoints belong to the MCP Worker. */
+/**
+ * The sign-in half of `/connect`. The key endpoints belong to the MCP Worker.
+ *
+ * `/connect` is the one JSON surface here, and the dashboard reads it from its own origin with the session
+ * cookie, so it answers CORS for the dashboard origin and for nobody else (`@zmcp/core` decides which). The
+ * sign-in and callback routes are browser navigations, never fetches, and carry no CORS headers.
+ */
 export async function handleConnect(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
   switch (pathname) {
     case '/connect':
-      return handleConnectRoot(request, env);
+      return (
+        dashboardPreflight(request, env.ISSUER, 'GET, OPTIONS') ??
+        withDashboardCors(request, await handleConnectRoot(request, env), env.ISSUER)
+      );
     case '/connect/signin':
       return handleSignIn(request, env);
     case '/connect/callback':

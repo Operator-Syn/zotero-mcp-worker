@@ -119,6 +119,17 @@ export default {
       return Response.redirect(target.toString(), 308);
     }
 
+    // The Connect key routes are a browser surface with their own credential:
+    // the opaque session cookie, validated by the authorization Worker over
+    // `AUTH`. They are not behind the resource server (no bearer) and not behind
+    // `TENANCY_MODE`, so they are answered before either is consulted. They also
+    // come before the foreign-Origin check below, because they own a narrower rule:
+    // the dashboard origin is answered with CORS and every other origin is refused
+    // (see `handleConnect`).
+    if (url.pathname.startsWith('/connect/') || url.pathname === '/connect') {
+      return handleConnect(request, env);
+    }
+
     // Spec: reject a foreign Origin to defeat DNS-rebinding style abuse. Server-to-
     // server callers send no Origin; a browser may only call the endpoint it is on.
     const origin = request.headers.get('origin');
@@ -127,14 +138,6 @@ export default {
         status: 403,
         headers: { 'Content-Type': 'application/json' },
       });
-    }
-
-    // The Connect key routes are a browser surface with their own credential:
-    // the opaque session cookie, validated by the authorization Worker over
-    // `AUTH`. They are not behind the resource server (no bearer) and not behind
-    // `TENANCY_MODE`, so they are answered before either is consulted.
-    if (url.pathname.startsWith('/connect/') || url.pathname === '/connect') {
-      return handleConnect(request, env);
     }
 
     // An unrecognised mode is a misconfiguration, never a silent fallback to

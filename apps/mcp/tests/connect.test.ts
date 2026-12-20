@@ -19,6 +19,7 @@ const USER_ID = 12345;
 const GROUP_ID = 98765;
 /** 24 alphanumeric characters, like a Zotero key, and unique enough to grep for. */
 const ZOTERO_KEY = 'Zk9Qm2Xr7Lp4Vt8Nc3Hb6W';
+const DASHBOARD = 'https://dashboard.syn-forge.com';
 
 interface ZoteroStub {
   keyStatus: number;
@@ -49,9 +50,14 @@ function masterKeyring(): MasterKeyring {
 }
 
 /** The Service Binding, stubbed at its one method for these routes. */
-function envFor(session: { accountId: number } | null, onAsk: (id: string) => void = () => {}): Env {
+function envFor(
+  session: { accountId: number } | null,
+  onAsk: (id: string) => void = () => {},
+  overrides: Record<string, unknown> = {},
+): Env {
   return {
     ...(TEST_ENV as unknown as Record<string, unknown>),
+    ...overrides,
     AUTH: {
       validateConnectSession: async (id: string) => {
         onAsk(id);
@@ -293,5 +299,147 @@ describe('connect key surface', () => {
     expect(second.status).toBe(200);
     await expect(credentialCount(accountId)).resolves.toBe(0);
     await expect(tenantCount(accountId)).resolves.toBe(1);
+  });
+});
+
+describe('connect CORS: the dashboard origin only', () => {
+  function withOrigin(request: Request, origin: string): Request {
+    const headers = new Headers(request.headers);
+    headers.set('origin', origin);
+    return new Request(request, { headers });
+  }
+
+  it('8: a key posted from the dashboard is stored, and the answer carries the dashboard’s CORS headers', async () => {
+    const accountId = await account();
+
+    const response = await worker.fetch(
+      withOrigin(postKey(LIVE_SESSION, ZOTERO_KEY), DASHBOARD),
+      envFor({ accountId }),
+      CTX,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+    expect(response.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(response.headers.get('vary')).toMatch(/Origin/);
+    expectNoKeyMaterial(`${[...response.headers].join('\n')}\n${await response.text()}`);
+    await expect(credentialCount(accountId)).resolves.toBe(1);
+  });
+
+  it('9: the state route answers the dashboard, and a refusal still carries the CORS headers a browser needs to read it', async () => {
+    const allowed = await worker.fetch(
+      withOrigin(connectRequest('/connect/state', LIVE_SESSION), DASHBOARD),
+      envFor({ accountId: await account() }),
+      CTX,
+    );
+    expect(allowed.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+
+    const signedOut = await worker.fetch(
+      withOrigin(connectRequest('/connect/state', null), DASHBOARD),
+      envFor(null),
+      CTX,
+    );
+    expect(signedOut.status).toBe(401);
+    expect(signedOut.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+    expect(await signedOut.json()).toEqual({ error: 'Sign in to continue.' });
+  });
+
+  it('10: any other origin is refused with no CORS headers, before the session is read, and stores nothing', async () => {
+    const accountId = await account();
+    const asked: string[] = [];
+
+    for (const origin of [
+      'https://evil.example',
+      'https://dashboard.syn-forge.com.evil.example',
+      'null',
+      'http://127.0.0.1:3101',
+    ]) {
+      const response = await worker.fetch(
+        withOrigin(postKey(LIVE_SESSION, ZOTERO_KEY), origin),
+        envFor({ accountId }, (id) => asked.push(id)),
+        CTX,
+      );
+      expect(response.status, origin).toBe(403);
+      expect(response.headers.get('access-control-allow-origin'), origin).toBeNull();
+      expect(response.headers.get('access-control-allow-credentials'), origin).toBeNull();
+    }
+    expect(asked).toEqual([]);
+    await expect(credentialCount(accountId)).resolves.toBe(0);
+  });
+
+  it('11: a preflight from the dashboard is answered with its methods and headers; from anyone else it is refused', async () => {
+    for (const [path, method] of [
+      ['/connect/key', 'POST'],
+      ['/connect/state', 'GET'],
+      ['/connect/disconnect', 'POST'],
+    ] as const) {
+      const response = await worker.fetch(
+        new Request(new URL(path, RESOURCE), {
+          method: 'OPTIONS',
+          headers: { origin: DASHBOARD, 'access-control-request-method': method },
+        }),
+        envFor(null),
+        CTX,
+      );
+      expect(response.status, path).toBe(204);
+      expect(response.headers.get('access-control-allow-origin'), path).toBe(DASHBOARD);
+      expect(response.headers.get('access-control-allow-credentials'), path).toBe('true');
+      expect(response.headers.get('access-control-allow-methods'), path).toBe(`${method}, OPTIONS`);
+      expect(response.headers.get('access-control-allow-headers'), path).toMatch(/Content-Type/i);
+    }
+
+    const foreign = await worker.fetch(
+      new Request(new URL('/connect/key', RESOURCE), {
+        method: 'OPTIONS',
+        headers: { origin: 'https://evil.example', 'access-control-request-method': 'POST' },
+      }),
+      envFor(null),
+      CTX,
+    );
+    expect(foreign.status).toBe(403);
+    expect(foreign.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('12: a request with no Origin gets no CORS headers, and never a wildcard', async () => {
+    const response = await worker.fetch(
+      connectRequest('/connect/state', LIVE_SESSION),
+      envFor({ accountId: await account() }),
+      CTX,
+    );
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    expect(response.headers.get('access-control-allow-credentials')).toBeNull();
+  });
+
+  it('13: the dashboard origin buys nothing on the MCP resource path', async () => {
+    const response = await worker.fetch(
+      new Request(new URL('/mcp', RESOURCE), {
+        method: 'POST',
+        headers: { origin: DASHBOARD, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      }),
+      envFor(null),
+      CTX,
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('14: a local deployment trusts the local dashboard and not the production one', async () => {
+    const local = { AUTH_ISSUER: 'http://127.0.0.1:8788' };
+    const localOrigin = 'http://127.0.0.1:3101';
+
+    const allowed = await worker.fetch(
+      withOrigin(connectRequest('/connect/state', null), localOrigin),
+      envFor(null, () => {}, local),
+      CTX,
+    );
+    expect(allowed.headers.get('access-control-allow-origin')).toBe(localOrigin);
+
+    const production = await worker.fetch(
+      withOrigin(connectRequest('/connect/state', null), DASHBOARD),
+      envFor(null, () => {}, local),
+      CTX,
+    );
+    expect(production.status).toBe(403);
+    expect(production.headers.get('access-control-allow-origin')).toBeNull();
   });
 });

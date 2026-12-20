@@ -71,4 +71,4 @@ Hops:
 
 ## When the boundary is the question
 
-If you cannot tell which workspace a change belongs to, it is almost always decided by **who consumes it**: a function only the Worker calls but the dashboard will need is `packages/core`; a rule about HTTP, auth, tools or deployment is `apps/mcp`. `apps/dashboard/AGENTS.md` states the contract the dashboard will hold — same D1 database, same keyring, through `@zmcp/core`, never a reimplementation.
+If you cannot tell which workspace a change belongs to, it is almost always decided by **who consumes it**: a function only the Worker calls but the dashboard will need is `packages/core`; a rule about HTTP, auth, tools or deployment is `apps/mcp`. `apps/dashboard/AGENTS.md` states the contract the dashboard holds — it binds no database, keyring or secret and imports nothing from `@zmcp/core`; it calls `apps/auth` and `apps/mcp` over HTTPS, and the one rule it shares with them (which origin may call Connect) lives in `packages/core/src/dashboard.ts`, with a test in the dashboard keeping its own origins in step.

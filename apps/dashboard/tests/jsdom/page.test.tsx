@@ -1,0 +1,414 @@
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConnectPage } from '~/components/ConnectPage';
+import { createConnectApi } from '~/lib/api';
+import { PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
+
+/**
+ * The three states of the page against a stubbed API: one `fetch` router that records every call. The page is rendered
+ * with the real client, so what these tests assert on is what would go over the wire.
+ */
+
+const MCP = PRODUCTION_ORIGINS.mcp;
+const SIGN_IN = signInUrl(PRODUCTION_ORIGINS);
+const KEY = 'Zk9Qm2Xr7Lp4Vt8Nc3Hb6W';
+
+const PERMISSIONS = {
+  user: { library: true, write: false, files: true, notes: true },
+  groups: { all: { library: true, write: false } },
+};
+const CONNECTED = {
+  connected: true,
+  zoteroUserId: '12345',
+  permissions: PERMISSIONS,
+  libraries: [
+    { type: 'user', id: '12345', name: 'Reader', permissions: { library: true, write: false } },
+    { type: 'group', id: '98765', name: 'Shared Lab', permissions: { library: true, write: true } },
+  ],
+};
+const SIGNED_OUT = () => Response.json({ error: 'Sign in to continue.' }, { status: 401 });
+const NO_KEY = () => Response.json({ connected: false, permissions: null, libraries: [] });
+
+interface Sent {
+  readonly method: string;
+  readonly path: string;
+  readonly url: string;
+  readonly init: RequestInit;
+}
+
+type Handler = (sent: Sent) => Response | Promise<Response>;
+type Routes = Partial<Record<string, Handler | Handler[]>>;
+
+/** Answers `METHOD /path` from a handler, or from a queue of them (the last one repeats). */
+function stubApi(routes: Routes) {
+  const sent: Sent[] = [];
+  const queues = new Map<string, Handler[]>();
+  for (const [name, handler] of Object.entries(routes)) {
+    if (handler !== undefined) queues.set(name, Array.isArray(handler) ? [...handler] : [handler]);
+  }
+  const stub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const call = { method, path: new URL(url).pathname, url, init: init ?? {} };
+    sent.push(call);
+    const queue = queues.get(`${method} ${call.path}`);
+    const handler = queue && (queue.length > 1 ? queue.shift() : queue[0]);
+    if (handler === undefined) throw new Error(`unexpected call: ${method} ${url}`);
+    return handler(call);
+  });
+  const view = (signInHref = SIGN_IN) => (
+    <ConnectPage api={createConnectApi(MCP, stub as unknown as typeof fetch)} signInHref={signInHref} />
+  );
+  const count = (name: string) => sent.filter((call) => `${call.method} ${call.path}` === name).length;
+  return { sent, view, count };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  })) as unknown as typeof window.matchMedia;
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('1. not signed in', () => {
+  it('shows one sentence and one way in, and no form', async () => {
+    const { view } = stubApi({ 'GET /connect/state': SIGNED_OUT });
+    const { container } = render(view());
+
+    const signIn = await screen.findByRole('link', { name: 'Sign in with Google' });
+    const target = new URL(signIn.getAttribute('href') ?? '');
+    expect(target.origin).toBe('https://auth.syn-forge.com');
+    expect(target.pathname).toBe('/connect/signin');
+    expect(target.searchParams.get('return')).toBe('https://dashboard.syn-forge.com/');
+
+    expect(container.querySelector('form')).toBeNull();
+    expect(container.querySelector('input')).toBeNull();
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+    // The only button on the page is the motion switch in the foot; nothing in the sheet but the sign-in link acts.
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    expect(screen.getAllByRole('link', { name: 'Sign in with Google' })).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('asks the server who is signed in, with the cookie, and shows nothing else until it answers', async () => {
+    let answer: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const { view, sent } = stubApi({ 'GET /connect/state': () => pending });
+    render(view());
+
+    expect(screen.getByText(/Checking whether you are signed in/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Sign in with Google' })).toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.init.credentials).toBe('include');
+
+    answer(SIGNED_OUT());
+    await screen.findByRole('link', { name: 'Sign in with Google' });
+  });
+
+  it('says what the server said when it cannot tell, and offers to ask again', async () => {
+    const { view, count } = stubApi({
+      'GET /connect/state': [
+        () => Response.json({ error: 'Zotero did not answer. Try again.' }, { status: 502 }),
+        NO_KEY,
+      ],
+    });
+    render(view());
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Zotero did not answer. Try again.');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByLabelText('Zotero API key');
+    expect(count('GET /connect/state')).toBe(2);
+  });
+});
+
+describe('2. signed in with no key', () => {
+  it('asks for the key in a masked field, says where to make one, and that read-only is enough', async () => {
+    const { view } = stubApi({ 'GET /connect/state': NO_KEY });
+    render(view());
+
+    const field = await screen.findByLabelText('Zotero API key');
+    expect(field.getAttribute('type')).toBe('password');
+    expect(field.getAttribute('autocomplete')).toBe('off');
+
+    const link = screen.getByRole('link', { name: 'zotero.org/settings/keys' });
+    expect(link.getAttribute('href')).toBe('https://www.zotero.org/settings/keys');
+    expect(screen.getByText(/A read-only key is enough/)).toBeTruthy();
+    expect(screen.getByText(/stored encrypted/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect this key' })).toBeTruthy();
+  });
+
+  it('never writes the key to localStorage or sessionStorage, and sends it once, in a request body', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    const getItem = vi.spyOn(Storage.prototype, 'getItem');
+    const { view, sent } = stubApi({
+      'GET /connect/state': [NO_KEY, () => Response.json(CONNECTED)],
+      'POST /connect/key': () => Response.json({ connected: true, zoteroUserId: '12345', permissions: PERMISSIONS }),
+    });
+    render(view());
+
+    await userEvent.type(await screen.findByLabelText('Zotero API key'), KEY);
+    getItem.mockClear();
+    await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
+    await screen.findByText('Shared Lab');
+
+    // The storage calls themselves, not the absence of a string: nothing was written, and the only thing read is the
+    // motion switch's own key.
+    expect(setItem).not.toHaveBeenCalled();
+    expect(getItem.mock.calls.every(([name]) => name === 'eisora-motion')).toBe(true);
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+
+    // One place holds the key: the body of the one POST. Not a URL, not a header, not the page.
+    const holders = sent.filter((call) => JSON.stringify(call.init).includes(KEY) || call.url.includes(KEY));
+    expect(holders).toHaveLength(1);
+    expect(holders[0]?.method).toBe('POST');
+    expect(holders[0]?.path).toBe('/connect/key');
+    expect(holders[0]?.init.body).toBe(JSON.stringify({ key: KEY }));
+    expect(document.body.innerHTML).not.toContain(KEY);
+    expect(window.location.href).not.toContain(KEY);
+    expect(window.location.search).toBe('');
+  });
+
+  it('does not let the browser submit the form itself', async () => {
+    const { view } = stubApi({
+      'GET /connect/state': NO_KEY,
+      'POST /connect/key': () => Response.json({ error: 'Zotero did not accept that key.' }, { status: 422 }),
+    });
+    const { container } = render(view());
+    await screen.findByLabelText('Zotero API key');
+
+    const form = container.querySelector('form');
+    expect(form?.getAttribute('method')?.toLowerCase()).toBe('post');
+    const submit = new Event('submit', { bubbles: true, cancelable: true });
+    form?.querySelector('input')?.setAttribute('value', KEY);
+    form?.dispatchEvent(submit);
+    expect(submit.defaultPrevented).toBe(true);
+  });
+});
+
+describe('3. a refusal', () => {
+  it('shows a 422 in the server’s own words, keeps the form, and lets the person correct the key', async () => {
+    const { view, count } = stubApi({
+      'GET /connect/state': [NO_KEY, () => Response.json(CONNECTED)],
+      'POST /connect/key': [
+        () => Response.json({ error: 'Zotero did not accept that key.' }, { status: 422 }),
+        () => Response.json({ connected: true, zoteroUserId: '12345', permissions: PERMISSIONS }),
+      ],
+    });
+    render(view());
+
+    const field = await screen.findByLabelText('Zotero API key');
+    await userEvent.type(field, 'wrongkey');
+    await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Zotero did not accept that key.');
+    // Still there, still holding what was typed, and ready for another go.
+    expect(screen.getByLabelText('Zotero API key')).toBe(field);
+    expect((field as HTMLInputElement).value).toBe('wrongkey');
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect((screen.getByRole('button', { name: 'Connect this key' }) as HTMLButtonElement).disabled).toBe(false);
+
+    await userEvent.clear(field);
+    await userEvent.type(field, KEY);
+    await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
+    await screen.findByText('Shared Lab');
+    expect(count('POST /connect/key')).toBe(2);
+  });
+
+  it('shows a failure that stored nothing, also verbatim, and keeps the form', async () => {
+    const { view } = stubApi({
+      'GET /connect/state': NO_KEY,
+      'POST /connect/key': () =>
+        Response.json({ error: 'Zotero did not answer. Nothing was stored.' }, { status: 502 }),
+    });
+    render(view());
+
+    await userEvent.type(await screen.findByLabelText('Zotero API key'), KEY);
+    await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Zotero did not answer. Nothing was stored.');
+    expect(screen.getByLabelText('Zotero API key')).toBeTruthy();
+  });
+
+  it('holds the form still while it is checking', async () => {
+    let answer: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const { view } = stubApi({ 'GET /connect/state': NO_KEY, 'POST /connect/key': () => pending });
+    render(view());
+
+    await userEvent.type(await screen.findByLabelText('Zotero API key'), KEY);
+    await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
+    const busy = await screen.findByRole('button', { name: 'Checking with Zotero…' });
+    expect((busy as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Zotero API key') as HTMLInputElement).readOnly).toBe(true);
+
+    answer(Response.json({ error: 'Zotero did not accept that key.' }, { status: 422 }));
+    await screen.findByRole('alert');
+  });
+
+  it('returns to sign-in, with the server’s words, when the session ended before the submit', async () => {
+    const { view } = stubApi({ 'GET /connect/state': NO_KEY, 'POST /connect/key': SIGNED_OUT });
+    render(view());
+
+    await userEvent.type(await screen.findByLabelText('Zotero API key'), KEY);
+    await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Sign in to continue.');
+    expect(screen.getByRole('link', { name: 'Sign in with Google' })).toBeTruthy();
+    expect(screen.queryByLabelText('Zotero API key')).toBeNull();
+    expect(document.body.innerHTML).not.toContain(KEY);
+  });
+});
+
+describe('4. connected', () => {
+  it('shows what Zotero reports in plain words, and the libraries the key reaches', async () => {
+    const { view } = stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) });
+    render(view());
+
+    const grants = within(await screen.findByRole('region', { name: 'what this key may do' }));
+    expect(grants.getByText('Read your library', { exact: false }).textContent).toContain('allowed');
+    expect(grants.getByText('Make changes to your library', { exact: false }).textContent).toContain('not allowed');
+    expect(grants.getByText('Access your notes', { exact: false }).textContent).toContain(': allowed');
+    expect(grants.getByText('Read all your group libraries', { exact: false })).toBeTruthy();
+
+    const libraries = within(screen.getByRole('region', { name: 'libraries it reaches' }));
+    const rows = libraries.getAllByRole('listitem').map((row) => row.textContent);
+    expect(rows).toEqual(['ReaderYour library · Read only', 'Shared LabGroup library · Read and make changes']);
+    expect(screen.getByText('Zotero user ID 12345')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Disconnect Zotero key' })).toBeTruthy();
+  });
+
+  it('shows no number the API did not give: an empty list says so, a missing one is absent', async () => {
+    const empty = stubApi({ 'GET /connect/state': () => Response.json({ ...CONNECTED, libraries: [] }) });
+    render(empty.view());
+    expect(await screen.findByText('No libraries are reachable with this key.')).toBeTruthy();
+    cleanup();
+
+    const missing = stubApi({ 'GET /connect/state': () => Response.json({ connected: true, zoteroUserId: '12345' }) });
+    render(missing.view());
+    await screen.findByText('Zotero user ID 12345');
+    expect(screen.queryByRole('region', { name: 'libraries it reaches' })).toBeNull();
+    expect(screen.queryByText(/No libraries/)).toBeNull();
+  });
+
+  it('shows the server’s words for a stored key it cannot use, with no permissions invented', async () => {
+    const { view } = stubApi({
+      'GET /connect/state': () =>
+        Response.json({
+          connected: true,
+          zoteroUserId: '12345',
+          permissions: null,
+          libraries: [],
+          error: 'Zotero did not accept the stored key. Reconnect it.',
+        }),
+    });
+    render(view());
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Zotero did not accept the stored key. Reconnect it.');
+    expect(screen.queryByRole('region', { name: 'what this key may do' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Disconnect Zotero key' })).toBeTruthy();
+  });
+});
+
+describe('5. disconnect', () => {
+  it('asks first, says what it does and does not do, calls the endpoint once, and returns to the form', async () => {
+    const { view, count } = stubApi({
+      'GET /connect/state': [() => Response.json(CONNECTED), NO_KEY],
+      'POST /connect/disconnect': () => Response.json({ connected: false }),
+    });
+    render(view());
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
+    const confirm = within(screen.getByRole('group', { name: /Remove this key from Eisora/ }));
+    expect(confirm.getByText(/remains valid at zotero\.org until you delete it there/)).toBeTruthy();
+    expect(count('POST /connect/disconnect')).toBe(0);
+
+    await userEvent.click(confirm.getByRole('button', { name: 'Remove the key from Eisora' }));
+    await screen.findByLabelText('Zotero API key');
+    expect(count('POST /connect/disconnect')).toBe(1);
+    expect(screen.getByRole('status').textContent).toContain('remains valid at zotero.org until you delete it there');
+    expect(screen.queryByText('Shared Lab')).toBeNull();
+  });
+
+  it('changes nothing when the person keeps the key', async () => {
+    const { view, count } = stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) });
+    render(view());
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Keep it' }));
+    expect(screen.getByRole('button', { name: 'Disconnect Zotero key' })).toBeTruthy();
+    expect(screen.getByText('Shared Lab')).toBeTruthy();
+    expect(count('POST /connect/disconnect')).toBe(0);
+  });
+
+  it('shows a refusal verbatim and stays connected', async () => {
+    const { view } = stubApi({
+      'GET /connect/state': () => Response.json(CONNECTED),
+      'POST /connect/disconnect': () => Response.json({ error: 'Server is busy.' }, { status: 500 }),
+    });
+    render(view());
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Server is busy.'));
+    expect(screen.getByText('Shared Lab')).toBeTruthy();
+  });
+
+  it('follows the server when it ended the session along with the key', async () => {
+    const { view } = stubApi({
+      'GET /connect/state': [() => Response.json(CONNECTED), SIGNED_OUT],
+      'POST /connect/disconnect': () => Response.json({ connected: false }),
+    });
+    render(view());
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
+    await screen.findByRole('link', { name: 'Sign in with Google' });
+    expect(screen.getByRole('status').textContent).toContain('Your key was removed from Eisora');
+  });
+});
+
+describe('6. no key in a URL', () => {
+  it('calls nothing with a query string, through sign-in check, submit, listing and disconnect', async () => {
+    const { view, sent } = stubApi({
+      'GET /connect/state': [NO_KEY, () => Response.json(CONNECTED), NO_KEY],
+      'POST /connect/key': () => Response.json({ connected: true, zoteroUserId: '12345', permissions: PERMISSIONS }),
+      'POST /connect/disconnect': () => Response.json({ connected: false }),
+    });
+    render(view());
+
+    await userEvent.type(await screen.findByLabelText('Zotero API key'), KEY);
+    await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
+    await screen.findByLabelText('Zotero API key');
+
+    expect(sent.map((call) => `${call.method} ${call.path}`)).toEqual([
+      'GET /connect/state',
+      'POST /connect/key',
+      'GET /connect/state',
+      'POST /connect/disconnect',
+      'GET /connect/state',
+    ]);
+    for (const call of sent) {
+      expect(new URL(call.url).search, call.url).toBe('');
+      expect(new URL(call.url).hash, call.url).toBe('');
+      expect(new URL(call.url).origin).toBe(MCP);
+      expect(call.init.credentials).toBe('include');
+      expect((call.init.headers as Record<string, string>).Accept).toBe('application/json');
+    }
+  });
+});
