@@ -145,10 +145,7 @@ Deliberately **not** added: the MCP TypeScript SDK (the protocol layer here is ~
 
 ## Deploy
 
-```bash
-bun run typecheck
-bun run deploy
-```
+Merging a change to `apps/mcp` or `packages/core` into `main` publishes the Worker: `.github/workflows/mcp.yml` runs the checks, deploys, and then confirms the live host answers `401` on `/mcp` without a credential. `main` is protected, so the change arrives as a pull request (see the root `AGENTS.md`). `bun run deploy` is what that workflow runs; it is not a step to repeat by hand.
 
 The Worker is published at `https://zotero-mcp.syn-forge.com` — its custom domain, and the only endpoint to configure anywhere. The production `*.workers.dev` hostname is kept alive solely as a 308 redirect to it, so an old link still lands correctly, and preview URLs are deliberately not redirected. `GET /health` is unauthenticated and returns `{"ok":true}`; everything else needs the bearer token. An authenticated `GET /health` also reports the default library as `{"library":{"type","id"}}`, which is what the write script reads before it touches anything.
 

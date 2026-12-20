@@ -47,7 +47,7 @@ Run from this directory, or through the root scripts that delegate here.
 | `bun run typecheck`  | `tsc --noEmit`                                                   |
 | `bun run check`      | typecheck + lint + tests                                         |
 | `bun run cf-typegen` | Regenerate `worker-configuration.d.ts` after a binding changes   |
-| `bun run deploy`     | Publish this Worker to Cloudflare; a production operation        |
+| `bun run deploy`     | Publish this Worker to Cloudflare; `auth.yml` runs it on `main`  |
 
 ## Local setup
 

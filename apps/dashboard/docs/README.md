@@ -81,7 +81,9 @@ Checks: `bun run --cwd apps/dashboard check` (typecheck, lint, tests), or `bun r
 ## Deploy
 
 `bun run --cwd apps/dashboard deploy` builds and publishes the Worker `eisora-dashboard`. It is a
-production operation, run by hand: no workflow deploys it, and nothing in the tests does.
+production operation, and `.github/workflows/dashboard.yml` runs it when a change to this workspace (or to
+`packages/core/src/dashboard.ts`, the origin allow-list it must match) reaches `main`, then smoke-tests the live host. Nothing in the tests
+deploys it.
 
 The public hostname is `https://dash.eisora.syn-forge.com`, and **the Worker carries no custom
 domain for it.** The name is nested one level below the `*.syn-forge.com` wildcard, which
