@@ -140,7 +140,7 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
 
   /**
    * RPC for the MCP Worker's sign-out; never a public route. Deletes the session record so the id stops naming an
-   * account now, not when its thirty minutes lapse. An unknown or malformed id is not an error.
+   * account now, not when its idle window or its year lapses. An unknown or malformed id is not an error.
    */
   async endConnectSession(sessionId: string): Promise<void> {
     await endConnectSession(this.env.OAUTH_KV, sessionId);

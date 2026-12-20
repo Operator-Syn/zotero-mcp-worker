@@ -4,6 +4,12 @@ import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?ra
 import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
 import { decodeBase64url, encodeBase64url } from '../src/base64url';
 import AuthWorker from '../src/index';
+import {
+  CONNECT_SESSION_IDLE_SECONDS,
+  CONNECT_SESSION_MAX_SECONDS,
+  CONNECT_SESSION_RENEW_STEP_SECONDS,
+  sessionCookie,
+} from '../src/session';
 import { signValue } from '../src/state';
 
 /**
@@ -177,7 +183,7 @@ async function signIn(query = ''): Promise<{
   expect(setCookie).toMatch(/SameSite=Lax/i);
   expect(setCookie).toMatch(/Path=\//i);
   expect(setCookie).toMatch(/Domain=syn-forge\.com/i);
-  expect(setCookie).toMatch(/Max-Age=1800/i);
+  expect(setCookie).toMatch(/Max-Age=31536000/i);
 
   const cookie = (setCookie ?? '').split(';')[0] ?? '';
   expect(cookie.startsWith('connect_session=')).toBe(true);
@@ -369,6 +375,117 @@ describe('connect sign-in', () => {
     );
     await expect(worker.validateConnectSession(expiredId)).resolves.toBeNull();
     await expect(worker.validateConnectSession('unknown-session-id-0001')).resolves.toBeNull();
+  });
+
+  describe('a session slides while it is used, and never past a year (issue #76)', () => {
+    const DAY = 24 * 60 * 60;
+    const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+    interface Stored {
+      accountId: number;
+      expiresAt: number;
+      signedInAt?: number;
+    }
+
+    async function readRecord(id: string): Promise<Stored> {
+      return JSON.parse((await env.OAUTH_KV.get(`connect_session:${id}`)) ?? 'null') as Stored;
+    }
+
+    /** The KV key's own expiry, in unix seconds: what actually makes the record disappear. */
+    async function kvExpiry(id: string): Promise<number | undefined> {
+      const listed = await env.OAUTH_KV.list({ prefix: `connect_session:${id}` });
+      return listed.keys.find((key) => key.name === `connect_session:${id}`)?.expiration;
+    }
+
+    /** A live session whose sign-in and end the test chooses, written straight to the store. */
+    async function seeded(signedInDaysAgo: number, endsInSeconds: number, signedIn: boolean = true): Promise<string> {
+      const { accountId } = await signIn();
+      const id = `slide-${crypto.randomUUID()}`;
+      const record: Stored = { accountId, expiresAt: nowSeconds() + endsInSeconds };
+      if (signedIn) record.signedInAt = nowSeconds() - signedInDaysAgo * DAY;
+      await env.OAUTH_KV.put(`connect_session:${id}`, JSON.stringify(record), {
+        expirationTtl: Math.max(60, endsInSeconds),
+      });
+      return id;
+    }
+
+    it('starts with a thirty-day idle window, the sign-in time on the record, and a cookie that lasts the cap', async () => {
+      const before = nowSeconds();
+      const { sessionId } = await signIn();
+      const after = nowSeconds();
+
+      const record = await readRecord(sessionId);
+      expect(record.signedInAt).toBeGreaterThanOrEqual(before);
+      expect(record.signedInAt).toBeLessThanOrEqual(after);
+      expect(record.expiresAt).toBe((record.signedInAt ?? 0) + 30 * DAY);
+      expect(CONNECT_SESSION_IDLE_SECONDS).toBe(30 * DAY);
+      expect(CONNECT_SESSION_MAX_SECONDS).toBe(365 * DAY);
+      expect(sessionCookie('https://auth.syn-forge.com', 'x')).toContain(`Max-Age=${365 * DAY}`);
+    });
+
+    it('using a session pushes its end back out to thirty days from now, in the record and in KV', async () => {
+      const id = await seeded(10, 5 * DAY);
+
+      await worker.validateConnectSession(id);
+
+      const record = await readRecord(id);
+      expect(record.expiresAt).toBeGreaterThanOrEqual(nowSeconds() + 30 * DAY - 5);
+      expect(record.expiresAt).toBeLessThanOrEqual(nowSeconds() + 30 * DAY + 5);
+      expect(record.signedInAt).toBeLessThan(nowSeconds() - 9 * DAY);
+      const expiry = await kvExpiry(id);
+      expect(expiry).toBeGreaterThanOrEqual(record.expiresAt - 5);
+      expect(expiry).toBeLessThanOrEqual(record.expiresAt + 5);
+    });
+
+    it('never renews past a year from sign-in, however recently it was used', async () => {
+      const id = await seeded(360, 3600);
+
+      await worker.validateConnectSession(id);
+
+      const record = await readRecord(id);
+      const cap = (record.signedInAt ?? 0) + 365 * DAY;
+      expect(record.expiresAt).toBe(cap);
+      expect(cap - nowSeconds()).toBeLessThan(6 * DAY);
+      expect(await kvExpiry(id)).toBeLessThanOrEqual(cap + 5);
+    });
+
+    it('does not write on every request: a renewal that would move the end by under a day is skipped', async () => {
+      const id = await seeded(1, 30 * DAY - CONNECT_SESSION_RENEW_STEP_SECONDS / 2);
+      const before = await readRecord(id);
+
+      await expect(worker.validateConnectSession(id)).resolves.toEqual({ accountId: before.accountId });
+
+      expect((await readRecord(id)).expiresAt).toBe(before.expiresAt);
+    });
+
+    it('does not bring a lapsed session back to life, and does not renew it by looking at it', async () => {
+      const id = await seeded(40, 60);
+      const { accountId } = await readRecord(id);
+      await env.OAUTH_KV.put(
+        `connect_session:${id}`,
+        JSON.stringify({ accountId, expiresAt: nowSeconds() - 10, signedInAt: nowSeconds() - 40 * DAY }),
+      );
+
+      await expect(worker.validateConnectSession(id)).resolves.toBeNull();
+
+      expect((await readRecord(id)).expiresAt).toBeLessThan(nowSeconds());
+    });
+
+    it('leaves a record written before sliding to run out as it was written', async () => {
+      const id = await seeded(0, 20 * 60, false);
+      const before = await readRecord(id);
+
+      await expect(worker.validateConnectSession(id)).resolves.toEqual({ accountId: before.accountId });
+
+      expect((await readRecord(id)).expiresAt).toBe(before.expiresAt);
+    });
+
+    it('signing out still ends it at once, however far it had slid', async () => {
+      const id = await seeded(100, 29 * DAY);
+      await worker.endConnectSession(id);
+
+      await expect(worker.validateConnectSession(id)).resolves.toBeNull();
+    });
   });
 
   it('endConnectSession makes a live id unknown at once, and ending it again or an unknown id is quiet', async () => {
