@@ -1,5 +1,6 @@
 # Nightly D1 backup (issue #29). 16:17 UTC is 00:17 Asia/Manila.
-# The dump lands in R2 (the fast copy) and as a workflow artifact (the copy that lives off Cloudflare).
+# The dump lands in the private R2 bucket, and nowhere else: a GitHub artifact on a public repository
+# would be downloadable by any GitHub account, and this file holds a customer's email and ciphertext.
 # A failed dump must fail the job: scripts/backup-d1.mjs exits non-zero on a missing, tiny or schema-less dump,
 # so a red run is the only signal that no backup was taken. Owner of the rules: packages/core/docs/13-backups.md.
 name: backup
@@ -46,9 +47,12 @@ jobs:
           # secret together. See packages/core/docs/13-backups.md.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BACKUP_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: d1-backup-${{ github.run_id }}
-          path: ${{ runner.temp }}/backups
-          if-no-files-found: error
-          retention-days: 90
+      # No artifact upload here, deliberately. A GitHub artifact on a public repository is a file any
+      # GitHub account can fetch, and this dump carries a customer's sign-in email and their AES-GCM
+      # ciphertext. R2 is the only copy: private, credentialed, and readable only by a token holding
+      # Workers R2 Storage Write. If this repository is ever made private, the artifact can come back
+      # and give the backups a second provider; until then it would be publishing customer data.
+      - name: Confirm the dump did not stay on the runner
+        run: |
+          test -f "${{ runner.temp }}/backups"/*.sql
+          rm -rf "${{ runner.temp }}/backups"
