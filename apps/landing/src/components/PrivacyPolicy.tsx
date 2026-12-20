@@ -36,6 +36,15 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           The tokens that let your assistant call the service are kept only as one-way hashes, so we cannot read them
           back.
         </Item>
+        <Item title="Your signed-in session">
+          While you are signed in on the Connect page we keep a record that ties your browser to your account: your
+          account number, when you signed in and when the session ends. The cookie holds only a random identifier. The
+          record is kept in two places of ours, so that a fault in one does not sign you out, and in our database it is
+          filed under a one-way hash of that identifier, so the database cannot be turned back into a working cookie.
+          Signing out or disconnecting deletes it, and it ends by itself after the lifetimes in the cookie list. While a
+          sign-in is under way we also keep, for ten minutes at most, where you will land afterwards and a one-way hash
+          of a value held by your browser; finishing the sign-in deletes it.
+        </Item>
         <Item title="Counts of your requests">
           For each connection we keep a running total of the requests made that day, which is how the daily limit is
           applied, and a balance of how many requests are left right now, which is how a burst is paced. Both hold

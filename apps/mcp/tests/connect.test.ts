@@ -923,3 +923,61 @@ describe('GET /connect/usage', () => {
     await expect(tenantCount(accountId)).resolves.toBe(0);
   });
 });
+
+describe('a session check that cannot be answered is a 503, not a sign-out (issue #79)', () => {
+  /** The authorization Worker's KV and D1 both refused, so its RPC throws; this Worker must not read that as 401. */
+  function envWhoseAuthThrows(): Env {
+    return {
+      ...(TEST_ENV as unknown as Record<string, unknown>),
+      AUTH: {
+        validateConnectSession: async () => {
+          throw new Error('no store could answer');
+        },
+        endConnectSession: async () => {},
+      },
+    } as unknown as Env;
+  }
+
+  const routes: Array<{ name: string; request: () => Request }> = [
+    { name: 'state', request: () => connectRequest('/connect/state', LIVE_SESSION) },
+    { name: 'usage', request: () => connectRequest('/connect/usage', LIVE_SESSION) },
+    { name: 'key', request: () => postKey(LIVE_SESSION, ZOTERO_KEY) },
+    { name: 'disconnect', request: () => connectRequest('/connect/disconnect', LIVE_SESSION, 'POST') },
+  ];
+
+  for (const route of routes) {
+    it(`/connect/${route.name} answers 503 with Retry-After and leaves the cookie alone`, async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const request = route.request();
+      request.headers.set('origin', DASHBOARD);
+
+      const response = await worker.fetch(request, envWhoseAuthThrows(), CTX);
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('5');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(response.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+      expect(await response.json()).toEqual({
+        error: 'Your session could not be checked just now. Try again in a few seconds.',
+      });
+      expect(logged).toHaveBeenCalled();
+      logged.mockRestore();
+    });
+  }
+
+  it('stores nothing and deletes nothing while the check is down', async () => {
+    const accountId = await account();
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX)).status).toBe(200);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await worker.fetch(connectRequest('/connect/disconnect', LIVE_SESSION, 'POST'), envWhoseAuthThrows(), CTX);
+
+    await expect(credentialCount(accountId)).resolves.toBe(1);
+    logged.mockRestore();
+  });
+
+  it('still answers 401 for a session the authorization Worker really does not know', async () => {
+    const response = await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), envFor(null), CTX);
+    expect(response.status).toBe(401);
+  });
+});

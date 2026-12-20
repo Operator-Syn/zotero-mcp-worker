@@ -26,6 +26,8 @@ import {
   consumeConnectState,
   createConnectSession,
   createConnectState,
+  type SessionStores,
+  SessionStoreUnavailable,
   sessionCookie,
   verifyConnectState,
 } from './session';
@@ -34,6 +36,19 @@ function textResponse(status: number, message: string): Response {
   return new Response(message, {
     status,
     headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+/** Both stores a sign-in may use: KV first, D1 when KV refuses. */
+function sessionStores(env: Env): SessionStores {
+  return { kv: env.OAUTH_KV, db: env.DB };
+}
+
+/** The sign-in could not reach either store. It is a retry, not a refusal, so it is `503` and not `400`. */
+function storesUnavailable(): Response {
+  return new Response('Sign-in is briefly unavailable. Try again in a few seconds.', {
+    status: 503,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': '5' },
   });
 }
 
@@ -79,7 +94,7 @@ async function handleSignIn(request: Request, env: Env): Promise<Response> {
   // rejected, so a stale or hostile link still signs the person in and lands them on the dashboard's Connect
   // page. Following an arbitrary URL here would make this route an open redirect behind a real Google sign-in.
   const returnTo = dashboardReturnUrl(new URL(request.url).searchParams.get('return'), env.ISSUER);
-  const { state, nonce, browserNonce } = await createConnectState(env.OAUTH_KV, sessionSecret(env), returnTo);
+  const { state, nonce, browserNonce } = await createConnectState(sessionStores(env), sessionSecret(env), returnTo);
   return redirect(
     googleAuthorizeUrl({
       clientId: env.GOOGLE_CLIENT_ID,
@@ -103,7 +118,7 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
 
   // One use and one browser: the record is deleted before anything else, and only the browser
   // holding the matching `connect_nonce` cookie gets past this point. A replay or another browser finds nothing.
-  const consumed = await consumeConnectState(env.OAUTH_KV, verified.id, connectNonce(request));
+  const consumed = await consumeConnectState(sessionStores(env), verified.id, connectNonce(request));
   if (consumed === null) return textResponse(400, 'This sign-in could not be verified. Start again.');
 
   if (url.searchParams.has('error')) return textResponse(400, 'Sign-in was cancelled.');
@@ -135,7 +150,7 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
     email: identity.email,
   });
 
-  const sessionId = await createConnectSession(env.OAUTH_KV, account.id);
+  const sessionId = await createConnectSession(sessionStores(env), account.id);
   // Checked again: the record was written after allow-listing, but it is the allow-list, not the signature,
   // that authorizes a redirect.
   const destination = dashboardReturnUrl(consumed.returnTo, env.ISSUER) ?? dashboardConnectUrl(env);
@@ -143,6 +158,16 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
     'set-cookie': sessionCookie(env.ISSUER, sessionId),
     'referrer-policy': 'no-referrer',
   });
+}
+
+/** Run a sign-in step, answering `503` with `Retry-After` when neither KV nor D1 could be used. Anything else throws on. */
+async function withStores(step: () => Promise<Response>): Promise<Response> {
+  try {
+    return await step();
+  } catch (error) {
+    if (error instanceof SessionStoreUnavailable) return storesUnavailable();
+    throw error;
+  }
 }
 
 /**
@@ -164,9 +189,9 @@ export async function handleConnect(request: Request, env: Env): Promise<Respons
       return withDashboardCors(request, textResponse(404, 'Not found'), env.ISSUER);
     }
     case '/connect/signin':
-      return handleSignIn(request, env);
+      return withStores(() => handleSignIn(request, env));
     case '/connect/callback':
-      return handleCallback(request, env);
+      return withStores(() => handleCallback(request, env));
     default:
       return textResponse(404, 'Not found');
   }
