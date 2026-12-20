@@ -306,6 +306,62 @@ describe('connect key surface', () => {
   });
 });
 
+describe('disconnect ends the session', () => {
+  /** AUTH as it really behaves: ending a session makes the id unknown at once. */
+  function envWithLiveSessions(accountId: number, live: Set<string>): Env {
+    return {
+      ...(TEST_ENV as unknown as Record<string, unknown>),
+      AUTH: {
+        validateConnectSession: async (id: string) => (live.has(id) ? { accountId } : null),
+        endConnectSession: async (id: string) => {
+          live.delete(id);
+        },
+      },
+    } as unknown as Env;
+  }
+
+  it('ends the session, so the old cookie value is 401 on /connect/state', async () => {
+    const accountId = await account();
+    const live = new Set([LIVE_SESSION]);
+    const env = envWithLiveSessions(accountId, live);
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(200);
+    expect((await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), env, CTX)).status).toBe(200);
+
+    const response = await worker.fetch(connectRequest('/connect/disconnect', LIVE_SESSION, 'POST'), env, CTX);
+    expect(response.status).toBe(200);
+    await expect(credentialCount(accountId)).resolves.toBe(0);
+
+    const after = await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), env, CTX);
+    expect(after.status).toBe(401);
+  });
+
+  it('stays 200 and clears the cookie when AUTH is down: the disconnect has already happened', async () => {
+    const accountId = await account();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX)).status).toBe(200);
+
+    const response = await worker.fetch(
+      connectRequest('/connect/disconnect', LIVE_SESSION, 'POST'),
+      envFor(
+        { accountId },
+        () => {},
+        {},
+        () => {
+          throw new Error('service binding unavailable');
+        },
+      ),
+      CTX,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ connected: false });
+    expect(response.headers.get('set-cookie')).toMatch(/Max-Age=0/i);
+    await expect(credentialCount(accountId)).resolves.toBe(0);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+});
+
 describe('sign out', () => {
   const OTHER_ORIGIN = 'https://evil.example';
 
