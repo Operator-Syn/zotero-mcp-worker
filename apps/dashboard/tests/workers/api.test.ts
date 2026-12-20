@@ -196,3 +196,131 @@ describe('what the client makes of the answers', () => {
     expect(JSON.stringify(submitted)).not.toContain(KEY);
   });
 });
+
+describe('the access token calls', () => {
+  const SECRET = 'zmcp_Zk9Qm2Xr7Lp4Vt8Nc3Hb6WqeAAAAAAAAAAAAAAAAAAA';
+  const ROW = {
+    id: '0123456789abcdef',
+    label: 'Claude Desktop',
+    createdAt: '2026-12-20T10:00:00.000Z',
+    lastUsedAt: null,
+  };
+
+  it('sends JSON with the cookie, no query string, and the label or id only in a POST body', async () => {
+    const { api, sent } = clientAnswering(() => Response.json({ error: 'x' }, { status: 500 }));
+    await api.listTokens();
+    await api.createToken('Claude Desktop');
+    await api.revokeToken('0123456789abcdef');
+
+    expect(sent.map((call) => `${call.init.method} ${call.url}`)).toEqual([
+      `GET ${MCP}/connect/tokens`,
+      `POST ${MCP}/connect/tokens/create`,
+      `POST ${MCP}/connect/tokens/revoke`,
+    ]);
+    expect(sent[1]?.init.body).toBe(JSON.stringify({ label: 'Claude Desktop' }));
+    expect(sent[2]?.init.body).toBe(JSON.stringify({ id: '0123456789abcdef' }));
+    for (const call of sent) {
+      expect(new URL(call.url).search, call.url).toBe('');
+      expect(call.init.credentials).toBe('include');
+      expect((call.init.headers as Record<string, string>).Accept).toBe('application/json');
+    }
+  });
+
+  it('reads a list, keeping only the four fields the server promises', async () => {
+    const { api } = clientAnswering(() =>
+      Response.json({
+        connected: true,
+        limit: 5,
+        tokens: [{ ...ROW, tokenHash: 'leaked', lastUsedAt: 1_800_000_000_000 }],
+      }),
+    );
+    await expect(api.listTokens()).resolves.toEqual({
+      kind: 'listed',
+      connected: true,
+      limit: 5,
+      tokens: [{ ...ROW, lastUsedAt: 1_800_000_000_000 }],
+    });
+  });
+
+  it('reads 401 as signed out and anything else, in the server’s words, as failed', async () => {
+    const out = clientAnswering(() => Response.json({ error: 'Sign in to continue.' }, { status: 401 }));
+    await expect(out.api.listTokens()).resolves.toEqual({ kind: 'signed-out', message: 'Sign in to continue.' });
+    await expect(out.api.createToken('x')).resolves.toEqual({ kind: 'signed-out', message: 'Sign in to continue.' });
+    await expect(out.api.revokeToken('0123456789abcdef')).resolves.toEqual({
+      kind: 'signed-out',
+      message: 'Sign in to continue.',
+    });
+
+    const down = clientAnswering(() =>
+      Response.json({ error: 'Sign-in is briefly unavailable. Try again in a few seconds.' }, { status: 503 }),
+    );
+    const words = 'Sign-in is briefly unavailable. Try again in a few seconds.';
+    await expect(down.api.listTokens()).resolves.toEqual({ kind: 'failed', message: words });
+    await expect(down.api.createToken('x')).resolves.toEqual({ kind: 'failed', message: words });
+    await expect(down.api.revokeToken('0123456789abcdef')).resolves.toEqual({ kind: 'failed', message: words });
+  });
+
+  it('reads a made token with its secret, and a refusal in the server’s words', async () => {
+    const made = clientAnswering(() => Response.json({ ...ROW, token: SECRET }, { status: 201 }));
+    await expect(made.api.createToken('Claude Desktop')).resolves.toEqual({
+      kind: 'created',
+      created: { ...ROW, token: SECRET },
+    });
+
+    for (const status of [400, 422]) {
+      const refused = clientAnswering(() => Response.json({ error: 'You already have 5 access tokens.' }, { status }));
+      await expect(refused.api.createToken('x')).resolves.toEqual({
+        kind: 'refused',
+        message: 'You already have 5 access tokens.',
+      });
+    }
+  });
+
+  it('does not call a made token made when the answer has no token in it', async () => {
+    const { api } = clientAnswering(() => Response.json(ROW, { status: 201 }));
+    await expect(api.createToken('x')).resolves.toEqual({
+      kind: 'failed',
+      message: 'The server answered, but not in a shape this page can read.',
+    });
+  });
+
+  it('says a list it cannot read is unreadable, not empty', async () => {
+    for (const body of [
+      {},
+      { connected: true, tokens: 'no', limit: 5 },
+      { connected: true, tokens: [{ id: 1 }], limit: 5 },
+    ]) {
+      const { api } = clientAnswering(() => Response.json(body));
+      await expect(api.listTokens()).resolves.toEqual({
+        kind: 'failed',
+        message: 'The server answered, but not in a shape this page can read.',
+      });
+    }
+  });
+
+  it('reads a revoke as done, as already gone on 404, and says so when the request never completed', async () => {
+    await expect(
+      clientAnswering(() => Response.json({ revoked: true })).api.revokeToken('0123456789abcdef'),
+    ).resolves.toEqual({
+      kind: 'revoked',
+    });
+    await expect(
+      clientAnswering(() => Response.json({ error: 'No such token.' }, { status: 404 })).api.revokeToken(
+        '0123456789abcdef',
+      ),
+    ).resolves.toEqual({ kind: 'gone', message: 'No such token.' });
+
+    const stub = {
+      api: createConnectApi(MCP, (async () => Promise.reject(new Error('offline'))) as unknown as typeof fetch),
+    };
+    await expect(stub.api.revokeToken('0123456789abcdef')).resolves.toEqual({
+      kind: 'failed',
+      message: 'The request did not complete, so it is not known whether the token was revoked. Reload to check.',
+    });
+    await expect(stub.api.createToken('x')).resolves.toMatchObject({ kind: 'failed' });
+    await expect(stub.api.listTokens()).resolves.toEqual({
+      kind: 'failed',
+      message: 'The server could not be reached.',
+    });
+  });
+});
