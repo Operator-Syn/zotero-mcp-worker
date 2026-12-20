@@ -10,29 +10,47 @@
  * `validateConnectSession` over the Service Binding.
  *
  * The Connect sign-in `state` remains HMAC-signed under the `connect_session`
- * purpose. It carries a nonce and an expiry, never an account id, and cannot be
- * confused with a session id: one is signed, the other is looked up.
+ * purpose. It names a random one-use id in `OAUTH_KV`, carries the Google nonce
+ * and an expiry, and never an account id. The browser that started the sign-in
+ * also holds a `connect_nonce` cookie; only its hash is stored with the state,
+ * so a state minted in one browser cannot be completed in another.
  *
- * An unknown, expired or malformed id is absent. There is no fallback to an
- * anonymous-but-allowed session.
+ * An unknown, expired, already-used or malformed id is absent. There is no
+ * fallback to an anonymous-but-allowed session.
  */
 
-import { encodeBase64url } from './base64url';
+import { decodeBase64url, encodeBase64url } from './base64url';
 import { signValue, verifyValue } from './state';
 
 export const CONNECT_SESSION_COOKIE = 'connect_session';
+export const CONNECT_NONCE_COOKIE = 'connect_nonce';
 export const CONNECT_SESSION_TTL_SECONDS = 30 * 60;
 export const CONNECT_STATE_TTL_SECONDS = 10 * 60;
 
 const SESSION_PREFIX = 'connect_session:';
+const STATE_PREFIX = 'connect_state:';
 const SESSION_ID = /^[A-Za-z0-9_-]{16,128}$/;
+const STATE_ID = /^[A-Za-z0-9_-]{16,128}$/;
+const encoder = new TextEncoder();
 
 /** The Google redirect carries this; it is not a session. */
 interface ConnectStatePayload {
+  /** Names `connect_state:<id>` in `OAUTH_KV`; the first callback consumes it. */
+  id: string;
+  /** Sent to Google; the ID token must echo it. */
   nonce: string;
   exp: number;
-  /** Where to send the browser after sign-in. Already allow-listed when signed; checked again on the way back. */
-  returnTo?: string;
+}
+
+/**
+ * The one-use record behind a signed state. It holds where to land and the hash
+ * of the browser nonce, never the nonce itself.
+ */
+interface ConnectStateRecord {
+  returnTo: string | null;
+  nonceHash: string;
+  /** Unix seconds. KV also expires the entry; this is the value a reader checks. */
+  expiresAt: number;
 }
 
 interface ConnectSessionRecord {
@@ -41,27 +59,102 @@ interface ConnectSessionRecord {
   expiresAt: number;
 }
 
-export async function signConnectState(
+/**
+ * A fresh signed state, its Google nonce, and the nonce the browser must send
+ * back. The KV record is one-use: the first callback deletes it, so a second
+ * callback carrying the same state finds nothing.
+ */
+export async function createConnectState(
+  kv: KVNamespace,
   secret: string,
   returnTo: string | null = null,
-): Promise<{ state: string; nonce: string }> {
-  const nonce = encodeBase64url(crypto.getRandomValues(new Uint8Array(16)));
+): Promise<{ state: string; nonce: string; browserNonce: string }> {
+  const id = randomToken(32);
+  const nonce = randomToken(16);
+  const browserNonce = randomToken(32);
+  const expiresAt = Math.floor(Date.now() / 1000) + CONNECT_STATE_TTL_SECONDS;
+  const record: ConnectStateRecord = {
+    returnTo,
+    nonceHash: encodeBase64url(await hashTokenBytes(browserNonce)),
+    expiresAt,
+  };
+  await kv.put(`${STATE_PREFIX}${id}`, JSON.stringify(record), { expirationTtl: CONNECT_STATE_TTL_SECONDS });
+
   const state = await signValue(secret, 'connect_session', {
+    id,
     nonce,
-    exp: Math.floor(Date.now() / 1000) + CONNECT_STATE_TTL_SECONDS,
-    ...(returnTo === null ? {} : { returnTo }),
+    exp: expiresAt,
   } satisfies ConnectStatePayload);
-  return { state, nonce };
+  return { state, nonce, browserNonce };
 }
 
-/** The nonce this sign-in generated and the return URL it carried, or null for anything that is not ours. */
-export async function verifyConnectState(
-  secret: string,
-  value: string,
-): Promise<{ nonce: string; returnTo: string | null } | null> {
+/** The id and Google nonce a signed state carries, or null for anything that is not ours. */
+export async function verifyConnectState(secret: string, value: string): Promise<{ id: string; nonce: string } | null> {
   const payload = await verifyValue<ConnectStatePayload>(secret, 'connect_session', value);
-  if (payload === null || typeof payload.nonce !== 'string' || payload.nonce.length === 0) return null;
-  return { nonce: payload.nonce, returnTo: typeof payload.returnTo === 'string' ? payload.returnTo : null };
+  if (payload === null) return null;
+  if (typeof payload.id !== 'string' || !STATE_ID.test(payload.id)) return null;
+  if (typeof payload.nonce !== 'string' || payload.nonce.length === 0) return null;
+  return { id: payload.id, nonce: payload.nonce };
+}
+
+/**
+ * The state's one-use record, removed before it is judged. A missing, expired or
+ * malformed record and a missing or foreign browser nonce are all null, so the
+ * caller refuses without an account write or a session.
+ */
+export async function consumeConnectState(
+  kv: KVNamespace,
+  id: string,
+  browserNonce: string | null,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<{ returnTo: string | null } | null> {
+  const key = `${STATE_PREFIX}${id}`;
+  const raw = await kv.get(key);
+  // Before anything is judged: a replay finds nothing, whatever else it carries.
+  await kv.delete(key);
+  if (raw === null) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+
+  const record = parsed as Record<string, unknown>;
+  const returnTo = record.returnTo;
+  if (returnTo !== null && typeof returnTo !== 'string') return null;
+  if (typeof record.nonceHash !== 'string' || record.nonceHash.length === 0) return null;
+  if (typeof record.expiresAt !== 'number' || !Number.isFinite(record.expiresAt)) return null;
+  if (record.expiresAt <= nowSeconds) return null;
+  if (browserNonce === null) return null;
+
+  let expected: Uint8Array;
+  try {
+    expected = decodeBase64url(record.nonceHash);
+  } catch {
+    return null;
+  }
+  const actual = await hashTokenBytes(browserNonce);
+  if (expected.byteLength !== actual.byteLength) return null;
+  if (!crypto.subtle.timingSafeEqual(expected, actual)) return null;
+
+  return { returnTo };
+}
+
+/**
+ * The cookie the sign-in sets so only the browser that minted the state can
+ * complete it. Host-only and scoped to `/connect`: the key endpoints never see
+ * it, and no sibling origin receives it.
+ */
+export function connectNonceCookie(value: string): string {
+  return `${CONNECT_NONCE_COOKIE}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/connect; Max-Age=${CONNECT_STATE_TTL_SECONDS}`;
+}
+
+/** The browser nonce this request carries, or null. Its hash, never the value, is in the state record. */
+export function connectNonce(request: Request): string | null {
+  return readCookie(request.headers.get('cookie'), CONNECT_NONCE_COOKIE);
 }
 
 /** A fresh opaque session id, stored with the account it names for thirty minutes. */
@@ -114,6 +207,14 @@ export function sessionCookie(issuer: string, value: string): string {
 /** The session id this request carries, or null. Not an account id; not trusted by itself. */
 export function connectSessionId(request: Request): string | null {
   return readCookie(request.headers.get('cookie'), CONNECT_SESSION_COOKIE);
+}
+
+function randomToken(bytes: number): string {
+  return encodeBase64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+async function hashTokenBytes(value: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)));
 }
 
 function cookieDomain(issuer: string): string {

@@ -15,11 +15,14 @@
 import { AccountsRepository, dashboardPreflight, dashboardReturnUrl, withDashboardCors } from '@zmcp/core';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
 import {
+  connectNonce,
+  connectNonceCookie,
   connectSessionAccountId,
   connectSessionId,
+  consumeConnectState,
   createConnectSession,
+  createConnectState,
   sessionCookie,
-  signConnectState,
   verifyConnectState,
 } from './session';
 
@@ -67,7 +70,7 @@ async function handleSignIn(request: Request, env: Env): Promise<Response> {
   // rejected, so a stale or hostile link still signs the person in and lands them on `/connect`. Following an
   // arbitrary URL here would make this route an open redirect behind a real Google sign-in.
   const returnTo = dashboardReturnUrl(new URL(request.url).searchParams.get('return'), env.ISSUER);
-  const { state, nonce } = await signConnectState(sessionSecret(env), returnTo);
+  const { state, nonce, browserNonce } = await createConnectState(env.OAUTH_KV, sessionSecret(env), returnTo);
   return redirect(
     googleAuthorizeUrl({
       clientId: env.GOOGLE_CLIENT_ID,
@@ -75,6 +78,7 @@ async function handleSignIn(request: Request, env: Env): Promise<Response> {
       state,
       nonce,
     }),
+    { 'set-cookie': connectNonceCookie(browserNonce) },
   );
 }
 
@@ -87,7 +91,11 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
 
   const verified = await verifyConnectState(sessionSecret(env), stateParam);
   if (verified === null) return textResponse(400, 'This sign-in could not be verified. Start again.');
-  const { nonce } = verified;
+
+  // One use and one browser: the record is deleted before anything else, and only the browser
+  // holding the matching `connect_nonce` cookie gets past this point. A replay or another browser finds nothing.
+  const consumed = await consumeConnectState(env.OAUTH_KV, verified.id, connectNonce(request));
+  if (consumed === null) return textResponse(400, 'This sign-in could not be verified. Start again.');
 
   if (url.searchParams.has('error')) return textResponse(400, 'Sign-in was cancelled.');
 
@@ -105,7 +113,7 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
     identity = await verifyGoogleIdToken({
       idToken,
       clientId: env.GOOGLE_CLIENT_ID,
-      nonce,
+      nonce: verified.nonce,
     });
   } catch (error) {
     if (error instanceof GoogleAuthError) return textResponse(400, error.message);
@@ -119,8 +127,9 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
   });
 
   const sessionId = await createConnectSession(env.OAUTH_KV, account.id);
-  // Checked again: the state is signed, but the allow-list is what authorizes a redirect, not the signature.
-  const destination = dashboardReturnUrl(verified.returnTo, env.ISSUER) ?? new URL('/connect', env.ISSUER).toString();
+  // Checked again: the record was written after allow-listing, but it is the allow-list, not the signature,
+  // that authorizes a redirect.
+  const destination = dashboardReturnUrl(consumed.returnTo, env.ISSUER) ?? new URL('/connect', env.ISSUER).toString();
   return redirect(destination, {
     'set-cookie': sessionCookie(env.ISSUER, sessionId),
     'referrer-policy': 'no-referrer',
