@@ -82,14 +82,126 @@ export interface CreateTenantTokenInput {
 /**
  * The usage day boundary, in minutes east of UTC. Zero means the counter rolls
  * over at 00:00 UTC. This constant is the only place the boundary is decided;
- * `usageDay()` is the only place a date becomes a counter key.
+ * `usageDay()` is the only place a date becomes a counter key, and
+ * `usageReset()` derives the reset instant from that same key.
  */
 export const USAGE_DAY_OFFSET_MINUTES = 0;
 
-/** The `usage_daily.day` key for an instant: `YYYY-MM-DD` at the configured boundary. */
-export function usageDay(now: Date = new Date()): string {
+/**
+ * The `usage_daily.day` key for an instant: `YYYY-MM-DD` at the configured
+ * boundary. The optional offset lets a test prove a boundary other than UTC
+ * without editing the constant; production omits it and uses the default.
+ */
+export function usageDay(now: Date = new Date(), offsetMinutes: number = USAGE_DAY_OFFSET_MINUTES): string {
   if (Number.isNaN(now.getTime())) throw new Error('usageDay: invalid date');
-  return new Date(now.getTime() + USAGE_DAY_OFFSET_MINUTES * 60_000).toISOString().slice(0, 10);
+  return new Date(now.getTime() + offsetMinutes * 60_000).toISOString().slice(0, 10);
+}
+
+/**
+ * The instant the current counter day ends: the next day boundary after `now`.
+ * Derived from `usageDay()` and the same offset constant, so moving the
+ * boundary moves the reset instant with it. Never `now + 24h`, which drifts
+ * and is not a day boundary at all.
+ */
+export function usageReset(now: Date = new Date(), offsetMinutes: number = USAGE_DAY_OFFSET_MINUTES): Date {
+  const [year, month, day] = usageDay(now, offsetMinutes).split('-').map(Number);
+  if (year === undefined || month === undefined || day === undefined) {
+    throw new Error('usageReset: usageDay returned an unreadable key');
+  }
+  return new Date(Date.UTC(year, month - 1, day + 1) - offsetMinutes * 60_000);
+}
+
+/**
+ * The kinds of metered work. A read — and every admitted tool call that is not
+ * a render — costs one read-equivalent. A render costs
+ * `USAGE_RENDER_WEIGHT`, because the renderer is single-flight on one host and
+ * is the scarce resource, not the Zotero API calls.
+ */
+export type UsageKind = 'read' | 'render';
+
+export const USAGE_READ_WEIGHT = 1;
+/** 10,000 read-equivalents / 500 renders per day. */
+export const USAGE_RENDER_WEIGHT = 20;
+/** The per-tenant daily budget, in read-equivalents: 10,000 reads or 500 renders. */
+export const USAGE_DAILY_CAP = 10_000;
+
+/** What one unit of each kind costs, in read-equivalents. */
+export const USAGE_WEIGHTS = {
+  read: USAGE_READ_WEIGHT,
+  render: USAGE_RENDER_WEIGHT,
+} as const satisfies Record<UsageKind, number>;
+
+/**
+ * The `usage_daily.day` key for one kind. Reads keep the plain day key the
+ * schema always wrote; every other kind suffixes the same day with `:<kind>`,
+ * so two independent counters share the table's existing `(tenant_id, day)`
+ * primary key without a migration. Both roll at the same boundary because the
+ * date prefix is still `usageDay()`.
+ */
+export function usageCounterKey(now: Date, kind: UsageKind, offsetMinutes: number = USAGE_DAY_OFFSET_MINUTES): string {
+  const day = usageDay(now, offsetMinutes);
+  return kind === 'read' ? day : `${day}:${kind}`;
+}
+
+export interface UsageAllowed {
+  allowed: true;
+  kind: UsageKind;
+  /** The counter after this charge, in read-equivalents. */
+  used: number;
+  /** The per-tenant daily cap, in read-equivalents. */
+  limit: number;
+  /** ISO instant of the next day boundary, when this counter resets to zero. */
+  resetAt: string;
+}
+
+export interface UsageRefused {
+  allowed: false;
+  kind: UsageKind;
+  /** What the refused request would have cost, in read-equivalents. */
+  weight: number;
+  limit: number;
+  resetAt: string;
+  /** Whole seconds until `resetAt`; the `Retry-After` value. */
+  retryAfterSeconds: number;
+}
+
+export type UsageDecision = UsageAllowed | UsageRefused;
+
+/**
+ * Consume one request's daily budget for `tenantId`.
+ *
+ * The charge is one atomic statement: the row is inserted or incremented only
+ * while the resulting total stays at or under the cap, so a refusal leaves the
+ * counter where it was and two concurrent requests cannot both take the last
+ * unit. A refusal carries the next boundary, never an estimate.
+ *
+ * This is the only cap check. A caller consumes once, where the request is
+ * admitted, before a tool runs. The deployment credential path has no tenant
+ * and does not call this at all — that is a decision, documented in the Worker.
+ */
+export async function consumeUsage(
+  db: D1Database,
+  tenantId: string,
+  kind: UsageKind,
+  now: Date,
+): Promise<UsageDecision> {
+  const weight = USAGE_WEIGHTS[kind];
+  const resetAt = usageReset(now).toISOString();
+  const row = await db
+    .prepare(SQL.consumeUsage)
+    .bind(tenantId, usageCounterKey(now, kind), weight, USAGE_DAILY_CAP)
+    .first<{ weight: number }>();
+  if (row === null) {
+    return {
+      allowed: false,
+      kind,
+      weight,
+      limit: USAGE_DAILY_CAP,
+      resetAt,
+      retryAfterSeconds: Math.ceil((Date.parse(resetAt) - now.getTime()) / 1000),
+    };
+  }
+  return { allowed: true, kind, used: row.weight, limit: USAGE_DAILY_CAP, resetAt };
 }
 
 /** Every SQL string this module issues. Exported for the injection test. */
@@ -158,6 +270,14 @@ export const SQL = {
     SELECT weight
     FROM usage_daily
     WHERE tenant_id = ? AND day = ?
+  `,
+  consumeUsage: `
+    INSERT INTO usage_daily (tenant_id, day, weight)
+    VALUES (?, ?, ?)
+    ON CONFLICT (tenant_id, day) DO UPDATE
+    SET weight = usage_daily.weight + excluded.weight
+    WHERE usage_daily.weight + excluded.weight <= ?
+    RETURNING weight
   `,
 } as const;
 
@@ -327,19 +447,27 @@ export class TenantsRepository {
     return row === null ? null : { tokenHash: row.token_hash, tenant: toTenant(row) };
   }
 
-  /** Adds `weight` to the tenant's counter for the configured day; returns the new total. */
-  async incrementUsage(tenantId: string, weight = 1, now: Date = new Date()): Promise<number> {
+  /** Adds `weight` to the tenant's counter for one kind; returns the new total. */
+  async incrementUsage(
+    tenantId: string,
+    weight = 1,
+    now: Date = new Date(),
+    kind: UsageKind = 'read',
+  ): Promise<number> {
     const row = await this.db
       .prepare(SQL.incrementUsage)
-      .bind(tenantId, usageDay(now), weight)
+      .bind(tenantId, usageCounterKey(now, kind), weight)
       .first<{ weight: number }>();
     if (row === null) throw new Error('usage_daily: increment returned no row');
     return row.weight;
   }
 
-  /** The tenant's counter for the configured day; zero when it has not been touched. */
-  async getUsage(tenantId: string, now: Date = new Date()): Promise<number> {
-    const row = await this.db.prepare(SQL.getUsage).bind(tenantId, usageDay(now)).first<{ weight: number }>();
+  /** The tenant's counter for one kind on the configured day; zero when untouched. */
+  async getUsage(tenantId: string, now: Date = new Date(), kind: UsageKind = 'read'): Promise<number> {
+    const row = await this.db
+      .prepare(SQL.getUsage)
+      .bind(tenantId, usageCounterKey(now, kind))
+      .first<{ weight: number }>();
     return row?.weight ?? 0;
   }
 }

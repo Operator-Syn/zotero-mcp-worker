@@ -1,0 +1,61 @@
+# Daily caps: the `429` a tenant receives
+
+`packages/core/docs/03-daily-caps.md` owns the counter, the weights and the
+reset instant. This page owns what a client sees and where the charge happens in
+the Worker.
+
+## Where the charge happens
+
+`apps/mcp/src/principal.ts` — `continueWithTenant`, after the identity, key and
+tenant write-policy checks have passed and **before** `tenantReach` and before
+`handleMcpPost` dispatches anything. Concretely, for one POST:
+
+1. an OAuth or tenant token resolves to one tenant;
+2. its credential decrypts and the tenant's own write policy allows the call;
+3. the request's tool calls are known and at least one names a real tool;
+4. `consumeUsage(env.DB, tenant.id, kind, now)` charges it;
+5. only then does the reachable set load and the tool run.
+
+A request containing `zotero_pdf_pages` is charged the **render** weight (20
+read-equivalents); every other admitted tool call is charged one **read**. A
+request that names no tool (`initialize`, `tools/list`, `ping`) costs nothing.
+Batches are charged once per request, by kind; a batch that includes a render is
+a render charge. A tool handler never calls the counter, so the weight cannot be
+taken twice.
+
+This ordering is what makes a refusal free: a capped call performs no Zotero
+request and never reaches the renderer. `apps/mcp/tests/gate.test.ts` sends a
+capped read and a capped render with a `fetch` stub that throws on any call, and
+asserts zero upstream calls.
+
+## The refusal
+
+Status `429`. The body extends the Worker's existing policy shape rather than
+inventing a second one:
+
+```json
+{
+  "error": "Daily usage cap reached for read work; it resets at 2026-12-21T00:00:00.000Z.",
+  "resetAt": "2026-12-21T00:00:00.000Z"
+}
+```
+
+`resetAt` is the machine-readable instant, `error` is the sentence a client can
+display, and the `Retry-After` header carries the same instant in whole seconds
+(`86400` for a full day). Both come from `consumeUsage`; the Worker does not
+compute a second reset time.
+
+## The tenant-only boundary
+
+A request authenticated by the deployment's `MCP_AUTH_TOKEN` has **no tenant**
+and is not capped. That is deliberate: the token is the operator's own key, and
+a counter mis-set for a customer must not be able to shut the deployment down.
+`apps/mcp/tests/gate.test.ts` puts a tenant at its ceiling and then drives a
+tool call with the operator token; it succeeds. Only the tenant paths
+(`TENANCY_MODE=on`, a tenant token or an OAuth subject) are charged.
+
+## Tests
+
+- `packages/core/tests/usage.test.ts` — the counter and reset (in `@zmcp/core`).
+- `apps/mcp/tests/gate.test.ts` — the `429` shape, the render kind, no upstream
+  call on refusal, and the uncapped operator path.
