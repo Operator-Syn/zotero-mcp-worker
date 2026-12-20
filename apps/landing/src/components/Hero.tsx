@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CLAIMS, type MarginClaim } from '~/content/demo';
+import { useInView } from '~/hooks/useInView';
 import { usePrefersReducedMotion } from '~/hooks/usePrefersReducedMotion';
 import { InterestForm } from './InterestForm';
 import { ArrowMark, BurstMark, CircleMark, CoffeeRing, PaperClip, SpiralMark, SquiggleMark, TickMark } from './marks';
@@ -81,6 +82,7 @@ function Footnote({ claim, number, resolved }: { claim: MarginClaim; number: num
 /** The first viewport: a thesis page handed back with questions in the margin, and the pitch beside it. */
 export function Hero() {
   const reduced = usePrefersReducedMotion();
+  const { ref: sectionRef, inView } = useInView<HTMLElement>({ rootMargin: '0px', threshold: 0.15 });
   const [resolved, setResolved] = useState<ReadonlySet<string>>(() => new Set());
   const touched = useRef(false);
 
@@ -89,21 +91,29 @@ export function Hero() {
     setResolved((previous) => new Set(previous).add(id));
   }, []);
 
+  // The draft goes back to unsourced once it has fully left the screen, so scrolling back up replays the moment.
+  useEffect(() => {
+    if (inView) return;
+    touched.current = false;
+    setResolved((previous) => (previous.size === 0 ? previous : new Set()));
+  }, [inView]);
+
   // One authored moment: the first note answers itself, so a visitor sees what pressing does.
   useEffect(() => {
-    if (reduced) return undefined;
+    if (reduced || !inView) return undefined;
     const first = CLAIMS[0];
     if (first === undefined) return undefined;
     const timer = window.setTimeout(() => {
       if (!touched.current) setResolved((previous) => new Set(previous).add(first.id));
     }, AUTO_RESOLVE_MS);
     return () => window.clearTimeout(timer);
-  }, [reduced]);
+  }, [reduced, inView]);
 
   const unsourced = CLAIMS.length - resolved.size;
 
   return (
     <section
+      ref={sectionRef}
       id="draft"
       aria-labelledby="hero-title"
       className="relative mx-auto max-w-[88rem] px-5 pb-16 pt-10 lg:px-10 lg:pb-24 lg:pt-14"

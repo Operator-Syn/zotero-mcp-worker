@@ -402,7 +402,9 @@
     right: 0;
   }
 
-  /* A folder tab for the section nav. */
+  /* A folder tab. Every tab ends on the same baseline: an inactive one is shorter, the active one stands taller.
+     Never translate a tab down to look inactive: a translate does not move the layout box, so the tab's bottom
+     overhangs the rule it should sit on and floats over the page below. The parent aligns bottoms (items-end). */
   .folder-tab {
     position: relative;
     padding: 0.35rem 1.1rem 0.45rem;
@@ -414,15 +416,14 @@
     border-radius: 0.7rem 0.7rem 0 0;
     border: 1px solid var(--color-manila-deep);
     border-bottom: 0;
-    translate: 0 0.35rem;
     transition:
-      translate 300ms var(--ease-out-expo),
+      padding-top 300ms var(--ease-out-expo),
       background-color 300ms ease;
   }
   .folder-tab:hover,
   .folder-tab[aria-current="true"],
   .folder-tab[aria-pressed="true"] {
-    translate: 0 0;
+    padding-top: 0.7rem;
     background: #f0d894;
   }
 

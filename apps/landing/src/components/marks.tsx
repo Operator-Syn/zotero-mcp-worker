@@ -12,7 +12,7 @@ interface DoodleProps {
   readonly children: ReactNode;
 }
 
-/** A pen stroke that draws itself once it scrolls into view. Decorative, so it is hidden from assistive tech. */
+/** A pen stroke that draws itself each time it scrolls into view. Decorative, so it is hidden from assistive tech. */
 function Doodle({ viewBox, className, delay = 0, strokeWidth = 3.2, stretch = false, children }: DoodleProps) {
   const { ref, inView } = useInView<SVGSVGElement>({ threshold: 0.25 });
   return (

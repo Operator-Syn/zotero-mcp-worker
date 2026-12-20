@@ -61,7 +61,7 @@ export function ToolsCited() {
               </p>
             </div>
 
-            <fieldset className="flex items-center gap-2 border-0 p-0">
+            <fieldset className="flex items-end gap-2 border-0 p-0">
               <legend className="sr-only">Show tools</legend>
               {FILTERS.map(({ id, label, count }) => (
                 <button
