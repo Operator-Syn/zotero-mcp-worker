@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ConnectPage } from '~/components/ConnectPage';
 import { createConnectApi } from '~/lib/api';
 import { NO_SCRIPT_CSS } from '~/lib/noScript';
-import { PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
+import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
 /**
  * The page as the Worker serves it, rendered in workerd before any script runs. This is all a visitor with script off
@@ -18,6 +18,7 @@ const html = renderToString(
   <ConnectPage
     api={createConnectApi(PRODUCTION_ORIGINS.mcp, neverCalled)}
     signInHref={signInUrl(PRODUCTION_ORIGINS)}
+    mcpAddress={mcpEndpoint(PRODUCTION_ORIGINS)}
   />,
 );
 

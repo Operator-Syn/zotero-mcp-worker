@@ -5,6 +5,7 @@ import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/p
 import { Colophon } from './Colophon';
 import { Masthead } from './Masthead';
 import { DashMark, SquiggleMark, TickMark } from './marks';
+import { NextSteps } from './NextSteps';
 import { Sheet } from './Sheet';
 
 type FormStatus =
@@ -59,6 +60,8 @@ interface ConnectPageProps {
   readonly api: ConnectApi;
   /** Where "Sign in with Google" goes. */
   readonly signInHref: string;
+  /** The MCP address a connected person gives their assistant. */
+  readonly mcpAddress: string;
 }
 
 /**
@@ -69,7 +72,7 @@ interface ConnectPageProps {
  * "checking", so they agree; the form is never in the server's HTML, which is also what keeps a key from ever being
  * submitted by a browser that has not run this script (an unhandled form would put it in a URL).
  */
-export function ConnectPage({ api, signInHref }: ConnectPageProps) {
+export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
   const [view, setView] = useState<View>({ phase: 'checking' });
   const [notice, setNotice] = useState<string | null>(null);
   const [signOut, setSignOut] = useState<SignOutStatus>(IDLE_SIGN_OUT);
@@ -176,6 +179,7 @@ export function ConnectPage({ api, signInHref }: ConnectPageProps) {
             {view.phase === 'connected' && (
               <Connected
                 account={view.account}
+                mcpAddress={mcpAddress}
                 disconnect={view.disconnect}
                 onAsk={() => setDisconnect({ status: 'confirming' })}
                 onCancel={() => setDisconnect(IDLE_DISCONNECT)}
@@ -357,13 +361,14 @@ function NoKey({ form, onSubmit }: { readonly form: FormStatus; readonly onSubmi
 
 interface ConnectedProps {
   readonly account: Account;
+  readonly mcpAddress: string;
   readonly disconnect: DisconnectStatus;
   readonly onAsk: () => void;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }
 
-function Connected({ account, disconnect, onAsk, onCancel, onConfirm }: ConnectedProps) {
+function Connected({ account, mcpAddress, disconnect, onAsk, onCancel, onConfirm }: ConnectedProps) {
   const working = disconnect.status === 'working';
   return (
     <>
@@ -432,6 +437,8 @@ function Connected({ account, disconnect, onAsk, onCancel, onConfirm }: Connecte
           )}
         </section>
       )}
+
+      {account.permissions !== null && account.error === null && <NextSteps address={mcpAddress} />}
 
       <div className="mt-10 border-t-2 border-dashed border-ink/30 pt-6">
         {disconnect.status === 'confirming' || disconnect.status === 'working' || disconnect.status === 'failed' ? (
