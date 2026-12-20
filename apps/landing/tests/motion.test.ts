@@ -79,4 +79,36 @@ describe('the fallbacks the speed depends on', () => {
     const lifted = /\[data-reveal\]\{([^}]*)\}/.exec(NO_SCRIPT_CSS)?.[1] ?? '';
     for (const property of properties) expect(lifted, property).toContain(`${property}:`);
   });
+
+  it("turns motion off through two blocks that hold identical rules: the system request and the visitor's own off", () => {
+    const media = css.indexOf('@media (prefers-reduced-motion: reduce) {');
+    const mediaBody = css.slice(
+      media + '@media (prefers-reduced-motion: reduce) {'.length,
+      css.indexOf('\n}\n', media),
+    );
+    const offStart = css.indexOf('html[data-motion="off"] {', media);
+    const offBody = css.slice(offStart);
+    // Strip the selector prefixes and the indent the media query adds, then the rules must be the same text.
+    const normalise = (text: string) =>
+      text
+        .replaceAll('html:not([data-motion="on"])', 'ROOT')
+        .replaceAll('html[data-motion="off"]', 'ROOT')
+        .replaceAll(/^ {2}/gm, '')
+        .replaceAll(/\s+/g, ' ')
+        .trim();
+    expect(normalise(offBody)).toBe(normalise(mediaBody));
+    expect(normalise(mediaBody)).toContain('ROOT [data-reveal]');
+  });
+
+  it("never zeroes motion unconditionally: every reset sits behind the system request or the visitor's off", () => {
+    const outside = css.slice(0, css.indexOf('@media (prefers-reduced-motion: reduce) {'));
+    expect(outside).not.toContain('animation-duration: 0.01ms');
+    expect(outside).not.toContain('transition-duration: 0.01ms');
+  });
+
+  it('lets a visitor who chose on override the system: the media block excludes data-motion="on"', () => {
+    const media = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce) {'));
+    expect(media).toContain('html:not([data-motion="on"])');
+    expect(media).not.toMatch(/\n {2}(\[data-reveal\]|\.tilt-3d|\*)/);
+  });
 });

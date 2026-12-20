@@ -1,5 +1,6 @@
 import { PRODUCT_NAME } from '~/content/site';
 import { InterestForm } from './InterestForm';
+import { MotionToggle } from './MotionToggle';
 import { ArrowMark, BurstMark, SquiggleMark, TickMark } from './marks';
 import { Reveal } from './Reveal';
 import { Sheet } from './Sheet';
@@ -77,9 +78,12 @@ export function Submit() {
 export function Colophon() {
   return (
     <footer className="mx-auto max-w-[88rem] px-5 pb-14 pt-4 lg:px-10">
-      <p className="border-t-2 border-dashed border-ink/30 pt-6 text-[0.85rem] leading-relaxed text-ink-soft">
-        {PRODUCT_NAME} is not affiliated with Zotero. Every library, reference and item in the demos is made up.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4 border-t-2 border-dashed border-ink/30 pt-6">
+        <p className="text-[0.85rem] leading-relaxed text-ink-soft">
+          {PRODUCT_NAME} is not affiliated with Zotero. Every library, reference and item in the demos is made up.
+        </p>
+        <MotionToggle />
+      </div>
     </footer>
   );
 }

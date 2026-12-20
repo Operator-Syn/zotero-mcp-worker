@@ -526,13 +526,16 @@
   }
 }
 
+/* Motion is on by default. Under a system request for less it is off until the visitor turns it back on
+   (html[data-motion="on"], set by the toggle); a visitor's own "off" (html[data-motion="off"]) applies the same rules
+   whatever the system says. The two blocks must stay identical; tests/motion.test.ts compares them. */
 @media (prefers-reduced-motion: reduce) {
-  html {
+  html:not([data-motion="on"]) {
     scroll-behavior: auto;
   }
-  *,
-  *::before,
-  *::after {
+  html:not([data-motion="on"]) *,
+  html:not([data-motion="on"]) *::before,
+  html:not([data-motion="on"]) *::after {
     /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
     animation-duration: 0.01ms !important;
     /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
@@ -544,19 +547,52 @@
     /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
     transition-delay: 0ms !important;
   }
-  [data-reveal] {
+  html:not([data-motion="on"]) [data-reveal] {
     opacity: 1;
     translate: none;
     rotate: none;
     scale: none;
   }
-  .tilt-3d {
+  html:not([data-motion="on"]) .tilt-3d {
     transform: none;
   }
-  [data-draw] path,
-  [data-draw] ellipse,
-  [data-draw] line,
-  [data-draw] polyline {
+  html:not([data-motion="on"]) [data-draw] path,
+  html:not([data-motion="on"]) [data-draw] ellipse,
+  html:not([data-motion="on"]) [data-draw] line,
+  html:not([data-motion="on"]) [data-draw] polyline {
     stroke-dashoffset: 0;
   }
+}
+
+html[data-motion="off"] {
+  scroll-behavior: auto;
+}
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  animation-duration: 0.01ms !important;
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  animation-iteration-count: 1 !important;
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  animation-delay: 0ms !important;
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  transition-duration: 0.01ms !important;
+  /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion reset has to beat every utility class */
+  transition-delay: 0ms !important;
+}
+html[data-motion="off"] [data-reveal] {
+  opacity: 1;
+  translate: none;
+  rotate: none;
+  scale: none;
+}
+html[data-motion="off"] .tilt-3d {
+  transform: none;
+}
+html[data-motion="off"] [data-draw] path,
+html[data-motion="off"] [data-draw] ellipse,
+html[data-motion="off"] [data-draw] line,
+html[data-motion="off"] [data-draw] polyline {
+  stroke-dashoffset: 0;
 }
