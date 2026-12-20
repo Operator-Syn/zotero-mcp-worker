@@ -19,6 +19,7 @@
 
 import {
   ACCESS_TOKEN_LIMIT,
+  AdmissionRepository,
   type AuditAction,
   AuditRepository,
   allowedDashboardOrigin,
@@ -43,7 +44,7 @@ import {
   withDashboardCors,
 } from '@zmcp/core';
 import { accessToken, createInvoice, PayPalError, readInvoice, recipientViewUrl, sendInvoice } from './paypal';
-import { parseKeyring, sha256Hex } from './principal';
+import { admissionRefused, parseKeyring, sha256Hex } from './principal';
 import { deleteTenantCopies, tenantNamespace } from './retention';
 
 const ZOTERO_API = 'https://api.zotero.org';
@@ -343,13 +344,33 @@ async function tenantForAccount(db: D1Database, accountId: number): Promise<Tena
   return new TenantsRepository(db).getTenant(row.id);
 }
 
+/**
+ * The id this account's tenant has, or will have. Admission is keyed on it
+ * before the row exists, so an unadmitted person's first key paste is refused
+ * without creating a tenant: the operator admits the id `admit.mjs` derives from
+ * the account's email, and `ensureTenant` creates the row after that.
+ */
+function tenantIdForAccount(accountId: number): string {
+  return `acct_${accountId}`;
+}
+
+/**
+ * The id admission is keyed on: the tenant this account already has, or the id
+ * `ensureTenant` will create. Read-only, so an unadmitted first paste creates no
+ * tenant row; a hand-provisioned tenant keeps the id it was given.
+ */
+async function admissionTarget(env: Env, accountId: number): Promise<string> {
+  const existing = await tenantForAccount(env.DB, accountId);
+  return existing?.id ?? tenantIdForAccount(accountId);
+}
+
 async function ensureTenant(env: Env, accountId: number): Promise<Tenant> {
   const existing = await tenantForAccount(env.DB, accountId);
   if (existing !== null) return existing;
 
   const repository = new TenantsRepository(env.DB);
   try {
-    return await repository.createTenant({ id: `acct_${accountId}`, accountId });
+    return await repository.createTenant({ id: tenantIdForAccount(accountId), accountId });
   } catch (error) {
     const raced = await tenantForAccount(env.DB, accountId);
     if (raced !== null) return raced;
@@ -416,6 +437,12 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
 
+  // Checked on the id the tenant would have, so an unadmitted paste creates no
+  // tenant row at all. Nothing below this point -- no Zotero validation, no
+  // encryption, no store -- runs for a tenant that is not in the beta.
+  const notInBeta = await admissionRefused(env, await admissionTarget(env, accountId));
+  if (notInBeta !== null) return notInBeta;
+
   let body: unknown;
   try {
     body = await request.json();
@@ -448,7 +475,10 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
     return json({ error: 'Key storage is not configured.' }, 500);
   }
 
+  // The row is created only for a key that passed every check: a rejected key
+  // stores no tenant, exactly as before admission existed.
   const tenant = await ensureTenant(env, accountId);
+
   // Whether a credential row already exists decides the audit action, so it is read
   // before `replaceCredential` deletes the old row. `getCredential`, not
   // `getActiveCredential`: the gate revokes a credential at Zotero's 401/403 without
@@ -474,11 +504,14 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
 
   const tenant = await tenantForAccount(env.DB, accountId);
-  if (tenant === null) return json({ connected: false, permissions: null, libraries: [] });
+  // The one route that answers an unadmitted account instead of refusing it:
+  // this is how the person learns they are waiting rather than broken.
+  const admitted = tenant !== null && (await new AdmissionRepository(env.DB).isAdmitted(tenant.id));
+  if (tenant === null) return json({ connected: false, admitted, permissions: null, libraries: [] });
 
   const repository = new TenantsRepository(env.DB);
   const credential = await repository.getActiveCredential(tenant.id);
-  if (credential === null) return json({ connected: false, permissions: null, libraries: [] });
+  if (credential === null) return json({ connected: false, admitted, permissions: null, libraries: [] });
 
   // The warning is read, not re-derived from Zotero: the grants were recorded
   // when the key was accepted, so a reload repeats the same alarm.
@@ -502,6 +535,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   if (!decrypted.ok) {
     return json({
       connected: true,
+      admitted,
       zoteroUserId: credential.zoteroUserId,
       permissions: storedSummary,
       libraries: [],
@@ -514,6 +548,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
     if (lookup.kind === 'rejected') {
       return json({
         connected: true,
+        admitted,
         zoteroUserId: credential.zoteroUserId,
         permissions: storedSummary,
         libraries: [],
@@ -528,6 +563,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
 
   return json({
     connected: true,
+    admitted,
     zoteroUserId: lookup.userID,
     permissions: storedSummary ?? summarizePermissions(lookup.permissions),
     libraries: librariesFrom(lookup.permissions, lookup.userID, lookup.username, groups),
@@ -554,6 +590,11 @@ async function handleUsage(request: Request, env: Env): Promise<Response> {
 
   const tenant = await tenantForAccount(env.DB, accountId);
   if (tenant === null) return json({ error: 'No Zotero key is connected, so there is no usage to show.' }, 404);
+
+  // Refused before the meter is read: an unadmitted account has no allowance to
+  // show, and answering numbers would give it a number to spend against.
+  const notInBeta = await admissionRefused(env, tenant.id);
+  if (notInBeta !== null) return notInBeta;
 
   const now = new Date();
   const limit = effectiveLimits(tenant.boostUntil, now).dailyCap;
@@ -644,6 +685,12 @@ async function handleTokenCreate(request: Request, env: Env): Promise<Response> 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
 
+  const tenant = await tenantForAccount(env.DB, accountId);
+  if (tenant !== null) {
+    const notInBeta = await admissionRefused(env, tenant.id);
+    if (notInBeta !== null) return notInBeta;
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -655,7 +702,6 @@ async function handleTokenCreate(request: Request, env: Env): Promise<Response> 
     return json({ error: `Give the token a label of one to ${ACCESS_TOKEN_LABEL_MAX} characters.` }, 400);
   }
 
-  const tenant = await tenantForAccount(env.DB, accountId);
   const repository = new TenantsRepository(env.DB);
   if (tenant === null || (await repository.getActiveCredential(tenant.id)) === null) {
     return json({ error: 'Connect a Zotero key first.' }, 422);
@@ -681,6 +727,11 @@ async function handleTokenRevoke(request: Request, env: Env): Promise<Response> 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
 
+  const tenant = await tenantForAccount(env.DB, accountId);
+  if (tenant === null) return json({ error: 'No such token.' }, 404);
+  const notInBeta = await admissionRefused(env, tenant.id);
+  if (notInBeta !== null) return notInBeta;
+
   let body: unknown;
   try {
     body = await request.json();
@@ -692,8 +743,7 @@ async function handleTokenRevoke(request: Request, env: Env): Promise<Response> 
     return json({ error: 'Send a JSON object with an "id" field.' }, 400);
   }
 
-  const tenant = await tenantForAccount(env.DB, accountId);
-  if (tenant === null || !(await new TenantsRepository(env.DB).revokeAccessToken(tenant.id, id))) {
+  if (!(await new TenantsRepository(env.DB).revokeAccessToken(tenant.id, id))) {
     return json({ error: 'No such token.' }, 404);
   }
   return json({ revoked: true });
@@ -720,6 +770,12 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
 
+  // An unadmitted tenant neither donates nor is invoiced, and the refusal comes
+  // before the tenant row exists: the row is what an admission lets in, not a
+  // side effect of signing in.
+  const notInBeta = await admissionRefused(env, await admissionTarget(env, accountId));
+  if (notInBeta !== null) return notInBeta;
+
   let body: unknown;
   try {
     body = await request.json();
@@ -739,6 +795,8 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
     );
   }
 
+  // Created only after the request is one this route will act on: an invalid
+  // amount stores no tenant.
   const tenant = await ensureTenant(env, accountId);
   const account = await env.DB.prepare(ACCOUNT_EMAIL).bind(accountId).first<{ email: string | null }>();
   const email = account?.email?.trim();

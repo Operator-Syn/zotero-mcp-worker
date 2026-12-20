@@ -49,6 +49,7 @@ describe('the privacy policy states what the code stores', () => {
       'donation_events',
       'donation_invoices',
       'file_links',
+      'tenant_admissions',
       'tenant_tokens',
       'tenants',
       'usage_daily',

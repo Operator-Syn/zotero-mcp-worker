@@ -1,5 +1,5 @@
 import { env as testEnv } from 'cloudflare:test';
-import { encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository } from '@zmcp/core';
+import { AdmissionRepository, encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository } from '@zmcp/core';
 import { vi } from 'vitest';
 import migration0001 from '../../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
@@ -15,6 +15,7 @@ import migration0010 from '../../../../packages/core/migrations/0010_access_toke
 import migration0011Donation from '../../../../packages/core/migrations/0011_donation_invoices.sql?raw';
 import migration0011FileLinks from '../../../../packages/core/migrations/0011_file_links.sql?raw';
 import migration0012 from '../../../../packages/core/migrations/0012_audit_credential_rotated.sql?raw';
+import migration0013 from '../../../../packages/core/migrations/0013_admissions.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -137,6 +138,7 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 export async function resetSchema(): Promise<void> {
   await db().batch([
+    db().prepare('DROP TABLE IF EXISTS tenant_admissions'),
     db().prepare('DROP TABLE IF EXISTS donation_invoices'),
     db().prepare('DROP TABLE IF EXISTS file_links'),
     db().prepare('DROP TABLE IF EXISTS donation_events'),
@@ -161,12 +163,20 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0011Donation),
     ...statements(migration0011FileLinks),
     ...statements(migration0012),
+    ...statements(migration0013),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }
 
-/** Create the account, tenant, token and credential row for one fixture. */
-export async function seed(fixture: Fixture): Promise<void> {
+/**
+ * Create the account, tenant, token and credential row for one fixture.
+ *
+ * `admitted` defaults to true: every existing case describes a tenant that was
+ * in the product, and the migration's backfill is what would have admitted it.
+ * A case about the admission refusal passes `{ admitted: false }`, which is the
+ * only way a fixture represents someone the operator has not let in.
+ */
+export async function seed(fixture: Fixture, options: { admitted?: boolean } = {}): Promise<void> {
   const repo = repository();
   const account = await repo.createAccount({
     authIssuer: 'https://auth.example',
@@ -179,6 +189,9 @@ export async function seed(fixture: Fixture): Promise<void> {
     writesOptIn: fixture.writesOptIn === true,
   });
   await repo.createTenantToken({ tenantId: fixture.id, tokenHash: await sha256Hex(fixture.token) });
+  if (options.admitted !== false) {
+    await new AdmissionRepository(db()).admit({ tenantId: fixture.id, at: Date.now(), by: 'test' });
+  }
 
   const credential = fixture.credential === undefined ? 'plain' : fixture.credential;
   if (credential === 'plain') {

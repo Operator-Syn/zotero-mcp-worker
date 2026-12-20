@@ -1,4 +1,10 @@
-import { DONATION_MAX_AMOUNT, DONATION_MIN_AMOUNT, DONATION_RESUME_WINDOW_MS, TenantsRepository } from '@zmcp/core';
+import {
+  AdmissionRepository,
+  DONATION_MAX_AMOUNT,
+  DONATION_MIN_AMOUNT,
+  DONATION_RESUME_WINDOW_MS,
+  TenantsRepository,
+} from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { db, resetSchema, TEST_ENV } from './helpers/isolation';
@@ -135,6 +141,7 @@ async function account(email: string | null = DONOR_EMAIL): Promise<number> {
     authIssuer: 'https://accounts.google.com',
     authSubject: `donate-test-${Math.random()}`,
   });
+  await new AdmissionRepository(db()).admit({ tenantId: `acct_${created.id}`, at: Date.now(), by: 'test' });
   if (email !== null) {
     await db().prepare('UPDATE accounts SET email = ? WHERE id = ?').bind(email, created.id).run();
   }
