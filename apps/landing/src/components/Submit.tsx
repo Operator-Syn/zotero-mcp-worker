@@ -42,15 +42,15 @@ export function Submit() {
                 If you write a thesis out of a Zotero library and you would rather your assistant read it than have you
                 paste from it, leave an address.
               </p>
-              <div className="relative mt-12 max-w-xl">
+              <div className="group relative mt-12 max-w-xl">
                 <p
                   aria-hidden="true"
-                  className="absolute -top-9 right-4 hidden -rotate-6 font-pen text-[2rem] leading-none text-red-pen sm:block"
+                  className="absolute top-[8.2rem] right-4 hidden -rotate-3 font-pen group-has-[[aria-live]>div]:invisible text-[2rem] leading-none text-red-pen sm:block"
                 >
                   start here
                 </p>
                 <ArrowMark
-                  className="pointer-events-none absolute -top-7 right-0 hidden size-12 rotate-[200deg] text-red-pen/80 sm:block"
+                  className="pointer-events-none absolute top-[4.8rem] right-[6.6rem] hidden h-[3.6rem] w-28 -scale-y-100 text-red-pen/80 group-has-[[aria-live]>div]:invisible sm:block"
                   delay={160}
                 />
                 <InterestForm variant="closing" />

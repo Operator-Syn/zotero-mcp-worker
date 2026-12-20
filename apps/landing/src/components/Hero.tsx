@@ -140,7 +140,7 @@ export function Hero() {
               className="px-6 pb-9 pt-10 sm:px-10 lg:px-14 lg:pt-12"
             >
               {/* Straddles the top edge and ends inside the sheet's top padding (2.5rem), so it never lands on the header row; right-20 keeps it clear of the corner tape. */}
-              <PaperClip className="absolute -top-10 right-20 h-[4.4rem] w-[1.6rem] rotate-[8deg]" />
+              <PaperClip className="absolute -top-10 right-20 h-[4.4rem] w-[1.6rem] origin-[50%_22%] rotate-[8deg] animate-flutter drop-shadow-[1px_2px_1.5px_rgb(29_27_24/0.3)] [--flutter-from:6.4deg] [--flutter-to:9.6deg]" />
               <CoffeeRing className="pointer-events-none absolute -bottom-12 -left-10 size-44 rotate-12 mix-blend-multiply" />
 
               <header className="flex items-baseline justify-between gap-4 border-b border-ink/20 pb-3 text-[0.72rem] uppercase tracking-[0.16em] text-ink-soft sm:tracking-[0.24em]">
