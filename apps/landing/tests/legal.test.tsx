@@ -252,6 +252,27 @@ describe('the pages are read, not scanned: structure and prose', () => {
     },
   );
 
+  it.each(documents)('%s: the contents are set in the reading face, not the pen face', (_name, _path, markup) => {
+    const start = markup.indexOf('data-contract-scroll');
+    const contents = markup.slice(start, markup.indexOf('</nav>', start));
+    expect(contents).toContain('font-serif');
+    expect(contents).not.toContain('font-pen');
+  });
+
+  it('moves the paper of the contents scroll with the reader, by whole tiles and with no repeating line', () => {
+    const css = readFileSync(fileURLToPath(new URL('../src/styles/app.css', import.meta.url)), 'utf8');
+    const block = css.slice(css.indexOf('.contents-scroll {'), css.indexOf('}', css.indexOf('.contents-scroll {')));
+    // Exactly one moving layer: the parchment tile. The shading that holds the paper in place never shifts.
+    const moving = [...block.matchAll(/0 calc\(var\(--read\) \* (\d+)px\)/g)].map((match) => Number(match[1]));
+    expect(moving).toHaveLength(1);
+    // It travels a whole number of its own tiles, or it would jump when the tile wraps.
+    const tile = Number(/(\d+)px (\d+)px,/.exec(block)?.[1]);
+    expect(tile).toBeGreaterThan(300);
+    expect((moving[0] as number) % tile).toBe(0);
+    // No repeating line masquerading as a fold: a striped layer would read as streaks, not paper.
+    expect(block).not.toContain('repeating-linear-gradient');
+  });
+
   it.each(documents)(
     '%s: one h1, and the open document is the one tab marked as the current page',
     (_name, path, markup) => {
