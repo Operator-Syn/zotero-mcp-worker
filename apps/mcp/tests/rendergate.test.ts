@@ -18,7 +18,9 @@ import {
  * `idFromName` is caught here rather than in production.
  */
 
-const now = () => new Date('2026-12-20T12:00:00.000Z');
+// Anchored to the real clock: workerd's runDurableObjectAlarm compares the stored alarm
+// against real time, so a hardcoded instant makes these tests flip once real UTC passes it.
+const now = () => new Date(Date.now());
 
 /** Acquire exactly four, asserting each one succeeded, and return the leases. */
 async function holdFour(tenantId: string): Promise<RenderLease[]> {

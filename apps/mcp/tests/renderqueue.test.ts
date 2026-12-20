@@ -197,7 +197,9 @@ describe('the render host queue', () => {
   it('refuses a waiter at the wait budget and removes it from the queue', async () => {
     expect(RENDER_QUEUE_WAIT_MS).toBe(15_000);
     vi.useFakeTimers({ toFake: ['Date'] });
-    const start = new Date('2026-12-20T12:00:00.000Z');
+    // Anchored to the real clock: a fixed timestamp makes this pass only while real UTC is
+    // behind it, because workerd's runDurableObjectAlarm compares against the real clock.
+    const start = new Date(Date.now());
     vi.setSystemTime(start);
 
     const held = leaseOf(await acquireHostSlot(testEnv, 'tenant-a'));
@@ -240,7 +242,7 @@ describe('the render host queue', () => {
   it('reclaims a lease held past the TTL and serves the request waiting behind it', async () => {
     expect(RENDER_QUEUE_TTL_MS).toBe(120_000);
     vi.useFakeTimers({ toFake: ['Date'] });
-    const start = new Date('2026-12-20T12:00:00.000Z');
+    const start = new Date(Date.now());
     vi.setSystemTime(start);
 
     // No release: the Worker that took the host is treated as dead after the TTL.
