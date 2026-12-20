@@ -6,10 +6,10 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 
 ## The separation that matters
 
-- **This Worker never reads a Zotero key.** It has no Zotero binding, no Zotero client and no call to the Zotero API. Its only database work is the `accounts` table, through `@zmcp/core`'s `AccountsRepository`.
+- **This Worker never uses a Zotero key to read a library.** The Connect surface receives a key only to validate it at `GET /keys/current`, list the account's groups at `GET /users/<id>/groups`, and encrypt it for the MCP Worker. It never calls an item, collection, file or search endpoint, and it never logs the key or puts it in a URL.
 - **The MCP Worker never reads Google credentials.** `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` exist only here. The resource server validates a bearer token by asking this Worker over a Service Binding (`validateToken`), not by reading anything Google issued.
 
-A change that puts a Zotero key here, or a Google secret in `apps/mcp`, undoes the split.
+A change that reads library data here, or puts a Google secret in `apps/mcp`, undoes the split.
 
 ## Invariants
 
@@ -25,10 +25,16 @@ A change that puts a Zotero key here, or a Google secret in `apps/mcp`, undoes t
 - **The account key is `(auth_issuer, auth_subject)`.** The issuer is stored as Google's canonical `https://accounts.google.com`, the subject is the Google `sub`, and a later sign-in refreshes the email on the same row. The provider's `userId` is the numeric account id, which contains no `:`.
 - **`OAUTH_KV` is required and is the only grant store.** It holds clients, grants, codes and hashed tokens. Losing or recreating the namespace invalidates every registered client and every grant; a restore must carry it.
 - **The accounts schema is `packages/core`'s.** A change to the table is a new append-only migration; this checkout has `0001_tenants.sql`, `0002_tenant_tokens.sql` and `0004_accounts.sql`, and `0003` belongs to another slice and is not here. The accessor is `packages/core/src/accounts.ts`, tested in `packages/core/tests/accounts.test.ts`.
+- **The Connect session is not the OAuth grant.** `GET /connect` reads a cookie signed with the `state.ts` primitives under the `connect_session` purpose. It carries the account id and an expiry, nothing else; `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/connect`, thirty minutes. A cookie that fails verification is absent, never an anonymous-but-allowed session. The Google redirect's `state` uses the same purpose and is ten minutes.
+- **A key is validated at intake and stored only as ciphertext.** `POST /connect/key` sends it to `GET https://api.zotero.org/keys/current` in an `Authorization` header, records the `access` object Zotero reports, refuses a key without personal-library access, and encrypts the key with `@zmcp/core`'s `encryptKey` under `ZOTERO_KEYRING` with the tenant id as AAD. The key is never logged, echoed, put in a URL, or returned. A `401` or `403` from Zotero is a `422` to the person; a re-connect replaces the row in one D1 batch.
+- **Permissions have no column of their own.** The schema cannot store them without a migration this slice may not add, so `GET /connect/state` re-reads `/keys/current` and `/users/<id>/groups` with the decrypted key and reports those live results. No endpoint returns the key, its ciphertext or its IV.
+- **Disconnect deletes the credential row.** `tenants.status` has no `revoked` value, and `suspended` belongs to the payment grace ladder, so revocation is the absence of an active credential; the tenant row stays for a reconnect. The MCP gate then refuses reads with its existing `403` no-key body.
+- **The Connect refusal shape is the tenant gate's.** Policy refusals are `{"error": "..."}` with a `422`, so a client learns one shape. Upstream failures that stored nothing are `502`; a missing session is `401`.
 
 ## Accepted risks
 
 - **`state` and the consent `pending` value are replayable, ten-minute bearers that are not bound to the browser.** Both carry the authorization request and are signed with the Google client secret, but neither is one-use and neither is tied to a cookie. A holder of the consent page can POST `pending` again for another code inside the ten minutes, and a sign-in link built by one party can be completed in another browser (login CSRF with open DCR). Each issued code is still bound to the client's PKCE challenge, the consent page names the client and redirect host, and both values are only served behind Google sign-in with `cache-control: no-store`. Accepted for launch while identity is keyed on `(auth_issuer, auth_subject)` and a code is useless without the PKCE verifier. **This must be fixed, not re-documented, if account linking or an email allowlist is added:** make `pending` one-use (a KV marker) and bind both values to the browser.
+- **The Connect `state` has the same replay property, with a worse consequence.** A callback that completes in the wrong browser sets that browser's session to the account whose Google sign-in produced the code; a person who then pastes a key would attach it to that account. The state is signed, expiring and purpose-separated, and the callback still requires a verified ID token, but it is not one-use and not bound to a browser cookie. The Connect page must not ship to customers until the state is one-use (a KV marker) and accompanied by a browser-bound nonce cookie.
 
 ## Commands
 
@@ -46,4 +52,4 @@ Run from this directory, or through the root scripts that delegate here.
 
 ## Local setup
 
-Copy `apps/auth/.dev.vars.example` to `apps/auth/.dev.vars` and fill the two Google values. Add `http://127.0.0.1:8788/auth/google/callback` as an authorized redirect URI on that Google OAuth client. The file is gitignored; only the template is tracked.
+Copy `apps/auth/.dev.vars.example` to `apps/auth/.dev.vars` and fill the Google values and `ZOTERO_KEYRING`. Add `http://127.0.0.1:8788/auth/google/callback` and `http://127.0.0.1:8788/connect/callback` as authorized redirect URIs on that Google OAuth client. The file is gitignored; only the template is tracked.

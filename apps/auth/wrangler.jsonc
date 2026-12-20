@@ -6,6 +6,7 @@
  * Required secrets are never stored here:
  *   wrangler secret put GOOGLE_CLIENT_ID
  *   wrangler secret put GOOGLE_CLIENT_SECRET
+ *   wrangler secret put ZOTERO_KEYRING   (JSON: version -> base64 32-byte secret)
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
@@ -24,7 +25,8 @@
   // The all-zero id is a local placeholder and must be replaced in production.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
   // The same database the MCP Worker uses. This Worker reads and writes the
-  // accounts table only; it never reads a Zotero credential.
+  // accounts table, and the Connect surface creates the account's tenant and
+  // encrypted credential. It never reads library data with that key.
   "d1_databases": [
     {
       "binding": "DB",
@@ -39,6 +41,9 @@
     "ISSUER": "https://auth.syn-forge.com"
   },
   "secrets": {
-    "required": ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]
+    // ZOTERO_KEYRING is the same versioned AES-GCM keyring the MCP Worker's
+    // tenant gate reads. The Connect surface encrypts a customer's key with it;
+    // the MCP Worker decrypts the same row with the same secret.
+    "required": ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "ZOTERO_KEYRING"]
   }
 }

@@ -22,6 +22,9 @@ export default defineConfig({
           ISSUER: 'https://auth.syn-forge.com',
           GOOGLE_CLIENT_ID: 'test-client.apps.googleusercontent.com',
           GOOGLE_CLIENT_SECRET: 'test-client-secret',
+          // 32 bytes: "0123456789abcdef0123456789abcdef". The Connect tests
+          // decrypt the row they stored with this keyring, never a plaintext.
+          ZOTERO_KEYRING: JSON.stringify({ 1: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=' }),
         },
       },
     }),

@@ -6,9 +6,14 @@
  * for consent, and only then issue a code. Discovery, dynamic client
  * registration, the token endpoint and revocation are the provider's.
  *
- * It never reads a Zotero key. The MCP Worker never reads Google credentials.
- * The only thing the two share is the D1 database, and this Worker touches the
- * accounts table alone.
+ * The Connect surface (`./connect.ts`) is the one place this Worker touches a
+ * Zotero key: it validates the key at `GET /keys/current`, lists group
+ * memberships, and encrypts it for the MCP Worker. It never reads library data
+ * with that key. The MCP Worker never reads Google credentials.
+ *
+ * The only thing the two share is the D1 database: this Worker writes the
+ * account row, the account's tenant and its encrypted credential; the MCP
+ * Worker reads them.
  *
  * The state carried through Google is an HMAC-signed, ten-minute value bound to
  * the exact authorization request and to a nonce that the ID token must echo.
@@ -25,6 +30,7 @@ import {
 } from '@cloudflare/workers-oauth-provider';
 import { AccountsRepository } from '@zmcp/core';
 import { encodeBase64url } from './base64url';
+import { handleConnect } from './connect';
 import { renderConsentPage } from './consent';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
 import { signValue, verifyValue } from './state';
@@ -108,6 +114,7 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
     if (pathname === '/authorize') return this.handleAuthorize(request);
     if (pathname === '/auth/google/callback') return this.handleCallback(request);
     if (pathname === '/authorize/consent') return this.handleConsent(request);
+    if (pathname === '/connect' || pathname.startsWith('/connect/')) return handleConnect(request, this.env);
     return this.oauth.fetch(request, this.env, this.ctx);
   }
 
