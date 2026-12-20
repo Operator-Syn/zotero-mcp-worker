@@ -12,11 +12,18 @@ that exercise their behaviour live in `../tests/`.
 
 ## `provision-tenant.mjs`
 
-Once per pilot customer. The script validates the customer's own Zotero Web API
-key with `GET https://api.zotero.org/keys/current`, encrypts it under
-`ZOTERO_KEYRING` with the tenant id bound as AES-GCM additional authenticated
-data, and prints four `INSERT` statements: `accounts`, `tenants`,
+Once per pilot customer, by a human. The script validates the customer's own
+Zotero Web API key with `GET https://api.zotero.org/keys/current`, encrypts it
+under `ZOTERO_KEYRING` with the tenant id bound as AES-GCM additional
+authenticated data, and prints four `INSERT` statements: `accounts`, `tenants`,
 `zotero_credentials` and `tenant_tokens`.
+
+Run it from the repository root, after `bun install`, exactly as the example
+below does. It imports `@zmcp/core`, which resolves to this workspace only
+through the root `node_modules`; copied or run outside the repository, the same
+specifier resolves to an unrelated `@zmcp/core` package on npm and the run dies
+with a missing-export error. That failure is loud, but provisioning is a bad
+moment to meet it.
 
 ```sh
 export ZOTERO_KEYRING='{"1":"<base64 32-byte secret>"}'
@@ -35,11 +42,25 @@ bun apps/mcp/scripts/provision-tenant.mjs \
 bunx wrangler d1 execute zotero-mcp-tenants --remote --file tenant-a.sql
 ```
 
-Then hand the plaintext token to the customer through the channel the token
-file came from. The script does not print it, and the SQL contains only its
-SHA-256. Generating the token inside the script was rejected: a printed secret
-lands in terminal scrollback, shell history and any transcript of the session,
-while an operator-provided file already exists in a place the operator controls.
+The example mints the token on the operator's own machine with `openssl rand`,
+so it did not arrive through any channel: hand its contents to the customer over
+one you are willing to trust with a credential (not a chat message, not a
+transcript), and delete `tenant-a.token` — the only plaintext copy — once they
+have it. The token is supplied to the script, not minted by it: whatever
+`--token-file` holds is the value the customer's agent will present, and the
+script never prints it. The SQL contains only its SHA-256, so the token file is
+the one copy of the credential and nothing in this repository can reconstruct
+it. Generating the token inside the script was rejected: a printed secret lands
+in terminal scrollback, shell history and any transcript of the session, while
+an operator-provided file already exists in a place the operator controls.
+
+`tenant-a.sql` is not plaintext, but it is customer data and has no use after it
+is applied: it carries the tenant id, the account's natural key, the customer's
+Zotero user id, the AES-GCM ciphertext and IV of their key, and the token's
+SHA-256. Neither the ciphertext nor the hash is a credential on its own — the
+ciphertext needs `ZOTERO_KEYRING` to decrypt, and the hash is not the token — so
+disposing of the file is hygiene rather than incident response. Keep it out of
+the repository, and delete it once `wrangler d1 execute` has applied it.
 
 `--dry-run` validates the key, the keyring and the tenant id and prints a
 summary without minting rows. `--keys-current-json <path>` replaces the network
