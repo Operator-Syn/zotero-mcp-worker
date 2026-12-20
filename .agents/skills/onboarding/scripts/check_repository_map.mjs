@@ -85,6 +85,7 @@ const REQUIRED = [
   'packages/core/src/reach.ts',
   'packages/core/migrations/0001_tenants.sql',
   'packages/core/migrations/0004_accounts.sql',
+  'packages/core/migrations/0005_credential_permissions.sql',
   'packages/core/tests/crypto.test.ts',
   'packages/core/tests/reach.test.ts',
   'packages/core/tests/tenants.test.ts',

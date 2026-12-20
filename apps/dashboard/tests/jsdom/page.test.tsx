@@ -27,6 +27,15 @@ const CONNECTED = {
     { type: 'group', id: '98765', name: 'Shared Lab', permissions: { library: true, write: true } },
   ],
 };
+const WRITABLE_CONNECTED = {
+  ...CONNECTED,
+  permissions: {
+    ...PERMISSIONS,
+    user: { ...PERMISSIONS.user, write: true },
+    canWrite: true,
+    warning: { code: 'write_scope', scope: 'user', count: 1 },
+  },
+};
 const SIGNED_OUT = () => Response.json({ error: 'Sign in to continue.' }, { status: 401 });
 const NO_KEY = () => Response.json({ connected: false, permissions: null, libraries: [] });
 
@@ -302,6 +311,24 @@ describe('4. connected', () => {
     await screen.findByText('Zotero user ID 12345');
     expect(screen.queryByRole('region', { name: 'libraries it reaches' })).toBeNull();
     expect(screen.queryByText(/No libraries/)).toBeNull();
+  });
+
+  it('warns, in the connected state, what a writable key can do and how to replace it', async () => {
+    const { view } = stubApi({ 'GET /connect/state': () => Response.json(WRITABLE_CONNECTED) });
+    render(view());
+
+    const warning = within(await screen.findByRole('region', { name: 'this key can make changes' }));
+    expect(warning.getByText(/your personal Zotero library/)).toBeTruthy();
+    expect(warning.getByText(/anything holding a copy could edit or delete records/)).toBeTruthy();
+    expect(warning.getByRole('link', { name: 'zotero.org/settings/keys' })).toBeTruthy();
+  });
+
+  it('renders no write warning for a read-only key', async () => {
+    const { view } = stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) });
+    render(view());
+
+    await screen.findByText('Shared Lab');
+    expect(screen.queryByRole('region', { name: 'this key can make changes' })).toBeNull();
   });
 
   it('shows the server’s words for a stored key it cannot use, with no permissions invented', async () => {

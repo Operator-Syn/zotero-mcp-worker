@@ -243,6 +243,16 @@ export const SQL = {
     FROM zotero_credentials
     WHERE tenant_id = ? AND revoked_at IS NULL
   `,
+  getCredentialPermissions: `
+    SELECT permissions
+    FROM zotero_credentials
+    WHERE tenant_id = ? AND revoked_at IS NULL
+  `,
+  setCredentialPermissions: `
+    UPDATE zotero_credentials
+    SET permissions = ?
+    WHERE tenant_id = ? AND revoked_at IS NULL
+  `,
   revokeCredential: `
     UPDATE zotero_credentials
     SET revoked_at = ?
@@ -419,6 +429,20 @@ export class TenantsRepository {
   async getActiveCredential(tenantId: string): Promise<Credential | null> {
     const row = await this.db.prepare(SQL.getActiveCredential).bind(tenantId).first<CredentialRow>();
     return row === null ? null : toCredential(row);
+  }
+
+  /** The stored `access` object Zotero reported for this tenant's live key, as JSON, or null. */
+  async getCredentialPermissions(tenantId: string): Promise<string | null> {
+    const row = await this.db
+      .prepare(SQL.getCredentialPermissions)
+      .bind(tenantId)
+      .first<{ permissions: string | null }>();
+    return row?.permissions ?? null;
+  }
+
+  /** Record what the key may do. Never the key; only Zotero's `access` summary. */
+  async setCredentialPermissions(tenantId: string, permissions: string): Promise<void> {
+    await this.db.prepare(SQL.setCredentialPermissions).bind(permissions, tenantId).run();
   }
 
   /** Marks a live credential revoked. `false` means it was absent or already revoked. */

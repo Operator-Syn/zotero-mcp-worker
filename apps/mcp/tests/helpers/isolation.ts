@@ -3,6 +3,7 @@ import { encryptKey, type MasterKeyring, type TenantStatus, TenantsRepository } 
 import { vi } from 'vitest';
 import migration0001 from '../../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
+import migration0005 from '../../../../packages/core/migrations/0005_credential_permissions.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -131,7 +132,11 @@ export async function resetSchema(): Promise<void> {
     db().prepare('DROP TABLE IF EXISTS tenants'),
     db().prepare('DROP TABLE IF EXISTS accounts'),
   ]);
-  await db().batch([...statements(migration0001), ...statements(migration0002)].map((sql) => db().prepare(sql)));
+  await db().batch(
+    [...statements(migration0001), ...statements(migration0002), ...statements(migration0005)].map((sql) =>
+      db().prepare(sql),
+    ),
+  );
 }
 
 /** Create the account, tenant, token and credential row for one fixture. */
