@@ -19,6 +19,18 @@ interface Env {
    * `{"1":"<base64>"}`. Set with `wrangler secret put ZOTERO_KEYRING`.
    */
   ZOTERO_KEYRING: string;
+  /**
+   * PayPal webhook verification. The API base is a plain var
+   * (`https://api-m.paypal.com`); the client id/secret mint the
+   * client-credentials token and the webhook id binds the postback to this
+   * endpoint's registered webhook. Set the three secrets with
+   * `wrangler secret put PAYPAL_CLIENT_ID` and the same for `_SECRET` and
+   * `_WEBHOOK_ID`.
+   */
+  PAYPAL_API_BASE: string;
+  PAYPAL_CLIENT_ID: string;
+  PAYPAL_CLIENT_SECRET: string;
+  PAYPAL_WEBHOOK_ID: string;
 }
 
 /**

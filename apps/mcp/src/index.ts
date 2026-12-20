@@ -3,8 +3,9 @@
  * public HTTPS endpoint (Claude Duet, claude.ai custom connectors).
  *
  * Routes:
- *   GET  /health   liveness; reports the library only to an authenticated caller
- *   POST /mcp      MCP (JSON-RPC 2.0, Streamable HTTP, stateless)
+ *   GET  /health          liveness; reports the library only to an authenticated caller
+ *   POST /mcp             MCP (JSON-RPC 2.0, Streamable HTTP, stateless)
+ *   POST /paypal/webhook  verified PayPal donations; the signature is the credential
  *
  * With `TENANCY_MODE=off` (the default) auth is the deployment's
  * `MCP_AUTH_TOKEN` and the library is the configured default. With
@@ -18,6 +19,7 @@ import {
   type OAuthResourceTokenValidation,
 } from '@cloudflare/workers-oauth-provider';
 import { handleConnect } from './connect';
+import { handleDonationWebhook } from './donations';
 import { handleMcpPost, methodNotAllowed } from './mcp';
 import {
   authorized,
@@ -166,6 +168,13 @@ export default {
     // (see `handleConnect`).
     if (url.pathname.startsWith('/connect/') || url.pathname === '/connect') {
       return handleConnect(request, env);
+    }
+
+    // PayPal's donation webhook. Its credential is PayPal's signature,
+    // verified by postback in `handleDonationWebhook`, so it sits outside the
+    // bearer and tenancy branches like `/connect` does.
+    if (url.pathname === '/paypal/webhook') {
+      return handleDonationWebhook(request, env);
     }
 
     // Spec: reject a foreign Origin to defeat DNS-rebinding style abuse. Server-to-

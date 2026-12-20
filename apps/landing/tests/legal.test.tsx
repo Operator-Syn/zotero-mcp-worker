@@ -32,7 +32,11 @@ describe('the privacy policy states what the code stores', () => {
     .filter((name) => name.endsWith('.sql'))
     .map((name) => read(`packages/core/migrations/${name}`))
     .join('\n');
-  const tables = [...schema.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/g)].map((match) => match[1]).sort();
+  // A rebuild migration creates its replacement as `<table>_new` and renames it; that is not a table the database keeps.
+  const tables = [...schema.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/g)]
+    .map((match) => match[1] ?? '')
+    .filter((name) => !name.endsWith('_new'))
+    .sort();
 
   it('covers every table the database has, and so must be revisited when a new one appears', () => {
     // The page says nothing of a stored library, a message or a document because none of these tables holds one.
@@ -40,6 +44,7 @@ describe('the privacy policy states what the code stores', () => {
     expect(tables).toEqual([
       'accounts',
       'audit_events',
+      'donation_events',
       'tenant_tokens',
       'tenants',
       'usage_daily',
