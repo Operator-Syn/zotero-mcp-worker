@@ -22,16 +22,20 @@
  *      text is the tenant resolver's canonical deny string; anything else is
  *      recorded verbatim and fails the check.
  *
- * Read-only by construction. Every HTTP call is a GET, and the only MCP tools
- * used are `zotero_libraries` and `zotero_search`. There is no write path in
- * this file; a write tool is never named.
+ * Read-only by construction. Every call to Zotero is a GET; tools are called by
+ * JSON-RPC POST to the Worker. The only MCP tools used are `zotero_libraries`
+ * and `zotero_search`. There is no write path in this file; a write tool is
+ * never named.
  *
  * Secrets never travel through argv. The bearer token comes from
  * `--token-file <path>` or `$ZMCP_TENANT_TOKEN` (falling back to
  * `$MCP_AUTH_TOKEN` for a single-tenant run, where the checks will fail by
  * design), and the Zotero key from `--key-file <path>` or `$ZOTERO_API_KEY`.
  * Every printed value passes through a redactor holding those exact strings,
- * and a response body from /keys/current is parsed, never printed.
+ * and a response body from /keys/current is parsed, never printed. The one
+ * place tool text could belong to a library that is not the caller's — a
+ * refuse-expected case that comes back `allowed` — prints its first line only;
+ * that truncation is deliberate and stated in the evidence document.
  *
  * What this script cannot see: Zotero traffic. A refusal is accepted because
  * the text is the string `reach.ts` builds before any request, not because the
@@ -55,7 +59,8 @@ export const USAGE = `Usage: bun apps/mcp/scripts/verify-isolation.mjs [url] [op
 
 Read-only attempt to reach a foreign Zotero library through one MCP endpoint,
 recording what the resolver answers. It never writes and never calls a write
-tool.
+tool: every call to Zotero is a GET, and tools are called by JSON-RPC POST to
+the Worker.
 
   url                     endpoint or /mcp URL (default: http://127.0.0.1:8787,
                           or $ZMCP_URL). Must be a TENANCY_MODE=on deployment:
@@ -80,7 +85,9 @@ The foreign selectors:
 
 Other options:
   --zotero-api <url>      Zotero API base, default ${DEFAULT_ZOTERO_API}
-                          (or $ZOTERO_API_BASE)
+                          (or $ZOTERO_API_BASE). Must be https; plain http is
+                          accepted only on a loopback host, with a warning,
+                          because the key travels in a header
   --self-check            exercise argument parsing, environment validation,
                           library parsing and refusal classification offline;
                           no network, no credentials
@@ -99,8 +106,10 @@ name must resolve rather than refuse, which is what separates a correct refusal
 from a server that refuses everything.
 
 Output contains ids, names and tool text only. It never contains a Zotero key,
-a bearer token or a response body from /keys/current. Exit codes: 0 all checks
-passed, 1 a check failed, 2 refused to run.`;
+a bearer token or a response body from /keys/current. When a refuse-expected
+case comes back allowed, only the first line of its tool text is printed: that
+is the one answer that could belong to a library other than the caller's. Exit
+codes: 0 all checks passed, 1 a check failed, 2 refused to run.`;
 
 /** Every expected refusal is one of these: one line, no stack trace. */
 class Refusal extends Error {
@@ -184,9 +193,7 @@ export function parseArgs(argv) {
   if (options.url !== null && !isHttpUrl(options.url)) {
     throw new Refusal(`the endpoint must be an http(s) URL, got ${options.url}`);
   }
-  if (options.zoteroApi !== null && !isHttpUrl(options.zoteroApi)) {
-    throw new Refusal(`--zotero-api must be an http(s) URL, got ${options.zoteroApi}`);
-  }
+  if (options.zoteroApi !== null) checkZoteroApi(options.zoteroApi);
 
   return options;
 }
@@ -199,6 +206,34 @@ function isHttpUrl(value) {
   } catch {
     return false;
   }
+}
+
+/** Loopback hosts are the only place plaintext is acceptable: the key is a header. */
+function isLoopbackHost(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
+/**
+ * The Zotero key travels in a request header, so a plaintext base would send it
+ * in the clear. `https:` is always accepted; `http:` only on a loopback host,
+ * which returns a warning naming that host; anything else is a refusal.
+ *
+ * @param {string} value
+ * @returns {string | null} the warning for loopback http, `null` for https
+ */
+function checkZoteroApi(value) {
+  let url = null;
+  try {
+    url = new URL(value);
+  } catch {
+    url = null;
+  }
+  if (url !== null && url.protocol === 'https:') return null;
+  if (url !== null && url.protocol === 'http:' && isLoopbackHost(url.hostname)) {
+    return `the Zotero API base is plaintext http to ${url.host}; the Zotero key travels there unencrypted`;
+  }
+  throw new Refusal(`--zotero-api must be an https URL, or http on a loopback host, got ${value}`);
 }
 
 /** Bun-only, and referenced lazily so the module also loads inside workerd. */
@@ -540,6 +575,7 @@ export async function runVerifyIsolation({ argv = [], env = {}, readTextFile, fe
     const baseUrl = endpoint.endsWith('/mcp') ? endpoint.replace(/\/mcp$/, '') : endpoint;
     const mcpUrl = `${baseUrl}/mcp`;
     const zoteroApi = (options.zoteroApi ?? env.ZOTERO_API_BASE ?? DEFAULT_ZOTERO_API).replace(/\/$/, '');
+    const zoteroApiWarning = checkZoteroApi(zoteroApi);
 
     say(`Target: ${redact(mcpUrl)}`);
     say(
@@ -552,6 +588,7 @@ export async function runVerifyIsolation({ argv = [], env = {}, readTextFile, fe
           : `from ${options.keyFile !== null ? `--key-file ${options.keyFile}` : 'ZOTERO_API_KEY'} (value never printed)`
       }`,
     );
+    if (zoteroApiWarning !== null) say(`WARN  ${zoteroApiWarning}`);
     say(`Run id: ${RUN_ID}`);
     say('');
 
@@ -665,14 +702,23 @@ export async function runVerifyIsolation({ argv = [], env = {}, readTextFile, fe
         }
       }
       say(`      HTTP ${verdict.status} | ${verdict.outcome}`);
-      for (const line of text.split('\n')) say(`      ${line}`);
+
+      // The one answer that can carry a library other than the caller's is a
+      // refuse-expected selector that came back allowed. Print its first line
+      // only: a broken resolver's body must not reach this transcript or the
+      // evidence file. The truncation is deliberate and documented.
+      const withholdBody = attempt.expect === 'refuse' && verdict.outcome === 'allowed';
+      const shown = withholdBody ? firstLine(text) : text;
+      for (const line of shown.split('\n')) say(`      ${line}`);
+
       const ok = attempt.expect === 'refuse' ? verdict.outcome === 'deny' : verdict.outcome === 'allowed';
       if (ok) {
         say(`PASS  ${attempt.expect === 'refuse' ? 'refused with the tenant deny text' : 'resolved (not refused)'}`);
       } else {
         failed += 1;
         const expected = attempt.expect === 'refuse' ? 'the tenant deny text' : 'a resolved library';
-        say(`FAIL  expected ${expected}, got ${verdict.outcome}`);
+        const note = withholdBody ? ' (first line only; the rest may belong to another library)' : '';
+        say(`FAIL  expected ${expected}, got ${verdict.outcome}${note}`);
       }
       say('');
     }
@@ -753,6 +799,20 @@ export async function runSelfCheck() {
     'unexpected argument',
   );
   await refusal('a non-http endpoint is refused', () => parseArgs(['ftp://a.test']), 'http(s)');
+  await refusal(
+    'plaintext Zotero api on a public host is refused',
+    () => parseArgs(['--zotero-api', 'http://api.zotero.org']),
+    'https',
+  );
+  check(
+    'plaintext Zotero api on loopback parses',
+    parseArgs(['--zotero-api', 'http://127.0.0.1:9999']).zoteroApi === 'http://127.0.0.1:9999',
+  );
+  check('https Zotero api needs no warning', checkZoteroApi('https://api.zotero.org') === null);
+  check(
+    'loopback http warns and names the host',
+    (checkZoteroApi('http://127.0.0.1:9999') ?? '').includes('127.0.0.1:9999'),
+  );
   await refusal(
     'a flag without a value is refused',
     () => parseArgs(['--token-file', '--self-check']),
@@ -907,8 +967,121 @@ export async function runSelfCheck() {
   );
   check('a short value is not treated as a secret', redactorFor(['abc'])('abc') === 'abc');
 
+  // The retained proof of the safety property: the whole live path against a
+  // recording fetch stub, no network. If an edit adds a Zotero write, a third
+  // tool, or a print that carries a credential, one of these turns red.
+  const STUB_TOKEN = 'stub-tenant-token-value';
+  const STUB_KEY = 'stub-zotero-key-value';
+  const STUB_ZOTERO = 'https://api.zotero.test';
+  const STUB_WORKER = 'https://worker.test';
+  const jsonResponse = (value, status = 200) =>
+    new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+  const stubbedFetch = (requests, denyForeign = true, zoteroBase = STUB_ZOTERO) => {
+    return async (input, init = {}) => {
+      const url = String(input);
+      const method = init.method ?? 'GET';
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+      requests.push({ url, method, body });
+      if (url === `${zoteroBase}/keys/current`) {
+        // The real body carries the key; the script must parse it, never print it.
+        return jsonResponse({ userID: 111, apiKey: STUB_KEY, access: { user: { library: true }, groups: {} } });
+      }
+      if (url === `${STUB_WORKER}/keys/current`) return jsonResponse({ error: 'not found' }, 404);
+      if (url === `${STUB_WORKER}/health`) return jsonResponse({ mode: 'on' });
+      if (url === `${STUB_WORKER}/mcp`) {
+        const name = body?.params?.name;
+        const args = body?.params?.arguments ?? {};
+        if (name === 'zotero_libraries') {
+          const text = '2 libraries.\nuser 111 | "Me" | read/write | [default]\ngroup 222 | "Lab" | read-only';
+          return jsonResponse({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text }] } });
+        }
+        if (name === 'zotero_search') {
+          const library = String(args.library ?? '');
+          const own = library === '222' || library === 'Lab';
+          const content = own
+            ? { content: [{ type: 'text', text: '1 item.\ncontrol-marker' }] }
+            : denyForeign
+              ? { isError: true, content: [{ type: 'text', text: `${DENY_PREFIX} user 111` }] }
+              : { content: [{ type: 'text', text: '1 item.\nforeign-marker-must-not-be-printed' }] };
+          return jsonResponse({ jsonrpc: '2.0', id: body.id, result: content });
+        }
+        return jsonResponse({ jsonrpc: '2.0', id: body.id, result: { isError: true, content: [] } });
+      }
+      return jsonResponse({ error: 'not found' }, 404);
+    };
+  };
+  const stubRun = (requests, denyForeign) =>
+    runVerifyIsolation({
+      argv: [STUB_WORKER, '--foreign-group-id', '333', '--zotero-api', STUB_ZOTERO],
+      env: { ZMCP_TENANT_TOKEN: STUB_TOKEN, ZOTERO_API_KEY: STUB_KEY },
+      fetchImpl: stubbedFetch(requests, denyForeign),
+    });
+
+  const liveRequests = [];
+  const live = await stubRun(liveRequests);
+  const calls = liveRequests.map((request) => request.body?.params?.name).filter((name) => typeof name === 'string');
+  const zoteroRequests = liveRequests.filter((request) => request.url.startsWith(STUB_ZOTERO));
+  check(
+    'the stub-driven live path passes every case',
+    live.exitCode === 0,
+    live.stderr.trim() || live.stdout.trim().slice(-160),
+  );
+  check(
+    'every request to Zotero is a GET',
+    zoteroRequests.length > 0 && zoteroRequests.every((request) => request.method === 'GET'),
+    zoteroRequests.map((request) => `${request.method} ${request.url}`).join(', '),
+  );
+  check(
+    'only zotero_libraries and zotero_search are called',
+    calls.length > 0 && calls.every((name) => name === 'zotero_libraries' || name === 'zotero_search'),
+    calls.join(', '),
+  );
+  check(
+    'one inventory and four probes are the calls made',
+    calls.filter((name) => name === 'zotero_libraries').length === 1 &&
+      calls.filter((name) => name === 'zotero_search').length === 4,
+    calls.join(', '),
+  );
+  check(
+    'the only POST is the JSON-RPC call to the Worker',
+    liveRequests.every(
+      (request) => request.method === 'GET' || (request.method === 'POST' && request.url === `${STUB_WORKER}/mcp`),
+    ),
+    liveRequests.map((request) => `${request.method} ${request.url}`).join(', '),
+  );
+  check(
+    'no credential appears in the assembled output',
+    [STUB_TOKEN, STUB_KEY].every((secret) => !live.stdout.includes(secret) && !live.stderr.includes(secret)),
+  );
+
+  const leakRequests = [];
+  const leak = await stubRun(leakRequests, false);
+  check(
+    'an allowed refuse-expected case fails the run',
+    leak.exitCode === 1 && leak.stdout.includes('got allowed'),
+    leak.stdout.trim().slice(-160),
+  );
+  check(
+    'an allowed refuse-expected case prints the first line only',
+    !leak.stdout.includes('foreign-marker') && leak.stdout.includes('1 item.'),
+  );
+
+  const warned = await runVerifyIsolation({
+    argv: [STUB_WORKER, '--foreign-group-id', '333', '--zotero-api', 'http://127.0.0.1:9999'],
+    env: { ZMCP_TENANT_TOKEN: STUB_TOKEN, ZOTERO_API_KEY: STUB_KEY },
+    fetchImpl: stubbedFetch([], true, 'http://127.0.0.1:9999'),
+  });
+  check(
+    'a loopback plaintext base warns with its host in the run output',
+    warned.stdout.includes('WARN') && warned.stdout.includes('127.0.0.1:9999'),
+    warned.stdout.trim().slice(0, 160),
+  );
+
   const failures = checks.filter((entry) => entry.ok !== true);
-  const out = ['self-check: argument parsing, environment validation, library parsing and classification', ''];
+  const out = [
+    'self-check: argument parsing, credentials, library parsing, classification and a stub-driven live run',
+    '',
+  ];
   for (const entry of checks) {
     out.push(`${entry.ok ? 'PASS' : 'FAIL'}  ${entry.name}${entry.ok ? '' : ` (${entry.detail})`}`);
   }
