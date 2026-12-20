@@ -186,7 +186,9 @@ export function AccessTokens({ api, address, onSignedOut }: AccessTokensProps) {
       id="tokens"
       title="access tokens"
       summary={summary}
+      label="tokens"
       tag={load.status === 'ready' && load.connected ? `${load.tokens.length} / ${load.limit}` : '…'}
+      folders={load.status === 'ready' && load.connected ? load.tokens.length : 0}
       // A token on show is a secret in the page; shutting the drawer is walking away from it, so it is forgotten.
       onToggle={(open) => {
         if (!open) setShown(null);

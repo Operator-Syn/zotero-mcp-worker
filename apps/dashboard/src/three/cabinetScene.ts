@@ -2,6 +2,7 @@ import {
   AmbientLight,
   BoxGeometry,
   CanvasTexture,
+  Color,
   CylinderGeometry,
   DirectionalLight,
   Group,
@@ -18,34 +19,50 @@ import {
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import {
-  approach,
   BODY_D,
   BODY_H,
   BODY_W,
   CABINET,
   cardText,
-  DRAWER_TAU,
   fitDistance,
+  flagThreshold,
+  flagX,
+  frameExtent,
+  INTRO_OUT,
+  INTRO_STAGGER,
+  LEAN_YAW,
+  leanFor,
   pullTarget,
-  settled,
-  slotX,
+  REST_YAW,
+  type Spring,
+  slotY,
+  springSettled,
+  stepSpring,
 } from '~/lib/cabinet';
 
 /**
- * The cabinet, drawn. Everything is built from the numbers in `~/lib/cabinet`, which are the scalars of
- * `cabinet.sculta`; nothing is loaded, so there is no model file to fetch and no loader to ship. Y is up and the front
- * faces the camera (see the note in `cabinet.ts` for how that maps from the Sculta source).
+ * The cabinet, drawn. Everything is built from the numbers in `~/lib/cabinet`, which are the scalars of `cabinet.sculta`;
+ * nothing is loaded, so there is no model file to fetch and no loader to ship. Y is up and the front faces the camera, turned
+ * toward the sheet beside it (see the note in `cabinet.ts` for how that maps from the Sculta source).
  *
- * The scene draws only while something moves: a still cabinet costs nothing, and a hidden tab draws nothing.
+ * It moves with one spring (`SPRING`): each drawer's pull, its glow, each flag's rise and the cabinet's lean toward the
+ * pointer. The scene draws only while something is still moving: a still cabinet costs nothing, and a hidden tab draws
+ * nothing.
  */
 
 export interface CabinetHandle {
   /** Slide drawer `index` out (its page drawer is open) or back in. */
   setOpen(index: number, open: boolean): void;
-  /** Lean one drawer out a little because the pointer is on it, or none. */
+  /** Lean one drawer out a little because it is pointed at or focused, or none. */
   setHover(index: number | null): void;
-  /** Rewrite the card on a drawer. */
-  setCard(index: number, text: string): void;
+  /** Push one drawer in because it is pressed, or none. */
+  setPress(index: number | null): void;
+  /** Rewrite the card on a drawer; a changed value also knocks the drawer, so a live number is felt as well as read. */
+  setCard(index: number, label: string, value: string): void;
+  /** How many flags the drawer shows when it is out. */
+  setFolders(index: number, count: number): void;
+  /** Turn toward the pointer, given its offset in CSS pixels from the cabinet's centre. */
+  lean(dx: number, dy: number): void;
   /** Which drawer is under this point, in client coordinates, or null. */
   pick(clientX: number, clientY: number): number | null;
   /** Re-measure the host; the drawing buffer follows its CSS box. */
@@ -64,19 +81,26 @@ const PALETTE = {
   enamel: 0x4a5750,
   interior: 0x242a26,
   manila: 0xe3c887,
+  manilaLit: 0xf3dd9b,
   tray: 0x9d8f6b,
   brass: 0xc7a24d,
   card: 0xf8f5ec,
   ink: '#25408a',
+  soft: '#4a463f',
   rule: 'rgba(29, 27, 24, 0.22)',
 } as const;
+/** The flags are the page's own pens: marker, red pen, blue pen, manila. */
+const FLAG_COLORS = [0xffe566, 0xbf352b, 0x25408a, 0xcfae63, 0xffe566, 0xbf352b] as const;
+
+const CARD_W = 512;
+const CARD_H = Math.round((CARD_W * CABINET.labelH) / CABINET.labelW);
 
 function standard(color: number, roughness: number, metalness = 0): MeshStandardMaterial {
   return new MeshStandardMaterial({ color, roughness, metalness });
 }
 
-/** The handwriting on a card. Drawn into a canvas, so the page's own pen face is the one on the cabinet. */
-function paintCard(canvas: HTMLCanvasElement, text: string): void {
+/** The handwriting on a card: the drawer's name small above, its number large below, in the page's own pen face. */
+function paintCard(canvas: HTMLCanvasElement, label: string, value: string): void {
   const context = canvas.getContext('2d');
   if (context === null) return;
   const { width, height } = canvas;
@@ -84,17 +108,22 @@ function paintCard(canvas: HTMLCanvasElement, text: string): void {
   context.fillStyle = '#f8f5ec';
   context.fillRect(0, 0, width, height);
   context.strokeStyle = PALETTE.rule;
-  context.lineWidth = 2;
-  context.strokeRect(5, 5, width - 10, height - 10);
-  let size = Math.round(height * 0.78);
+  context.lineWidth = 3;
+  context.strokeRect(6, 6, width - 12, height - 12);
   context.textAlign = 'center';
-  context.textBaseline = 'middle';
-  context.fillStyle = PALETTE.ink;
-  do {
-    context.font = `${size}px "Reenie Beanie", cursive`;
-    size -= 4;
-  } while (context.measureText(text).width > width * 0.86 && size > 16);
-  context.fillText(text, width / 2, height / 2 + height * 0.04);
+  context.textBaseline = 'alphabetic';
+
+  const write = (text: string, start: number, color: string, y: number, limit: number) => {
+    let size = start;
+    context.fillStyle = color;
+    do {
+      context.font = `${size}px "Reenie Beanie", cursive`;
+      size -= 4;
+    } while (context.measureText(text).width > width * limit && size > 14);
+    context.fillText(text, width / 2, y);
+  };
+  write(label, Math.round(height * 0.54), PALETTE.soft, height * 0.4, 0.9);
+  write(value, Math.round(height * 0.74), PALETTE.ink, height * 0.93, 0.9);
 }
 
 /**
@@ -118,37 +147,34 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
   host.append(canvas);
 
   const scene = new Scene();
-  const camera = new PerspectiveCamera(FOV, 4, 0.1, 40);
-  scene.add(new HemisphereLight(0xfff6e0, 0x4d493c, 1.35));
+  const camera = new PerspectiveCamera(FOV, 0.3, 0.1, 60);
+  scene.add(new HemisphereLight(0xfff6e0, 0x4d493c, 1.3));
   scene.add(new AmbientLight(0xffffff, 0.35));
-  const sun = new DirectionalLight(0xffffff, 2.1);
-  sun.position.set(-2.4, 3.2, 4.2);
+  const sun = new DirectionalLight(0xffffff, 2.2);
+  sun.position.set(-2.8, 3.4, 4.6);
   scene.add(sun);
 
   const { count, drawerW, drawerH, drawerD, frontT, gap, wall } = CABINET;
   const cabinet = new Group();
   scene.add(cabinet);
 
-  // The carcass: a top, a bottom, a back wall, the two ends and a divider between neighbours.
+  // The carcass: a top, a bottom, the two sides, a back wall and a divider between neighbours.
   const enamel = keep(standard(PALETTE.enamel, 0.62, 0.25));
   const interior = keep(standard(PALETTE.interior, 0.95));
   const plate = (w: number, h: number, d: number, x: number, y: number, z: number, material: Material) => {
-    const geometry = keep(new BoxGeometry(w, h, d));
-    const mesh = new Mesh(geometry, material);
+    const mesh = new Mesh(keep(new BoxGeometry(w, h, d)), material);
     mesh.position.set(x, y, z);
     return mesh;
   };
-  const halfH = drawerH / 2 + gap / 2;
-  cabinet.add(plate(BODY_W, gap, BODY_D, 0, halfH, 0, enamel));
-  cabinet.add(plate(BODY_W, gap, BODY_D, 0, -halfH, 0, enamel));
+  cabinet.add(plate(BODY_W, gap, BODY_D, 0, BODY_H / 2 - gap / 2, 0, enamel));
+  cabinet.add(plate(BODY_W, gap, BODY_D, 0, -(BODY_H / 2 - gap / 2), 0, enamel));
   cabinet.add(plate(gap, BODY_H, BODY_D, -(BODY_W / 2 - gap / 2), 0, 0, enamel));
   cabinet.add(plate(gap, BODY_H, BODY_D, BODY_W / 2 - gap / 2, 0, 0, enamel));
   cabinet.add(plate(BODY_W, BODY_H, wall, 0, 0, -BODY_D / 2 + wall / 2, interior));
   for (let i = 0; i < count - 1; i += 1) {
-    cabinet.add(plate(gap, drawerH, BODY_D, slotX(i) + drawerW / 2 + gap / 2, 0, 0, enamel));
+    cabinet.add(plate(drawerW, gap, BODY_D, 0, slotY(i) - drawerH / 2 - gap / 2, 0, enamel));
   }
 
-  // The five drawers. `group.position.z` is how far each is pulled.
   const frontGeometry = keep(new RoundedBoxGeometry(drawerW, drawerH, frontT, 2, CABINET.bevelR));
   const trayDepth = drawerD - frontT - wall;
   const trayFloor = keep(new BoxGeometry(drawerW - 2 * wall, wall, trayDepth));
@@ -157,65 +183,119 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
   const handleGeometry = keep(new CylinderGeometry(CABINET.handleR, CABINET.handleR, CABINET.handleW, 14));
   handleGeometry.rotateZ(Math.PI / 2);
   const cardGeometry = keep(new BoxGeometry(CABINET.labelW, CABINET.labelH, CABINET.labelT));
-  const manila = keep(standard(PALETTE.manila, 0.82));
+  const flagGeometry = keep(new BoxGeometry(CABINET.flagW, CABINET.flagH, CABINET.flagT));
   const tray = keep(standard(PALETTE.tray, 0.92));
   const brass = keep(standard(PALETTE.brass, 0.36, 0.55));
   const cardEdge = keep(standard(PALETTE.card, 0.9));
+  const flagMaterials = FLAG_COLORS.map((color) => keep(standard(color, 0.7)));
+  const manila = new Color(PALETTE.manila);
+  const manilaLit = new Color(PALETTE.manilaLit);
 
+  interface Flag {
+    readonly mesh: Mesh;
+    readonly spring: Spring;
+  }
   interface Slot {
     readonly group: Group;
-    readonly front: Mesh;
-    readonly canvas: HTMLCanvasElement;
+    readonly frontMaterial: MeshStandardMaterial;
+    readonly cardFace: MeshStandardMaterial;
+    readonly cardCanvas: HTMLCanvasElement;
     readonly texture: CanvasTexture;
+    readonly flags: Flag[];
+    readonly pull: Spring;
+    readonly glow: Spring;
+    readonly pickable: Mesh[];
     open: boolean;
-    pull: number;
+    folders: number;
+    holdUntil: number;
+    label: string;
+    value: string;
   }
   const slots: Slot[] = [];
   const frontZ = BODY_D / 2 - frontT / 2;
+  const frontFace = BODY_D / 2;
 
   for (let i = 0; i < count; i += 1) {
     const group = new Group();
-    group.position.x = slotX(i);
+    group.position.y = slotY(i);
+    const pickable: Mesh[] = [];
 
-    const front = new Mesh(frontGeometry, manila);
+    const frontMaterial = keep(standard(PALETTE.manila, 0.82));
+    const front = new Mesh(frontGeometry, frontMaterial);
     front.position.z = frontZ;
     group.add(front);
+    pickable.push(front);
 
     const floor = new Mesh(trayFloor, tray);
     floor.position.set(0, -drawerH / 2 + wall * 1.5, frontZ - frontT / 2 - trayDepth / 2);
     group.add(floor);
     for (const side of [-1, 1]) {
-      const wallMesh = new Mesh(traySide, tray);
-      wallMesh.position.set(side * (drawerW / 2 - wall * 1.5), 0, frontZ - frontT / 2 - trayDepth / 2);
-      group.add(wallMesh);
+      const sideMesh = new Mesh(traySide, tray);
+      sideMesh.position.set(side * (drawerW / 2 - wall * 1.5), 0, frontZ - frontT / 2 - trayDepth / 2);
+      group.add(sideMesh);
     }
     const back = new Mesh(trayBack, tray);
     back.position.set(0, 0, frontZ - frontT / 2 - trayDepth + wall / 2);
     group.add(back);
 
     const handle = new Mesh(handleGeometry, brass);
-    handle.position.set(0, -drawerH * 0.28, BODY_D / 2 + 0.03);
+    handle.position.set(0, -drawerH * 0.38, frontFace + 0.03);
     group.add(handle);
+    pickable.push(handle);
 
     const cardCanvas = document.createElement('canvas');
-    cardCanvas.width = 256;
-    cardCanvas.height = Math.round((256 * CABINET.labelH) / CABINET.labelW);
+    cardCanvas.width = CARD_W;
+    cardCanvas.height = CARD_H;
     const texture = keep(new CanvasTexture(cardCanvas));
     texture.colorSpace = SRGBColorSpace;
-    texture.anisotropy = 4;
-    const face = keep(new MeshStandardMaterial({ map: texture, roughness: 0.9 }));
+    texture.anisotropy = 8;
+    const cardFace = keep(
+      new MeshStandardMaterial({ map: texture, roughness: 0.9, emissive: 0xffffff, emissiveMap: texture }),
+    );
+    cardFace.emissiveIntensity = 0;
     // A box takes six materials in the order +x, -x, +y, -y, +z, -z; only the front carries the writing.
-    const card = new Mesh(cardGeometry, [cardEdge, cardEdge, cardEdge, cardEdge, face, cardEdge]);
-    card.position.set(0, drawerH * 0.12, BODY_D / 2 + CABINET.labelT / 2);
+    const card = new Mesh(cardGeometry, [cardEdge, cardEdge, cardEdge, cardEdge, cardFace, cardEdge]);
+    card.position.set(0, -drawerH * 0.04, frontFace + CABINET.labelT / 2);
     group.add(card);
+    pickable.push(card);
+
+    const flags: Flag[] = [];
+    for (let j = 0; j < CABINET.flagMax; j += 1) {
+      const mesh = new Mesh(flagGeometry, flagMaterials[j % flagMaterials.length] ?? tray);
+      mesh.position.set(flagX(j), drawerH * 0.38, frontFace + CABINET.flagT / 2);
+      mesh.scale.setScalar(0.0001);
+      mesh.visible = false;
+      group.add(mesh);
+      pickable.push(mesh);
+      flags.push({ mesh, spring: { x: 0, v: 0 } });
+    }
 
     cabinet.add(group);
-    slots.push({ group, front, canvas: cardCanvas, texture, open: false, pull: 0 });
-    paintCard(cardCanvas, cardText(''));
+    slots.push({
+      group,
+      frontMaterial,
+      cardFace,
+      cardCanvas,
+      texture,
+      flags,
+      // Every drawer starts out and closes one after another, so the cabinet tidies itself as it appears.
+      pull: { x: CABINET.pull * INTRO_OUT, v: 0 },
+      glow: { x: 0, v: 0 },
+      pickable,
+      open: false,
+      folders: 0,
+      holdUntil: 0,
+      label: '',
+      value: '',
+    });
+    paintCard(cardCanvas, cardText(''), cardText(''));
     texture.needsUpdate = true;
   }
 
-  const hovered = { index: null as number | null };
+  const target = { hovered: null as number | null, pressed: null as number | null };
+  const leanTarget = { yaw: 0, pitch: 0 };
+  const leanYaw: Spring = { x: 0, v: 0 };
+  const leanPitch: Spring = { x: 0, v: 0 };
   const raycaster = new Raycaster();
   const pointer = new Vector2();
   let disposed = false;
@@ -223,18 +303,52 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
   let last = 0;
   let width = 0;
   let height = 0;
+  let introAt: number | null = null;
 
   const frame = (now: number) => {
     if (disposed) return;
+    const seconds = now / 1000;
     const dt = last === 0 ? 0.016 : Math.min(0.05, (now - last) / 1000);
     last = now;
-    let moving = false;
-    for (const [i, slot] of slots.entries()) {
-      const target = pullTarget(slot.open, hovered.index === i);
-      slot.pull = settled(slot.pull, target) ? target : approach(slot.pull, target, dt, DRAWER_TAU);
-      if (slot.pull !== target) moving = true;
-      slot.group.position.z = slot.pull;
+    if (introAt === null) {
+      introAt = seconds;
+      for (const [i, slot] of slots.entries()) slot.holdUntil = seconds + i * INTRO_STAGGER;
     }
+    let moving = false;
+
+    stepSpring(leanYaw, leanTarget.yaw, dt);
+    stepSpring(leanPitch, leanTarget.pitch, dt);
+    if (!springSettled(leanYaw, leanTarget.yaw) || !springSettled(leanPitch, leanTarget.pitch)) moving = true;
+    cabinet.rotation.y = REST_YAW + leanYaw.x;
+    cabinet.rotation.x = leanPitch.x;
+
+    for (const [i, slot] of slots.entries()) {
+      const hovered = target.hovered === i;
+      const pressed = target.pressed === i;
+      const goal =
+        seconds < slot.holdUntil ? CABINET.pull * INTRO_OUT : pullTarget({ open: slot.open, hovered, pressed });
+      stepSpring(slot.pull, goal, dt);
+      if (seconds < slot.holdUntil || !springSettled(slot.pull, goal)) moving = true;
+      slot.group.position.z = slot.pull.x;
+
+      const glowGoal = slot.open || hovered || pressed ? 1 : 0;
+      stepSpring(slot.glow, glowGoal, dt);
+      if (!springSettled(slot.glow, glowGoal)) moving = true;
+      const lit = Math.min(1, Math.max(0, slot.glow.x));
+      slot.frontMaterial.color.lerpColors(manila, manilaLit, lit);
+      slot.cardFace.emissiveIntensity = lit * 0.16;
+
+      for (const [j, flag] of slot.flags.entries()) {
+        const up = slot.open && j < slot.folders && slot.pull.x > flagThreshold(j);
+        const flagGoal = up ? 1 : 0;
+        stepSpring(flag.spring, flagGoal, dt);
+        if (!springSettled(flag.spring, flagGoal)) moving = true;
+        const size = Math.max(0.0001, flag.spring.x);
+        flag.mesh.scale.setScalar(size);
+        flag.mesh.visible = flag.spring.x > 0.002 || up;
+      }
+    }
+
     renderer.render(scene, camera);
     if (!moving) {
       renderer.setAnimationLoop(null);
@@ -260,14 +374,12 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
-    // Framed for the plane a fully pulled drawer reaches, not the cabinet's middle: a pulled drawer is nearer the camera
-    // and so drawn larger, and an outer one framed any other way is cut off by the canvas edge. A little above and in
-    // front, so the trays of pulled drawers show and the fronts stay readable.
-    const pulledPlane = BODY_D / 2 + CABINET.pull;
-    const distance = fitDistance(camera.aspect, FOV, BODY_W * 1.04) + pulledPlane;
-    const lean = 0.2;
-    camera.position.set(0, Math.sin(lean) * distance, Math.cos(lean) * distance);
-    camera.lookAt(0, -0.02, 0);
+    // Fitted for the widest the cabinet ever stands (turned furthest by the pointer, a drawer fully out) and backed off to
+    // the plane a pulled drawer reaches: a drawer nearer the camera is drawn larger, and framed any other way an outer
+    // one is cut off by the canvas edge.
+    const distance = fitDistance(camera.aspect, FOV, frameExtent(REST_YAW + LEAN_YAW)) + BODY_D / 2 + CABINET.pull;
+    camera.position.set(0, 0, distance);
+    camera.lookAt(0, 0, 0);
     camera.updateProjectionMatrix();
     renderer.render(scene, camera);
   };
@@ -296,16 +408,45 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
       wake();
     },
     setHover(index) {
-      if (hovered.index === index) return;
-      hovered.index = index;
+      if (target.hovered === index) return;
+      target.hovered = index;
       wake();
     },
-    setCard(index, text) {
+    setPress(index) {
+      if (target.pressed === index) return;
+      target.pressed = index;
+      wake();
+    },
+    setCard(index, label, value) {
       const slot = slots[index];
       if (slot === undefined) return;
-      paintCard(slot.canvas, cardText(text));
+      const nextLabel = cardText(label, 10);
+      const nextValue = cardText(value);
+      if (slot.label === nextLabel && slot.value === nextValue) return;
+      const changed = slot.value !== '' && slot.value !== nextValue;
+      slot.label = nextLabel;
+      slot.value = nextValue;
+      paintCard(slot.cardCanvas, nextLabel, nextValue);
       slot.texture.needsUpdate = true;
+      // A number that changed under the person's eyes knocks its drawer, once, so it is felt as well as read.
+      if (changed) slot.pull.v += 1.6;
       renderer.render(scene, camera);
+      wake();
+    },
+    setFolders(index, folders) {
+      const slot = slots[index];
+      if (slot === undefined) return;
+      const next = Math.max(0, Math.min(CABINET.flagMax, Math.floor(folders)));
+      if (slot.folders === next) return;
+      slot.folders = next;
+      wake();
+    },
+    lean(dx, dy) {
+      const next = leanFor(dx, dy);
+      if (leanTarget.yaw === next.yaw && leanTarget.pitch === next.pitch) return;
+      leanTarget.yaw = next.yaw;
+      leanTarget.pitch = next.pitch;
+      wake();
     },
     pick(clientX, clientY) {
       const rect = canvas.getBoundingClientRect();
@@ -313,11 +454,11 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
       pointer.set(((clientX - rect.left) / rect.width) * 2 - 1, -(((clientY - rect.top) / rect.height) * 2 - 1));
       raycaster.setFromCamera(pointer, camera);
       const hit = raycaster.intersectObjects(
-        slots.map((slot) => slot.front),
+        slots.flatMap((slot) => slot.pickable.filter((mesh) => mesh.visible)),
         false,
       )[0];
       if (hit === undefined) return null;
-      const index = slots.findIndex((slot) => slot.front === hit.object);
+      const index = slots.findIndex((slot) => slot.pickable.includes(hit.object as Mesh));
       return index === -1 ? null : index;
     },
     resize() {
@@ -337,5 +478,6 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
   };
 
   place();
+  wake();
   return handle;
 }

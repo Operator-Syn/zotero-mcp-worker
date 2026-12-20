@@ -3,7 +3,7 @@ import { FILE_COPY_DAYS, LANDING_URL, PRODUCT_NAME, ZOTERO_KEYS_URL } from '~/co
 import type { Account, ConnectApi, StateResult, WriteScopeWarning } from '~/lib/api';
 import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/permissions';
 import { AccessTokens } from './AccessTokens';
-import { CabinetStrip } from './CabinetStrip';
+import { Cabinet } from './Cabinet';
 import { Colophon } from './Colophon';
 import { Drawer } from './Drawer';
 import { Masthead } from './Masthead';
@@ -463,7 +463,7 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
       )}
 
       <div className="mt-6">
-        {ready && account.libraries !== null && <CabinetStrip />}
+        {ready && account.libraries !== null && <Cabinet />}
 
         {ready && <UsagePanel api={api} />}
 
@@ -476,7 +476,9 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
             id="grants"
             title="what this key may do"
             summary={account.permissions.canWrite ? 'Read and make changes' : 'Read only'}
+            label="key"
             tag={account.permissions.canWrite ? 'write' : 'read'}
+            folders={describeGrants(account.permissions).filter((grant) => grant.allowed).length}
           >
             <section aria-labelledby="grants-title">
               <ul className="space-y-2">
@@ -502,7 +504,9 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
           <Drawer
             id="libraries"
             title="libraries it reaches"
+            label="libraries"
             tag={String(account.libraries.length)}
+            folders={account.libraries.length}
             summary={
               account.libraries.length === 0
                 ? 'None reachable'

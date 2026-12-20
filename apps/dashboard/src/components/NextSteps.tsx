@@ -17,7 +17,14 @@ interface NextStepsProps {
 
 export function NextSteps({ address }: NextStepsProps) {
   return (
-    <Drawer id="next" title="what to do next" summary="The address, then four steps" tag="setup">
+    <Drawer
+      id="next"
+      title="what to do next"
+      summary="The address, then four steps"
+      label="setup"
+      tag="4 steps"
+      folders={4}
+    >
       <section aria-labelledby="next-title">
         <p className="max-w-xl text-[1.05rem] text-ink">
           Your key is stored. To let an assistant read your library, give it the address below and sign in with the same

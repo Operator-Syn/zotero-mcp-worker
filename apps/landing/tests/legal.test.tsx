@@ -176,6 +176,21 @@ describe('the terms promise only what the product does', () => {
     expect(terms).toContain(`governed by the laws of ${GOVERNING_LAW}`);
   });
 
+  it('describes a donation as voluntary and not refundable, for as long as the code runs it', () => {
+    // The duration is a constant in core; the sentence is prose here, so the prose is read against the constant.
+    const days = Number(read('packages/core/src/tenants.ts').match(/BOOST_DURATION_DAYS = (\d+)/)?.[1]);
+    const words = { 14: 'fourteen', 30: 'thirty', 60: 'sixty' } as const;
+    expect(words[days as keyof typeof words]).toBeDefined();
+    expect(terms).toContain(`${words[days as keyof typeof words]} days`);
+    expect(terms).toMatch(/donation is voluntary/i);
+    expect(terms).toMatch(/not a payment for the service/i);
+    expect(terms).toMatch(/not refundable/i);
+    expect(terms).toMatch(/does not change who is allowed to connect/i);
+    // A refund is recorded and the boost it paid for is not cut short.
+    expect(read('apps/mcp/src/donations.ts')).toMatch(/donation_refunded/);
+    expect(read('apps/mcp/docs/12-donations.md')).toMatch(/a refund is recorded and never\s+shortens it/i);
+  });
+
   it('describes the delete safeguard the Worker enforces', () => {
     expect(read('apps/mcp/AGENTS.md')).toMatch(/require a `confirm` argument that must match the target exactly/);
     expect(terms).toContain('refuses a permanent delete unless the request names the exact item');

@@ -30,6 +30,16 @@ request and never reaches the renderer. `apps/mcp/tests/gate.test.ts` sends a
 capped read and a capped render with a `fetch` stub that throws on any call, and
 asserts zero upstream calls.
 
+## The cap is per counter, not per allowance
+
+`consumeUsage` compares one row against `limits.dailyCap`: reads land under `<day>` and renders under
+`<day>:render`, and each is capped on its own. A tenant can therefore spend its whole read budget and
+still render, or the reverse, and a refusal is always about one counter.
+
+`docs/11-usage-display.md` records what that does to the share the dashboard and `/connect/usage`
+report, and **#114** decides whether the two become one pooled allowance. Until it is decided, do not
+describe the allowance as a single budget in any document or sentence a customer reads.
+
 ## A page served from the cache
 
 `zotero_pdf_pages` stores every page it renders in R2 and serves repeats from
