@@ -23,9 +23,11 @@
 
 import { insufficientScope, type OAuthResourceAuth } from '@cloudflare/workers-oauth-provider';
 import {
+  consumeRate,
   consumeUsage,
   decryptKey,
   type MasterKeyring,
+  type RateRefused,
   type Tenant,
   TenantsRepository,
   type UsageRefused,
@@ -146,6 +148,31 @@ function refused(status: number, message: string): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+/**
+ * The pacing refusal, next to the cap's so the two cannot drift apart in shape.
+ *
+ * Both are `429` because the client's move is the same — wait `Retry-After` and
+ * retry — but the `code` tells them apart and the message says which one it is:
+ * this lifts on its own within seconds, the cap rolls at the day boundary.
+ * Neither reaches Zotero or the renderer.
+ */
+function rateRefused(decision: RateRefused): Response {
+  return new Response(
+    JSON.stringify({
+      error:
+        `Too many requests for ${decision.kind} work: ${decision.weight} read-equivalents are needed and ` +
+        `about ${decision.tokens.toFixed(1)} are available. This is a burst limit that clears on its own, ` +
+        `not the daily cap; retry after ${decision.retryAfterSeconds} seconds.`,
+      code: 'rate_limit',
+      retryAfterSeconds: decision.retryAfterSeconds,
+    }),
+    {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(decision.retryAfterSeconds) },
+    },
+  );
 }
 
 /**
@@ -393,6 +420,18 @@ async function continueWithTenant(
   // boundary, host slot first because it was taken second.
   let handedOff = false;
   try {
+    // Pacing comes before the daily charge, and both before any upstream
+    // request. A burst stopped here must spend no budget: the starvation this
+    // exists to prevent is a tenant that spends its day's allowance in a minute
+    // and then fails its own renders on the cap for the rest of the day.
+    //
+    // After the render slot, deliberately. A busy renderer is a queue wait, and
+    // a retry against it must not cost the tenant twenty tokens each time — so
+    // the slot answers first and this answers second. The refusal returns from
+    // inside the `try` so the `finally` releases any slot already taken.
+    const pace = await consumeRate(env.DB, tenant.id, kind, new Date());
+    if (!pace.allowed) return { ok: false, response: rateRefused(pace) };
+
     // Consume the tenant's daily budget before any Zotero or renderer request:
     // one charge per admitted request, a render charged at the render weight
     // and everything else one read. A refusal therefore reaches neither

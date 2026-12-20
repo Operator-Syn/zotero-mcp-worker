@@ -13,8 +13,10 @@ tenant write-policy checks have passed and **before** `tenantReach` and before
 1. an OAuth or tenant token resolves to one tenant;
 2. its credential decrypts and the tenant's own write policy allows the call;
 3. the request's tool calls are known and at least one names a real tool;
-4. `consumeUsage(env.DB, tenant.id, kind, now)` charges it;
-5. only then does the reachable set load and the tool run.
+4. `consumeRate(env.DB, tenant.id, kind, now)` paces it — refusing a burst
+   before it can spend anything (`09-rate-limit.md`);
+5. `consumeUsage(env.DB, tenant.id, kind, now)` charges it;
+6. only then does the reachable set load and the tool run.
 
 A request containing `zotero_pdf_pages` is charged the **render** weight (20
 read-equivalents); every other admitted tool call is charged one **read**. A
@@ -62,3 +64,9 @@ tool call with the operator token; it succeeds. Only the tenant paths
 - `packages/core/tests/usage.test.ts` — the counter and reset (in `@zmcp/core`).
 - `apps/mcp/tests/gate.test.ts` — the `429` shape, the render kind, no upstream
   call on refusal, and the uncapped operator path.
+
+## Not this page
+
+Pacing — how fast a tenant may spend, as distinct from how much — is
+`09-rate-limit.md`. It is checked at the same point in `continueWithTenant`, one
+step earlier, and it is the reason a burst cannot burn the day's allowance.

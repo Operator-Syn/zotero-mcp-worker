@@ -14,7 +14,7 @@ a queue slot, which is why the concurrency refusal is not another `429`.
 
 This page owns **admission**: whether a tenant may start a render. The single
 render host's **ordering** — who among the admitted renders goes first — is a
-separate, global limit in `09-render-queue.md`, with its own two codes.
+separate, global limit in `10-render-queue.md`, with its own two codes.
 
 ## The count lives in a Durable Object, one per tenant
 

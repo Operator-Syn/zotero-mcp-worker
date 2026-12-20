@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CLAIMS, type MarginClaim } from '~/content/demo';
 import { useInView } from '~/hooks/useInView';
 import { usePrefersReducedMotion } from '~/hooks/usePrefersReducedMotion';
-import { InterestForm } from './InterestForm';
 import { ArrowMark, BurstMark, CircleMark, CoffeeRing, PaperClip, SpiralMark, SquiggleMark, TickMark } from './marks';
 import { Sheet } from './Sheet';
+import { SignInLink } from './SignInLink';
 
 const AUTO_RESOLVE_MS = 900;
 
@@ -212,7 +212,7 @@ export function Hero() {
           </p>
 
           <div className="mt-9 max-w-[34rem]">
-            <InterestForm variant="hero" />
+            <SignInLink variant="hero" />
           </div>
 
           <div className="relative mt-8 w-fit">

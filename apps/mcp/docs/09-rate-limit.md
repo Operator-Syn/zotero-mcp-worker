@@ -1,0 +1,118 @@
+# Pacing: the per-tenant burst limit
+
+`05-daily-caps.md` owns **how much** a tenant may spend in a day. This page owns
+**how fast** — a separate limit, checked first, because the two answer different
+questions and only one of them can be spent.
+
+## Why a second limit exists
+
+The daily cap alone lets a tenant spend its whole day's allowance in a minute.
+When that happens the tenant is not "throttled": it is out. Its reads are gone
+and its renders then fail on `daily_cap` for the remaining twenty-three hours,
+which is the tenant starving itself.
+
+The render concurrency gate is not that limit either. `RENDER_CONCURRENCY_LIMIT`
+is acquired only for renders (`principal.ts`, `kind === 'render'`), so it bounds
+how many PDF page renders run at once. Every other tool — search, item, list,
+fulltext — bypasses it. Four concurrent renders finishing in 200 ms is twenty a
+second; a loop of cheap reads never meets the gate at all. Concurrency bounds
+simultaneous work, a rate bounds work per unit time, and a burst needs the
+second one.
+
+## Where the charge happens
+
+`apps/mcp/src/principal.ts` — `continueWithTenant`, in this order:
+
+1. the render slot, for a render only (a queue wait answers before pacing, so a
+   retry against a busy renderer does not cost the tenant twenty tokens);
+2. `consumeRate(env.DB, tenant.id, kind, now)` — this page;
+3. `consumeUsage(...)` — the daily charge;
+4. `tenantReach`, then dispatch.
+
+Pacing comes before the daily charge deliberately: a request refused here has
+spent no budget. That is the whole point. `apps/mcp/tests/gate.test.ts` asserts
+it directly — a paced request leaves `getUsage` at zero.
+
+Both charges share `USAGE_WEIGHTS`: a render costs 20 read-equivalents, every
+other admitted call costs 1.
+
+## The bucket
+
+One row per tenant in `usage_rate`, holding a balance and the instant that
+balance was last accounted for. `consumeRate` is one atomic statement:
+
+- refill by `elapsed × 1` token, where elapsed is measured from the row's own
+  `updated_at` and clamped at zero, so a clock that went backwards refills
+  nothing;
+- cap the balance at `RATE_BURST`;
+- take the weight, but only if the balance covers it.
+
+A refusal matches no row to update, so the balance and the instant stay exactly
+where they were — the same "a refusal moves nothing" rule as the daily counter.
+`updated_at` moves forward only (`MAX(updated_at, ?)`), because rewinding it
+would hand the next request a free refill.
+
+| Constant                 | Value | Meaning                                 |
+| ------------------------ | ----- | --------------------------------------- |
+| `RATE_BURST`             | 120   | read-equivalents spendable at once      |
+| `RATE_REFILL_PER_SECOND` | 1     | 60 read-equivalents a minute, sustained |
+
+An assistant making a handful of calls per turn never meets it. A loop that would
+spend 10,000 in a minute is stopped at 120 and then paced at 60 a minute. A
+render's burst is six and its sustained ceiling three a minute, which is the
+intended consequence of charging a single-flight renderer its own weight.
+
+Both numbers are arguments to `consumeRate`, and the `usage_rate` table is one
+row per tenant regardless of them — so a tier or a route-specific limit is a
+caller's decision later, not a migration.
+
+## The refusal
+
+Status `429`, the same status as the cap because the client's move is identical —
+wait `Retry-After`, retry — with a different `code` and a message that says which
+limit it met:
+
+```json
+{
+  "error": "Too many requests for read work: 1 read-equivalents are needed and about 0.0 are available. This is a burst limit that clears on its own, not the daily cap; retry after 1 seconds.",
+  "code": "rate_limit",
+  "retryAfterSeconds": 1
+}
+```
+
+`Retry-After` is the real wait, computed from how short the balance is and the
+refill rate, not an estimate: `ceil((weight − available) / refillPerSecond)`, at
+least one second. For a render that is 20 seconds from an empty bucket.
+
+The three refusals stay distinguishable by `code` and by when they lift:
+
+| Refusal            | Status | `code`               | Lifts                    |
+| ------------------ | ------ | -------------------- | ------------------------ |
+| Daily cap          | `429`  | `daily_cap`          | at the next day boundary |
+| Pacing             | `429`  | `rate_limit`         | in seconds               |
+| Render concurrency | `503`  | `render_concurrency` | in seconds               |
+
+## The tenant-only boundary
+
+Like the daily cap, the deployment's `MCP_AUTH_TOKEN` names no tenant and is not
+paced. Only `TENANCY_MODE=on` paths reach `consumeRate`.
+
+## Tests
+
+- `packages/core/tests/usage.test.ts` — the bucket itself: exact weight, an
+  empty bucket refusing and moving nothing, the wait it reports being the wait
+  that admits, the render weight, per-tenant separation, a backwards clock, and
+  a burst ceiling.
+- `apps/mcp/tests/gate.test.ts` — the `429`/`rate_limit` shape, zero upstream
+  calls, no daily budget spent, the render weight, and the uncapped operator
+  path.
+
+## When this should move
+
+D1 is a single SQLite primary and every request already writes the daily
+counter, so this doubles the writes per request. At pilot scale that is
+nothing. If write volume ever bites, the limiter moves into the Durable Object
+that already exists for renders (`src/rendergate.ts`), which is exact and
+already has storage, an alarm and tests — at the cost of a DO request on every
+tool call, reads included. That trade is recorded in issue #7 and is not made
+here.
