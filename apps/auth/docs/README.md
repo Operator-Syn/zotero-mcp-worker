@@ -24,6 +24,8 @@ Registration is Dynamic Client Registration (RFC 7591): `POST /oauth/register` r
 2. The browser is redirected to Google with a signed, ten-minute `state` carrying the original authorization request and a nonce.
 3. `GET /auth/google/callback` verifies the state, exchanges the code at Google, verifies the ID token (signature, issuer, audience, expiry, nonce), and creates or refreshes the account row.
 4. The consent page names the client, the redirect host and each scope. `completeAuthorization()` runs only after **Allow**. The page's CSP lets the form go to this Worker and to the client's redirect origin, because the browser checks the redirect after the POST too; the consent value is one-use, so a second click issues no second code.
+
+The page is one inline stylesheet in `src/consent.ts`: the dashboard's palette and serif stack (its two web fonts are not loaded, since the CSP allows nothing to load), a paper sheet on the desk, Allow and Deny as equal-weight buttons, and a write permission set apart in words as well as colour. `tests/consent.test.ts` holds the escaping, the form contract and that the page loads nothing.
 5. The client receives its `code`, its `state`, and the RFC 9207 `iss`.
 
 ## Scopes
