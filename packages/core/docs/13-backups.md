@@ -54,6 +54,19 @@ The script never writes into the repository: its default output is under the OS 
 
 A manual run: `bun scripts/backup-d1.mjs [--out DIR] [--database NAME] [--no-upload]`, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set.
 
+### What the API token must be allowed to do
+
+A logged-in `wrangler` on a workstation inherits the person's own rights, so a backup that works by hand says nothing about the token CI uses. The token needs exactly two things beyond what deploying already requires:
+
+| Permission                              | Why                                 |
+| --------------------------------------- | ----------------------------------- |
+| Account → **D1** → Edit                 | the `/d1/database/<id>/export` call |
+| Account → **Workers R2 Storage** → Edit | the three `r2 object put` calls     |
+
+The `mcp-production` token is scoped for `wrangler deploy`, which needs neither, so the first scheduled run failed with `Authentication error [code: 10000]` on the export. The script now names those two permissions when it sees that error instead of passing the raw API text through, because "authentication error" on a scheduled job reads as an outage rather than as a missing box someone forgot to tick.
+
+Either grant both to the existing token, or mint a backup-only token with only those two and store it as its own environment secret — the second is the smaller blast radius if the token ever leaks.
+
 ## The restore drill
 
 `scripts/restore-drill.mjs --dump <path> [--target NAME] [--drop]` is the only accepted proof that a backup restores. It:

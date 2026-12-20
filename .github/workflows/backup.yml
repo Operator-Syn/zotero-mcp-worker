@@ -22,6 +22,9 @@ jobs:
     timeout-minutes: 15
     # Reuses mcp-production rather than a new environment: it already holds the Cloudflare token and account id
     # that reach this D1 database, and a second environment would be a second copy of the same credential to rotate.
+    # That token must also be allowed Account -> D1 -> Edit and Account -> Workers R2 Storage -> Edit; deploying
+    # needs neither, and without them the export fails with `Authentication error [code: 10000]`. See
+    # packages/core/docs/13-backups.md, "What the API token must be allowed to do".
     environment:
       name: mcp-production
     steps:

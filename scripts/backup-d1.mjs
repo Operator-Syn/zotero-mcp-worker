@@ -61,7 +61,23 @@ function wrangler(args) {
   });
   if (r.error) fail(`could not run bunx wrangler: ${r.error.message}`);
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
-  if (r.status !== 0) fail(`wrangler ${args.join(' ')} exited ${r.status}\n${output}`);
+  if (r.status !== 0) {
+    // A token scoped for `wrangler deploy` has neither permission this backup
+    // needs, and wrangler reports that as a bare authentication error. Say what
+    // is missing: on a scheduled job "authentication error" reads as an outage.
+    if (/Authentication error|code: 10000/.test(output)) {
+      fail(
+        `wrangler ${args.join(' ')} was refused for lack of permission.\n` +
+          'The API token needs: Account -> D1 -> Edit (the export) and\n' +
+          'Account -> Workers R2 Storage -> Edit (the object puts).\n' +
+          "A logged-in wrangler on a workstation uses the person's own rights, so a\n" +
+          'run that works by hand proves nothing about this token. See\n' +
+          'packages/core/docs/13-backups.md, "What the API token must be allowed to do".\n' +
+          `wrangler said:\n${output}`,
+      );
+    }
+    fail(`wrangler ${args.join(' ')} exited ${r.status}\n${output}`);
+  }
   return output;
 }
 
