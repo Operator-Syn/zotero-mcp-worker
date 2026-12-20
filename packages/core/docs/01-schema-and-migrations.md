@@ -56,3 +56,20 @@ The sending side's own record, keyed by PayPal's invoice id (`invoice_id`, parse
 It is not a term and not a payment: the donation model replaced prepaid terms, so nothing here expires and there is no grant. `tenant_id` has no foreign key, deliberately — an operator may admit the id a person's first connect will create (`acct_<account id>`) before the `tenants` row exists.
 
 The migration backfills every tenant that already exists at a fixed instant (`1767225600000`, 2026-01-01T00:00:00Z) with `admitted_by = 'backfill'`. That is not tidiness: every tenant that was operating before the gate was in the product, and `acct_1` is the operator's own account. A literal is used rather than `strftime('now')` so SQLite, D1 and a rebuilt test schema all store the same value. The behaviour is owned by `apps/mcp` (see its `AGENTS.md` and `docs/13-admission.md`); this file records only the schema. Not idempotent, like the rest.
+
+## Naming, and the one prefix that repeats
+
+A migration is `NNNN_name.sql`, four digits, `snake_case`, and **the prefix is the applied order**. D1 replays by name, so it sorts these filenames and runs them; nothing in the repository says "run this one first" other than the number. A new migration takes the next free number. Gaps are legal — a number is spent, not borrowed — and filling one later reorders history that has already run somewhere.
+
+Never rename or edit a migration that is applied. Wrangler keys `d1_migrations` on the **name**, so a renamed file reads as pending and is replayed against tables that already exist: the `CREATE TABLE` fails and the migrate step stops. That rule is why the repository has this state:
+
+| File                         | Applied     | Why it stayed                                                      |
+| ---------------------------- | ----------- | ------------------------------------------------------------------ |
+| `0011_donation_invoices.sql` | yes, first  | merged first, never touched since                                  |
+| `0011_file_links.sql`        | yes, second | merged from a parallel branch that had picked the same next number |
+
+Both were applied before anyone noticed, so the order is decided by filename sort (`_donation_` before `_file_`) rather than by the numbering, and `d1_migrations` is the only record of what actually happened. Renumbering one is a **production write** — move the file, make its `CREATE TABLE` `IF NOT EXISTS` so a replay is harmless, `DELETE FROM d1_migrations WHERE name = '<old name>'`, apply, and confirm nothing is pending — and it stays with the operator rather than happening mid-merge.
+
+`bun run check:migrations` (`.agents/skills/onboarding/scripts/check_migrations.mjs`) is what stops the next occurrence: every file must be named `NNNN_name.sql`, no two may share a prefix unless the pair is listed in the checker's `ACCEPTED` list, every migration must be imported by at least one suite's schema builder, and every such import must name a file that exists. The `ACCEPTED` entry is deleted in the same change that renumbers the pair, and a third `0011` is a failure rather than an exception.
+
+It deliberately does **not** check the order a builder applies them. `apps/mcp/tests/helpers/isolation.ts` runs `0001, 0004, 0002, 0010, 0003, …` on purpose — `accounts` must exist before anything referencing it, and a rebuild must follow the table it rebuilds — and the authorization suite builds only the three tables it needs. A checker that demanded filename order would fail a correct tree, which is worse than the gap it would close.
