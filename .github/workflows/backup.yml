@@ -39,7 +39,12 @@ jobs:
       - name: Export, verify and upload the dump
         run: bun scripts/backup-d1.mjs --out "${{ runner.temp }}/backups"
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # A dedicated token, `github-actions-eisora-backup`: D1 Write plus Workers R2 Storage Write
+          # and nothing else. The deploy token is scoped for `wrangler deploy` and cannot export a
+          # dump or write an object, and widening it would hand every workflow the ability to drop a
+          # database. Yashindo minted this one on 2026-12-20; rotate it in Cloudflare and re-set the
+          # secret together. See packages/core/docs/13-backups.md.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BACKUP_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - uses: actions/upload-artifact@v4
         with:
