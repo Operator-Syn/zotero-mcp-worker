@@ -58,4 +58,11 @@ describe('planSheet', () => {
       }
     }
   });
+
+  it('pins the red-pen ceiling itself, because the test above compares marks to the constant and cannot catch it moving', () => {
+    // The legibility rule (text on the bare desk stays as readable as today) rests on this number. A review found the
+    // suite stayed green with the cap at 0.95, so the number is held here, not only the marks against it.
+    expect(MARK_ALPHA_MAX).toBeLessThanOrEqual(0.3);
+    expect(MARK_ALPHA_MIN).toBeLessThanOrEqual(MARK_ALPHA_MAX);
+  });
 });
