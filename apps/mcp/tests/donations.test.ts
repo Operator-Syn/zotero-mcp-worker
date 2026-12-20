@@ -65,12 +65,16 @@ function invoice(overrides: InvoiceOverrides = {}): Record<string, unknown> {
     amount: { currency_code: 'USD', value: total },
     payments: { paid_amount: { currency_code: 'USD', value: paid } },
   };
-  if (overrides.custom_id !== null) resource.custom_id = overrides.custom_id ?? TENANT;
+  const tenant = overrides.custom_id === undefined ? TENANT : overrides.custom_id;
+  const detail: Record<string, unknown> = { currency_code: 'USD' };
+  if (tenant !== null) detail.reference = `eisora-tenant:${tenant}`;
+  resource.detail = detail;
   return resource;
 }
 
-function paypalEvent(id: string, eventType: string, resource: Record<string, unknown>): Record<string, unknown> {
-  return { id, create_time: '2026-12-20T10:30:45Z', event_type: eventType, resource };
+function paypalEvent(id: string, eventType: string, invoiceBody: Record<string, unknown>): Record<string, unknown> {
+  // Measured against a live sandbox delivery: `resource` is a wrapper around `invoice`.
+  return { id, create_time: '2026-12-20T10:30:45Z', event_type: eventType, resource: { invoice: invoiceBody } };
 }
 
 const SIGNATURE_HEADERS: Record<string, string> = {
@@ -217,7 +221,7 @@ describe('POST /paypal/webhook', () => {
     await expect(auditRows()).resolves.toEqual([]);
   });
 
-  it('an unknown tenant or a missing custom_id is 200 with the reason and no crash', async () => {
+  it('an unknown tenant or an invoice naming none is 200 with the reason and no crash', async () => {
     stubPaypal();
 
     const unknown = await deliver(paypalEvent('WH-UNKNOWN-1', PAID, invoice({ custom_id: 'no-such-tenant' })));
@@ -303,5 +307,30 @@ describe('POST /paypal/webhook', () => {
       webhook_id: 'WH-TEST-0001',
       webhook_event: event,
     });
+  });
+});
+
+describe('the measured delivery shape', () => {
+  it('a recorded external payment (MARKED_AS_PAID) grants the boost', async () => {
+    stubPaypal();
+    const response = await deliver(paypalEvent('WH-MARKED-1', PAID, invoice({ status: 'MARKED_AS_PAID' })));
+    expect(response.status).toBe(200);
+    await expect(donationRows()).resolves.toMatchObject([{ outcome: 'granted' }]);
+    await expect(boostUntil()).resolves.not.toBeNull();
+  });
+
+  it('a partially paid invoice does not grant, whatever the settled statuses allow', async () => {
+    stubPaypal();
+    await deliver(paypalEvent('WH-PARTIAL-2', PAID, invoice({ status: 'PARTIALLY_PAID', paid: '5.00' })));
+    await expect(donationRows()).resolves.toMatchObject([{ outcome: 'refused:not_fully_paid' }]);
+    await expect(boostUntil()).resolves.toBeNull();
+  });
+
+  it('an unwrapped resource is still read, so an older delivery is not refused', async () => {
+    stubPaypal();
+    const bare = { id: 'WH-BARE-1', create_time: '2026-12-20T10:30:45Z', event_type: PAID, resource: invoice() };
+    const response = await deliver(bare);
+    expect(response.status).toBe(200);
+    await expect(donationRows()).resolves.toMatchObject([{ outcome: 'granted' }]);
   });
 });
