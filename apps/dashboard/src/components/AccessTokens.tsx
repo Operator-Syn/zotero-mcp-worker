@@ -175,8 +175,10 @@ export function AccessTokens({ api, address, onSignedOut }: AccessTokensProps) {
         access tokens
       </h2>
       <p className="mt-4 max-w-xl text-[1.05rem] text-ink-soft">
-        For an assistant that cannot sign in the usual way. Make a token, then give it to the assistant as the header{' '}
-        <code className="font-code text-[0.95rem] text-ink">Authorization: Bearer</code> followed by the token, for{' '}
+        For an assistant that cannot sign in the usual way. Make a token, then give the assistant two things: a header
+        named <code className="font-code text-[0.95rem] text-ink">Authorization</code>, and for its value the word{' '}
+        <code className="font-code text-[0.95rem] text-ink">Bearer</code>, one space, then the token —{' '}
+        <code className="font-code text-[0.95rem] text-ink">Bearer zmcp_…</code>, no colon anywhere — for{' '}
         <code className="break-all font-code text-[0.95rem] text-ink">{address}</code>.
       </p>
 
