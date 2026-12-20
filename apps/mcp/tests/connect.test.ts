@@ -981,3 +981,301 @@ describe('a session check that cannot be answered is a 503, not a sign-out (issu
     expect(response.status).toBe(401);
   });
 });
+
+describe('access tokens for agents that cannot complete OAuth (issue #83)', () => {
+  /** The Worker as production runs it: tenancy on, so a bearer that is not an OAuth token takes the tenant path. */
+  function tenantsOn(session: { accountId: number } | null): Env {
+    return envFor(session, () => {}, { TENANCY_MODE: 'on' });
+  }
+
+  const OTHER_SESSION = 'other-session-id-000000000000000';
+
+  async function sha256Hex(value: string): Promise<string> {
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function tokenPost(path: string, body: unknown, cookie: string | null = LIVE_SESSION): Request {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (cookie !== null) headers.cookie = `connect_session=${cookie}`;
+    return new Request(new URL(path, RESOURCE), { method: 'POST', headers, body: JSON.stringify(body) });
+  }
+
+  function mcpCall(token: string, method = 'tools/list', params: unknown = {}): Request {
+    return new Request(new URL('/mcp', RESOURCE), {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+  }
+
+  /** An account with a stored key, and the Worker env that signs `LIVE_SESSION` in as it. */
+  async function connectedAccount(
+    subject = 'connect-test-subject',
+    session = LIVE_SESSION,
+  ): Promise<{
+    accountId: number;
+    tenantId: string;
+    env: Env;
+    session: string;
+  }> {
+    const created = await new TenantsRepository(db()).createAccount({
+      authIssuer: 'https://accounts.google.com',
+      authSubject: subject,
+    });
+    const env = tenantsOn({ accountId: created.id });
+    expect((await worker.fetch(postKey(session, ZOTERO_KEY), env, CTX)).status).toBe(200);
+    const row = await db()
+      .prepare('SELECT id FROM tenants WHERE account_id = ?')
+      .bind(created.id)
+      .first<{ id: string }>();
+    return { accountId: created.id, tenantId: row?.id ?? '', env, session };
+  }
+
+  async function create(env: Env, label = 'Claude Desktop', session = LIVE_SESSION): Promise<Response> {
+    return worker.fetch(tokenPost('/connect/tokens/create', { label }, session), env, CTX);
+  }
+
+  async function lastUsed(token: string): Promise<number | null> {
+    const row = await db()
+      .prepare('SELECT last_used_at FROM tenant_tokens WHERE token_hash = ?')
+      .bind(await sha256Hex(token))
+      .first<{ last_used_at: number | null }>();
+    return row?.last_used_at ?? null;
+  }
+
+  it('makes a token that is shown once, stored only as a hash, and works at /mcp straight away', async () => {
+    const { env, tenantId } = await connectedAccount();
+
+    const response = await create(env, '  Claude Desktop  ');
+    expect(response.status).toBe(201);
+    const made = (await response.json()) as { id: string; label: string; token: string; createdAt: string };
+    expect(made.token).toMatch(/^zmcp_[A-Za-z0-9_-]{43}$/);
+    expect(made.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(made.label).toBe('Claude Desktop');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+
+    // Nothing stored can be turned back into the token: one row, whose hash is the SHA-256 and holds no copy.
+    const rows = await db().prepare('SELECT * FROM tenant_tokens WHERE tenant_id = ?').bind(tenantId).all();
+    expect(rows.results).toHaveLength(1);
+    expect(JSON.stringify(rows.results)).not.toContain(made.token);
+    expect(rows.results[0]).toMatchObject({
+      token_hash: await sha256Hex(made.token),
+      id: made.id,
+      label: 'Claude Desktop',
+    });
+
+    const call = await worker.fetch(mcpCall(made.token), env, CTX);
+    expect(call.status).toBe(200);
+    expect(JSON.stringify(await call.json())).toContain('zotero_search');
+  });
+
+  it('needs a key that is still connected, not only a tenant that once had one', async () => {
+    const { env } = await connectedAccount();
+    expect((await worker.fetch(connectRequest('/connect/disconnect', LIVE_SESSION, 'POST'), env, CTX)).status).toBe(
+      200,
+    );
+
+    const response = await create(env);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: 'Connect a Zotero key first.' });
+    const count = await db().prepare('SELECT COUNT(*) AS count FROM tenant_tokens').first<{ count: number }>();
+    expect(count?.count).toBe(0);
+  });
+
+  it('lists a person their tokens without the token or its hash, and says whether they can make one', async () => {
+    const { env } = await connectedAccount();
+    const { token } = (await (await create(env)).json()) as { token: string };
+
+    const response = await worker.fetch(connectRequest('/connect/tokens', LIVE_SESSION), env, CTX);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain(token);
+    expect(text).not.toContain(await sha256Hex(token));
+    const body = JSON.parse(text) as { connected: boolean; limit: number; tokens: Array<Record<string, unknown>> };
+    expect(body.connected).toBe(true);
+    expect(body.limit).toBe(5);
+    expect(body.tokens).toHaveLength(1);
+    expect(body.tokens[0]).toMatchObject({ label: 'Claude Desktop', lastUsedAt: null });
+    expect(Object.keys(body.tokens[0] ?? {}).sort()).toEqual(['createdAt', 'id', 'label', 'lastUsedAt']);
+  });
+
+  it('needs a connected key before it makes a token', async () => {
+    const created = await new TenantsRepository(db()).createAccount({
+      authIssuer: 'https://accounts.google.com',
+      authSubject: 'no-key-yet',
+    });
+    const env = tenantsOn({ accountId: created.id });
+
+    const response = await create(env);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: 'Connect a Zotero key first.' });
+    const count = await db().prepare('SELECT COUNT(*) AS count FROM tenant_tokens').first<{ count: number }>();
+    expect(count?.count).toBe(0);
+  });
+
+  it('revoking stops the token at once, and only its owner can revoke it', async () => {
+    const mine = await connectedAccount('owner');
+    const { token, id } = (await (await create(mine.env)).json()) as { token: string; id: string };
+    expect((await worker.fetch(mcpCall(token), mine.env, CTX)).status).toBe(200);
+
+    const stranger = await connectedAccount('stranger', OTHER_SESSION);
+    const refused = await worker.fetch(tokenPost('/connect/tokens/revoke', { id }, OTHER_SESSION), stranger.env, CTX);
+    expect(refused.status).toBe(404);
+    expect((await worker.fetch(mcpCall(token), mine.env, CTX)).status).toBe(200);
+
+    const revoked = await worker.fetch(tokenPost('/connect/tokens/revoke', { id }), mine.env, CTX);
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toEqual({ revoked: true });
+    expect((await worker.fetch(mcpCall(token), mine.env, CTX)).status).toBe(401);
+    expect((await worker.fetch(tokenPost('/connect/tokens/revoke', { id }), mine.env, CTX)).status).toBe(404);
+  });
+
+  it('holds five tokens and refuses the sixth, even when the requests arrive together', async () => {
+    const { env } = await connectedAccount();
+    const together = await Promise.all(Array.from({ length: 8 }, (_, index) => create(env, `agent ${index}`)));
+    expect(together.filter((response) => response.status === 201)).toHaveLength(5);
+    expect(together.filter((response) => response.status === 422)).toHaveLength(3);
+
+    const sixth = await create(env, 'one too many');
+    expect(sixth.status).toBe(422);
+    expect(await sixth.json()).toEqual({ error: 'You already have 5 access tokens. Revoke one first.' });
+
+    const listed = (await (await worker.fetch(connectRequest('/connect/tokens', LIVE_SESSION), env, CTX)).json()) as {
+      tokens: unknown[];
+    };
+    expect(listed.tokens).toHaveLength(5);
+  });
+
+  it('refuses a label that is missing, empty, too long or has a control character', async () => {
+    const { env } = await connectedAccount();
+    for (const label of [undefined, '', '   ', 'x'.repeat(61), 'line\nbreak', 7]) {
+      const response = await worker.fetch(tokenPost('/connect/tokens/create', { label }), env, CTX);
+      expect(response.status).toBe(400);
+    }
+    expect((await create(env, 'x'.repeat(60))).status).toBe(201);
+  });
+
+  it('notes a use at most once an hour', async () => {
+    const { env } = await connectedAccount();
+    const { token } = (await (await create(env)).json()) as { token: string };
+    expect(await lastUsed(token)).toBeNull();
+
+    await worker.fetch(mcpCall(token), env, CTX);
+    const first = await lastUsed(token);
+    expect(first).toBeGreaterThan(Date.now() - 60_000);
+
+    // A fresh stamp is left alone.
+    await db()
+      .prepare('UPDATE tenant_tokens SET last_used_at = ? WHERE token_hash = ?')
+      .bind(Date.now() - 10 * 60_000, await sha256Hex(token))
+      .run();
+    const recent = await lastUsed(token);
+    await worker.fetch(mcpCall(token), env, CTX);
+    expect(await lastUsed(token)).toBe(recent);
+
+    // A stale one moves.
+    await db()
+      .prepare('UPDATE tenant_tokens SET last_used_at = ? WHERE token_hash = ?')
+      .bind(Date.now() - 2 * 60 * 60_000, await sha256Hex(token))
+      .run();
+    await worker.fetch(mcpCall(token), env, CTX);
+    expect(await lastUsed(token)).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it('passes through the same write gate as an OAuth call: refused without the opt-in, let through with it', async () => {
+    const { env, tenantId } = await connectedAccount();
+    const { token } = (await (await create(env)).json()) as { token: string };
+    const write = () => mcpCall(token, 'tools/call', { name: 'zotero_create_item', arguments: {} });
+
+    const refused = await worker.fetch(write(), env, CTX);
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain('writes are not enabled');
+
+    await db().prepare('UPDATE tenants SET writes_opt_in = 1 WHERE id = ?').bind(tenantId).run();
+    expect((await worker.fetch(write(), env, CTX)).status).not.toBe(403);
+  });
+
+  it('disconnecting takes every access token with the key, and leaves a hand-provisioned token alone', async () => {
+    const { env, tenantId } = await connectedAccount();
+    const { token } = (await (await create(env)).json()) as { token: string };
+    await new TenantsRepository(db()).createTenantToken({ tenantId, tokenHash: await sha256Hex('pilot-token') });
+    expect((await worker.fetch(mcpCall(token), env, CTX)).status).toBe(200);
+
+    const response = await worker.fetch(connectRequest('/connect/disconnect', LIVE_SESSION, 'POST'), env, CTX);
+    expect(response.status).toBe(200);
+
+    expect((await worker.fetch(mcpCall(token), env, CTX)).status).toBe(401);
+    const left = await db().prepare('SELECT id FROM tenant_tokens WHERE tenant_id = ?').bind(tenantId).all();
+    expect(left.results).toHaveLength(1);
+    expect(left.results[0]?.id).toBeNull();
+  });
+
+  it('does not list a hand-provisioned token or count it against the five', async () => {
+    const { env, tenantId } = await connectedAccount();
+    await new TenantsRepository(db()).createTenantToken({ tenantId, tokenHash: await sha256Hex('pilot-token') });
+
+    const listed = (await (await worker.fetch(connectRequest('/connect/tokens', LIVE_SESSION), env, CTX)).json()) as {
+      tokens: unknown[];
+    };
+    expect(listed.tokens).toEqual([]);
+    for (let index = 0; index < 5; index += 1) expect((await create(env, `agent ${index}`)).status).toBe(201);
+  });
+
+  it('needs a signed-in person on all three routes, and answers 503 when the session cannot be checked', async () => {
+    const { env } = await connectedAccount();
+    const signedOut = tenantsOn(null);
+    expect((await worker.fetch(connectRequest('/connect/tokens', LIVE_SESSION), signedOut, CTX)).status).toBe(401);
+    expect((await worker.fetch(connectRequest('/connect/tokens', null), env, CTX)).status).toBe(401);
+    expect((await create(signedOut)).status).toBe(401);
+    expect(
+      (await worker.fetch(tokenPost('/connect/tokens/revoke', { id: '0123456789abcdef' }), signedOut, CTX)).status,
+    ).toBe(401);
+    expect((await worker.fetch(connectRequest('/connect/tokens/create', LIVE_SESSION), env, CTX)).status).toBe(405);
+
+    const broken = {
+      ...(TEST_ENV as unknown as Record<string, unknown>),
+      AUTH: {
+        validateConnectSession: async () => {
+          throw new Error('no store could answer');
+        },
+        endConnectSession: async () => {},
+      },
+    } as unknown as Env;
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await worker.fetch(connectRequest('/connect/tokens', LIVE_SESSION), broken, CTX)).status).toBe(503);
+    logged.mockRestore();
+  });
+
+  it('answers the dashboard origin its preflight for the new routes and no other origin', async () => {
+    const { env } = await connectedAccount();
+    for (const [path, method] of [
+      ['/connect/tokens', 'GET'],
+      ['/connect/tokens/create', 'POST'],
+      ['/connect/tokens/revoke', 'POST'],
+    ] as const) {
+      const preflight = await worker.fetch(
+        new Request(new URL(path, RESOURCE), {
+          method: 'OPTIONS',
+          headers: { origin: DASHBOARD, 'access-control-request-method': method },
+        }),
+        env,
+        CTX,
+      );
+      expect(preflight.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+      expect(preflight.headers.get('access-control-allow-methods')).toContain(method);
+    }
+    const foreign = await worker.fetch(
+      new Request(new URL('/connect/tokens', RESOURCE), {
+        headers: { origin: 'https://evil.example', cookie: `connect_session=${LIVE_SESSION}` },
+      }),
+      env,
+      CTX,
+    );
+    expect(foreign.status).toBe(403);
+  });
+});

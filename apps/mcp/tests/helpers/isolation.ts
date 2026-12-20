@@ -8,6 +8,7 @@ import migration0005 from '../../../../packages/core/migrations/0005_credential_
 import migration0006 from '../../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import migration0007 from '../../../../packages/core/migrations/0007_audit_events.sql?raw';
 import migration0008 from '../../../../packages/core/migrations/0008_donations.sql?raw';
+import migration0010 from '../../../../packages/core/migrations/0010_access_tokens.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -142,6 +143,7 @@ export async function resetSchema(): Promise<void> {
   const schema = [
     ...statements(migration0001),
     ...statements(migration0002),
+    ...statements(migration0010),
     ...statements(migration0003),
     ...statements(migration0005),
     ...statements(migration0006),
