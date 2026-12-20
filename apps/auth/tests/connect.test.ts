@@ -2,13 +2,20 @@ import { env, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
+import migration0009 from '../../../packages/core/migrations/0009_connect_sessions.sql?raw';
 import { decodeBase64url, encodeBase64url } from '../src/base64url';
 import AuthWorker from '../src/index';
 import {
   CONNECT_SESSION_IDLE_SECONDS,
+  CONNECT_SESSION_KV_COPY_SECONDS,
   CONNECT_SESSION_MAX_SECONDS,
   CONNECT_SESSION_RENEW_STEP_SECONDS,
+  consumeConnectState,
+  createConnectSession,
+  createConnectState,
+  SessionStoreUnavailable,
   sessionCookie,
+  verifyConnectState,
 } from '../src/session';
 import { signValue } from '../src/state';
 
@@ -51,6 +58,8 @@ function statements(sql: string): string[] {
 
 async function resetSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS connect_sessions'),
+    db.prepare('DROP TABLE IF EXISTS connect_states'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
     db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
     db.prepare('DROP TABLE IF EXISTS tenants'),
@@ -58,6 +67,7 @@ async function resetSchema(): Promise<void> {
   ]);
   await db.batch(statements(migration0001).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0004).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0009).map((statement) => db.prepare(statement)));
 }
 
 async function accountCount(): Promise<number> {
@@ -134,6 +144,14 @@ function decodeState(state: string): { id: string; nonce: string; exp: number } 
 
 async function hashNonce(value: string): Promise<string> {
   return encodeBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));
+}
+
+/** The D1 copy of a session: keyed by the hash of the id, so the id itself is never in the table. */
+async function d1Session(id: string): Promise<{ account_id: number; signed_in_at: number; expires_at: number } | null> {
+  return db
+    .prepare('SELECT account_id, signed_in_at, expires_at FROM connect_sessions WHERE id_hash = ?')
+    .bind(await hashNonce(id))
+    .first<{ account_id: number; signed_in_at: number; expires_at: number }>();
 }
 
 async function startSignIn(
@@ -423,7 +441,7 @@ describe('connect sign-in', () => {
       expect(sessionCookie('https://auth.syn-forge.com', 'x')).toContain(`Max-Age=${365 * DAY}`);
     });
 
-    it('using a session pushes its end back out to thirty days from now, in the record and in KV', async () => {
+    it('using a session pushes its end back out to thirty days from now, in the record and in D1', async () => {
       const id = await seeded(10, 5 * DAY);
 
       await worker.validateConnectSession(id);
@@ -432,9 +450,12 @@ describe('connect sign-in', () => {
       expect(record.expiresAt).toBeGreaterThanOrEqual(nowSeconds() + 30 * DAY - 5);
       expect(record.expiresAt).toBeLessThanOrEqual(nowSeconds() + 30 * DAY + 5);
       expect(record.signedInAt).toBeLessThan(nowSeconds() - 9 * DAY);
+      // D1 holds the real end; KV is the fast copy and lives a day, rebuilt from D1 when it lapses (issue #79).
+      const row = await d1Session(id);
+      expect(row?.expires_at).toBe(record.expiresAt);
       const expiry = await kvExpiry(id);
-      expect(expiry).toBeGreaterThanOrEqual(record.expiresAt - 5);
-      expect(expiry).toBeLessThanOrEqual(record.expiresAt + 5);
+      expect(expiry).toBeGreaterThanOrEqual(nowSeconds() + DAY - 5);
+      expect(expiry).toBeLessThanOrEqual(nowSeconds() + DAY + 5);
     });
 
     it('never renews past a year from sign-in, however recently it was used', async () => {
@@ -614,5 +635,307 @@ describe('connect sign-in', () => {
     expect(response.status).toBe(302);
     expect(response.headers.get('set-cookie')).toMatch(/^connect_session=/);
     await expect(env.OAUTH_KV.get(key)).resolves.toBeNull();
+  });
+});
+
+describe('KV is the fast path and D1 answers when KV cannot (issue #79)', () => {
+  const DAY = 24 * 60 * 60;
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+  /** The real KV, except that the named operations are refused the way a daily limit refuses them. */
+  function flakyKv(refused: Array<'get' | 'put' | 'delete'>): KVNamespace {
+    return new Proxy(env.OAUTH_KV, {
+      get(target, property) {
+        if (typeof property === 'string' && (refused as string[]).includes(property)) {
+          return async () => {
+            throw new Error(`KV ${property} refused: daily limit exceeded`);
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+  }
+
+  /** The real D1, except that every statement is refused. */
+  function brokenDb(): D1Database {
+    return new Proxy(env.DB, {
+      get(target, property) {
+        if (property === 'prepare' || property === 'batch') {
+          return () => {
+            throw new Error('D1 unavailable');
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+  }
+
+  function workerWith(over: { OAUTH_KV?: KVNamespace; DB?: D1Database }): AuthWorker {
+    return new AuthWorker({} as ExecutionContext, { ...env, ...over } as unknown as Env);
+  }
+
+  async function kvExpiry(id: string): Promise<number | undefined> {
+    const listed = await env.OAUTH_KV.list({ prefix: `connect_session:${id}` });
+    return listed.keys.find((key) => key.name === `connect_session:${id}`)?.expiration;
+  }
+
+  async function rowCount(table: 'connect_sessions' | 'connect_states'): Promise<number> {
+    const row = await db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).first<{ count: number }>();
+    return row?.count ?? 0;
+  }
+
+  /** A live session that exists only in KV, as one written before the fallback did. */
+  async function kvOnlySession(signedInDaysAgo: number, endsInSeconds: number): Promise<string> {
+    const { accountId } = await signIn();
+    const id = `kvonly-${crypto.randomUUID()}`;
+    await env.OAUTH_KV.put(
+      `connect_session:${id}`,
+      JSON.stringify({
+        accountId,
+        expiresAt: nowSeconds() + endsInSeconds,
+        signedInAt: nowSeconds() - signedInDaysAgo * DAY,
+      }),
+      { expirationTtl: Math.max(60, endsInSeconds) },
+    );
+    return id;
+  }
+
+  describe('sessions', () => {
+    it('a sign-in leaves a D1 copy keyed by the hash of the id, so the table holds no id a browser could present', async () => {
+      const { sessionId, accountId } = await signIn();
+
+      const row = await d1Session(sessionId);
+      expect(row?.account_id).toBe(accountId);
+      const record = JSON.parse((await env.OAUTH_KV.get(`connect_session:${sessionId}`)) ?? 'null') as {
+        expiresAt: number;
+        signedInAt: number;
+      };
+      expect(row?.expires_at).toBe(record.expiresAt);
+      expect(row?.signed_in_at).toBe(record.signedInAt);
+      const everything = await db.prepare('SELECT * FROM connect_sessions').all();
+      expect(JSON.stringify(everything.results)).not.toContain(sessionId);
+    });
+
+    it('keeps KV to a day-long copy while D1 holds the real end', async () => {
+      const { sessionId } = await signIn();
+
+      const expiry = await kvExpiry(sessionId);
+      expect(expiry).toBeGreaterThanOrEqual(nowSeconds() + CONNECT_SESSION_KV_COPY_SECONDS - 5);
+      expect(expiry).toBeLessThanOrEqual(nowSeconds() + CONNECT_SESSION_KV_COPY_SECONDS + 5);
+      expect((await d1Session(sessionId))?.expires_at).toBeGreaterThanOrEqual(
+        nowSeconds() + CONNECT_SESSION_IDLE_SECONDS - 5,
+      );
+    });
+
+    it('with KV refusing every operation, a person can sign in, stay signed in and is told if sign-out did not finish', async () => {
+      const down = workerWith({ OAUTH_KV: flakyKv(['get', 'put', 'delete']) });
+
+      const start = await down.fetch(new Request(`${ISSUER}/connect/signin`, { redirect: 'manual' }));
+      expect(start.status).toBe(302);
+      const location = new URL(start.headers.get('location') ?? '');
+      nonceForToken = location.searchParams.get('nonce') ?? '';
+      const nonceCookie = (start.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+      // The state could not go to KV, so it is in D1, and it is the one record there.
+      await expect(rowCount('connect_states')).resolves.toBe(1);
+
+      const callback = await down.fetch(
+        new Request(callbackUrl(location.searchParams.get('state') ?? ''), {
+          headers: { cookie: nonceCookie },
+          redirect: 'manual',
+        }),
+      );
+      expect(callback.status).toBe(302);
+      const cookie = (callback.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+      const sessionId = cookie.slice('connect_session='.length);
+      expect(sessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      // The state was used up, and the session exists in D1 only.
+      await expect(rowCount('connect_states')).resolves.toBe(0);
+      expect(await d1Session(sessionId)).not.toBeNull();
+      await expect(env.OAUTH_KV.get(`connect_session:${sessionId}`)).resolves.toBeNull();
+
+      const account = await db.prepare('SELECT id FROM accounts').first<{ id: number }>();
+      await expect(down.validateConnectSession(sessionId)).resolves.toEqual({ accountId: account?.id });
+
+      // Sign-out removes the D1 row but cannot reach KV, so it says so instead of claiming it ended the session.
+      await expect(down.endConnectSession(sessionId)).rejects.toThrow();
+      expect(await d1Session(sessionId)).toBeNull();
+      await expect(down.validateConnectSession(sessionId)).resolves.toBeNull();
+    });
+
+    it('a KV copy that lapsed comes back from D1, so the next request is the fast path again', async () => {
+      const { sessionId, accountId } = await signIn();
+      await env.OAUTH_KV.delete(`connect_session:${sessionId}`);
+
+      await expect(worker.validateConnectSession(sessionId)).resolves.toEqual({ accountId });
+
+      const expiry = await kvExpiry(sessionId);
+      expect(expiry).toBeGreaterThan(nowSeconds());
+      expect(expiry).toBeLessThanOrEqual(nowSeconds() + CONNECT_SESSION_KV_COPY_SECONDS + 5);
+    });
+
+    it('an unknown id is null with both stores healthy, and the same id is not a sign-out when neither can answer', async () => {
+      await expect(worker.validateConnectSession('unknown-session-id-0001')).resolves.toBeNull();
+
+      const dark = workerWith({ OAUTH_KV: flakyKv(['get', 'put', 'delete']), DB: brokenDb() });
+      await expect(dark.validateConnectSession('unknown-session-id-0001')).rejects.toThrow();
+    });
+
+    it('answers 503 with Retry-After, not a refusal, when neither store can be used to finish a sign-in', async () => {
+      const { state, nonceCookie } = await startSignIn();
+      const dark = workerWith({ OAUTH_KV: flakyKv(['get', 'put', 'delete']), DB: brokenDb() });
+
+      const callback = await dark.fetch(
+        new Request(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' }),
+      );
+      expect(callback.status).toBe(503);
+      expect(callback.headers.get('retry-after')).toBe('5');
+      expect(callback.headers.get('set-cookie')).toBeNull();
+
+      const start = await dark.fetch(new Request(`${ISSUER}/connect/signin`, { redirect: 'manual' }));
+      expect(start.status).toBe(503);
+      expect(start.headers.get('retry-after')).toBe('5');
+    });
+
+    it('with D1 refusing, a new session lives in KV for its whole window, not the day-long copy', async () => {
+      const { accountId } = await signIn();
+      const id = await createConnectSession({ kv: env.OAUTH_KV, db: brokenDb() }, accountId);
+
+      const expiry = await kvExpiry(id);
+      expect(expiry).toBeGreaterThanOrEqual(nowSeconds() + CONNECT_SESSION_IDLE_SECONDS - 5);
+      expect(await d1Session(id)).toBeNull();
+    });
+
+    it('with neither store accepting the write, creating a session is unavailable, not a cookie for nothing', async () => {
+      const { accountId } = await signIn();
+      await expect(createConnectSession({ kv: flakyKv(['put']), db: brokenDb() }, accountId)).rejects.toBeInstanceOf(
+        SessionStoreUnavailable,
+      );
+    });
+
+    it('renewal gives a session that only KV knew its D1 row, and keeps its KV copy to a day', async () => {
+      const id = await kvOnlySession(10, 5 * DAY);
+      expect(await d1Session(id)).toBeNull();
+
+      await worker.validateConnectSession(id);
+
+      const row = await d1Session(id);
+      expect(row?.expires_at).toBeGreaterThanOrEqual(nowSeconds() + 30 * DAY - 5);
+      expect(row?.signed_in_at).toBeLessThan(nowSeconds() - 9 * DAY);
+      const expiry = await kvExpiry(id);
+      expect(expiry).toBeLessThanOrEqual(nowSeconds() + CONNECT_SESSION_KV_COPY_SECONDS + 5);
+    });
+
+    it('when D1 refuses the renewal write, KV keeps the whole renewed window so the session cannot lapse early', async () => {
+      const id = await kvOnlySession(10, 5 * DAY);
+      const w = workerWith({ DB: brokenDb() });
+
+      await expect(w.validateConnectSession(id)).resolves.not.toBeNull();
+
+      const expiry = await kvExpiry(id);
+      expect(expiry).toBeGreaterThanOrEqual(nowSeconds() + 30 * DAY - 5);
+    });
+
+    it('refuses a D1 row whose end has passed, and removes it', async () => {
+      const { accountId } = await signIn();
+      const id = `ended-${crypto.randomUUID()}`;
+      await db
+        .prepare('INSERT INTO connect_sessions (id_hash, account_id, signed_in_at, expires_at) VALUES (?, ?, ?, ?)')
+        .bind(await hashNonce(id), accountId, nowSeconds() - 40 * DAY, nowSeconds() - 10)
+        .run();
+
+      await expect(worker.validateConnectSession(id)).resolves.toBeNull();
+      expect(await d1Session(id)).toBeNull();
+    });
+
+    it('sweeps rows that have ended when a new session is written', async () => {
+      const { accountId } = await signIn();
+      await db
+        .prepare('INSERT INTO connect_sessions (id_hash, account_id, signed_in_at, expires_at) VALUES (?, ?, ?, ?)')
+        .bind('stale-hash-0001', accountId, nowSeconds() - 40 * DAY, nowSeconds() - 10)
+        .run();
+
+      await signIn();
+
+      const stale = await db
+        .prepare("SELECT COUNT(*) AS count FROM connect_sessions WHERE id_hash = 'stale-hash-0001'")
+        .first<{ count: number }>();
+      expect(stale?.count).toBe(0);
+    });
+
+    it('sign-out is refused as incomplete when D1 cannot delete, even though KV did', async () => {
+      const { sessionId } = await signIn();
+      const w = workerWith({ DB: brokenDb() });
+
+      await expect(w.endConnectSession(sessionId)).rejects.toThrow();
+      await expect(env.OAUTH_KV.get(`connect_session:${sessionId}`)).resolves.toBeNull();
+    });
+  });
+
+  describe('the one-use sign-in state', () => {
+    it('is taken from D1 exactly once when two callbacks race for it', async () => {
+      const stores = { kv: flakyKv(['put']), db: env.DB };
+      const { state, browserNonce } = await createConnectState(stores, STATE_SECRET, null);
+      const verified = await verifyConnectState(STATE_SECRET, state);
+      expect(verified).not.toBeNull();
+      await expect(rowCount('connect_states')).resolves.toBe(1);
+
+      const results = await Promise.all([
+        consumeConnectState({ kv: env.OAUTH_KV, db: env.DB }, verified?.id ?? '', browserNonce),
+        consumeConnectState({ kv: env.OAUTH_KV, db: env.DB }, verified?.id ?? '', browserNonce),
+      ]);
+
+      expect(results.filter((result) => result !== null)).toHaveLength(1);
+      await expect(rowCount('connect_states')).resolves.toBe(0);
+    });
+
+    it('keeps the return address and refuses a foreign browser, a late callback and a replay when it came from D1', async () => {
+      const stores = { kv: flakyKv(['put']), db: env.DB };
+      const returnTo = 'https://dash.eisora.syn-forge.com/connect';
+      const taken = async (browserNonce: string | null, at?: number) => {
+        const { state, browserNonce: own } = await createConnectState(stores, STATE_SECRET, returnTo);
+        const id = (await verifyConnectState(STATE_SECRET, state))?.id ?? '';
+        return { id, own, result: await consumeConnectState(stores, id, browserNonce ?? own, at) };
+      };
+
+      const ok = await taken(null);
+      expect(ok.result).toEqual({ returnTo });
+      await expect(consumeConnectState(stores, ok.id, ok.own)).resolves.toBeNull();
+
+      const foreign = await taken('someone-elses-browser-nonce');
+      expect(foreign.result).toBeNull();
+      await expect(rowCount('connect_states')).resolves.toBe(0);
+
+      const late = await taken(null, nowSeconds() + 601);
+      expect(late.result).toBeNull();
+    });
+
+    it('is refused when KV had it but could not delete it, because one use can no longer be promised', async () => {
+      const { state, browserNonce } = await createConnectState({ kv: env.OAUTH_KV, db: env.DB }, STATE_SECRET, null);
+      const id = (await verifyConnectState(STATE_SECRET, state))?.id ?? '';
+
+      await expect(consumeConnectState({ kv: flakyKv(['delete']), db: env.DB }, id, browserNonce)).resolves.toBeNull();
+    });
+
+    it('is unavailable, not a refusal, when KV had nothing and D1 cannot be asked', async () => {
+      await expect(
+        consumeConnectState({ kv: env.OAUTH_KV, db: brokenDb() }, 'unknown-state-id-00001', 'nonce'),
+      ).rejects.toBeInstanceOf(SessionStoreUnavailable);
+    });
+
+    it('sweeps states that have ended when a new one goes to D1', async () => {
+      await db
+        .prepare('INSERT INTO connect_states (id_hash, return_to, nonce_hash, expires_at) VALUES (?, ?, ?, ?)')
+        .bind('stale-state-0001', null, 'x', nowSeconds() - 10)
+        .run();
+
+      await createConnectState({ kv: flakyKv(['put']), db: env.DB }, STATE_SECRET, null);
+
+      const stale = await db
+        .prepare("SELECT COUNT(*) AS count FROM connect_states WHERE id_hash = 'stale-state-0001'")
+        .first<{ count: number }>();
+      expect(stale?.count).toBe(0);
+    });
   });
 });

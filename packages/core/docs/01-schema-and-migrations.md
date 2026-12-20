@@ -32,3 +32,7 @@ Run it from `apps/mcp` or `apps/auth`, whose `wrangler.jsonc` binds the database
 ## Append-only
 
 Until a real database exists, the placeholder `database_id` in the app's `wrangler.jsonc` means local miniflare only: no test, verification script or migration command targets a remote database. **From the first remote apply, `0001_tenants.sql` is history.** A schema change is a new numbered file, never an edit to one that has been applied — an edited migration and a fresh database disagree forever, and nothing in the code would ever reveal which one a given deployment ran.
+
+## `0009_connect_sessions.sql`: the fallback for the dashboard session
+
+`connect_sessions` and `connect_states` are a durable copy of what `apps/auth` keeps primarily in Workers KV: the browser session (`connect_session:<id>`) and the one-use sign-in state (`connect_state:<id>`). KV refuses operations past its plan's daily limit and is eventually consistent, so the authorization Worker tries KV first and falls back to these rows. Both are keyed by the SHA-256 of the opaque id, so a copy of the database holds no value a browser could present. Times are Unix seconds, the same values the KV record carries, and expired rows are deleted when a new row is written; there is no job. The behaviour is owned by `apps/auth` (see its `AGENTS.md`); this file records only the schema. Like the rest, it is not idempotent, and it is applied to the remote database before the code that uses it is merged.

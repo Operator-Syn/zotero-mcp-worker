@@ -44,6 +44,8 @@ describe('the privacy policy states what the code stores', () => {
     expect(tables).toEqual([
       'accounts',
       'audit_events',
+      'connect_sessions',
+      'connect_states',
       'donation_events',
       'tenant_tokens',
       'tenants',
@@ -84,6 +86,17 @@ describe('the privacy policy states what the code stores', () => {
     // The session also ends after a stretch without use; the page says that number too, from the same source.
     expect(COOKIES[0]?.idleSeconds).toBe(secondsIn('CONNECT_SESSION_IDLE_SECONDS'));
     expect(privacy).toContain('30 days after you last use it');
+  });
+
+  it('says where the session record lives and that the database copy is filed under a hash, as the code does', () => {
+    const session = read('apps/auth/src/session.ts');
+    // The D1 key is the hash of the id; the KV key is the id itself, which is why the page says "in our database".
+    expect(session).toContain('encodeBase64url(await hashTokenBytes(id))');
+    expect(session).toContain('connect_sessions');
+    expect(read('packages/core/migrations/0009_connect_sessions.sql')).toContain('id_hash TEXT PRIMARY KEY');
+    expect(privacy).toContain('filed under a one-way hash of that identifier');
+    expect(privacy).toContain('kept in two places of ours');
+    expect(privacy).toContain('for ten minutes at most');
   });
 
   it('says disconnect removes the key and nothing else, and that is all disconnect does', () => {

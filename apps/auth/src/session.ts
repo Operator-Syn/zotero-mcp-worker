@@ -17,10 +17,30 @@
  *
  * An unknown, expired, already-used or malformed id is absent. There is no
  * fallback to an anonymous-but-allowed session.
+ *
+ * KV is the fast path and D1 is the fallback (issue #79). KV fails an operation past its plan's daily limit and is
+ * eventually consistent, so every session also has a row in `connect_sessions`, keyed by the SHA-256 of the id, and a
+ * one-use state that could not be written to KV is written to `connect_states`. A KV read that misses or fails asks
+ * D1; a D1 hit is put back into KV. When neither store can answer, the caller gets `SessionStoreUnavailable`, which is
+ * not a sign-out: it is "try again", and the routes say `503`. The OAuth grants and tokens are not here and stay in KV.
  */
 
 import { decodeBase64url, encodeBase64url } from './base64url';
 import { signValue, verifyValue } from './state';
+
+/** Both stores a session or a state may live in. KV is asked first; D1 answers when KV cannot. */
+export interface SessionStores {
+  kv: KVNamespace;
+  db: D1Database;
+}
+
+/** Neither store could answer. The request is not refused as a sign-out; it is told to try again. */
+export class SessionStoreUnavailable extends Error {
+  constructor(message: string, options?: { cause: unknown }) {
+    super(message, options);
+    this.name = 'SessionStoreUnavailable';
+  }
+}
 
 export const CONNECT_SESSION_COOKIE = 'connect_session';
 export const CONNECT_NONCE_COOKIE = 'connect_nonce';
@@ -35,6 +55,13 @@ export const CONNECT_SESSION_IDLE_SECONDS = 30 * 24 * 60 * 60;
 export const CONNECT_SESSION_MAX_SECONDS = 365 * 24 * 60 * 60;
 export const CONNECT_SESSION_RENEW_STEP_SECONDS = 24 * 60 * 60;
 export const CONNECT_STATE_TTL_SECONDS = 10 * 60;
+/**
+ * How long a session's KV copy lives while its D1 row holds the real end. A day, so a copy that a failed delete left
+ * behind is bounded and a KV copy that expired is rebuilt from D1 at most once a day per session. It is not the
+ * session's lifetime: that is `expiresAt`. KV cannot take a TTL under 60 seconds.
+ */
+export const CONNECT_SESSION_KV_COPY_SECONDS = 24 * 60 * 60;
+const KV_MIN_TTL_SECONDS = 60;
 
 const SESSION_PREFIX = 'connect_session:';
 const STATE_PREFIX = 'connect_state:';
@@ -76,7 +103,7 @@ interface ConnectSessionRecord {
  * callback carrying the same state finds nothing.
  */
 export async function createConnectState(
-  kv: KVNamespace,
+  stores: SessionStores,
   secret: string,
   returnTo: string | null = null,
 ): Promise<{ state: string; nonce: string; browserNonce: string }> {
@@ -89,7 +116,24 @@ export async function createConnectState(
     nonceHash: encodeBase64url(await hashTokenBytes(browserNonce)),
     expiresAt,
   };
-  await kv.put(`${STATE_PREFIX}${id}`, JSON.stringify(record), { expirationTtl: CONNECT_STATE_TTL_SECONDS });
+  try {
+    await stores.kv.put(`${STATE_PREFIX}${id}`, JSON.stringify(record), { expirationTtl: CONNECT_STATE_TTL_SECONDS });
+  } catch (kvError) {
+    // KV refused the write (a plan limit, an outage). The one-use record goes to D1 instead; consuming it asks D1.
+    console.error('connect: could not store the sign-in state in KV, using D1', kvError);
+    const hash = await idHash(id);
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      await stores.db.batch([
+        stores.db.prepare('DELETE FROM connect_states WHERE expires_at <= ?').bind(now),
+        stores.db
+          .prepare('INSERT INTO connect_states (id_hash, return_to, nonce_hash, expires_at) VALUES (?, ?, ?, ?)')
+          .bind(hash, record.returnTo, record.nonceHash, record.expiresAt),
+      ]);
+    } catch (dbError) {
+      throw new SessionStoreUnavailable('Neither KV nor D1 could store the sign-in state', { cause: dbError });
+    }
+  }
 
   const state = await signValue(secret, 'connect_session', {
     id,
@@ -114,15 +158,32 @@ export async function verifyConnectState(secret: string, value: string): Promise
  * caller refuses without an account write or a session.
  */
 export async function consumeConnectState(
-  kv: KVNamespace,
+  stores: SessionStores,
   id: string,
   browserNonce: string | null,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<{ returnTo: string | null } | null> {
   const key = `${STATE_PREFIX}${id}`;
-  const raw = await kv.get(key);
-  // Before anything is judged: a replay finds nothing, whatever else it carries.
-  await kv.delete(key);
+  let raw: string | null = null;
+  try {
+    raw = await stores.kv.get(key);
+  } catch (kvError) {
+    console.error('connect: could not read the sign-in state from KV, asking D1', kvError);
+  }
+  if (raw !== null) {
+    // Before anything is judged: a replay finds nothing, whatever else it carries. A delete that did not happen means
+    // one use can no longer be promised, so the state is refused rather than judged.
+    try {
+      await stores.kv.delete(key);
+    } catch (kvError) {
+      console.error('connect: could not delete the sign-in state from KV; refusing it', kvError);
+      return null;
+    }
+  } else {
+    // Not in KV, or KV could not answer: a state written while KV was refusing writes is in D1. The DELETE returns the
+    // row it removed, so two simultaneous callbacks cannot both take it.
+    raw = await takeStateFromD1(stores.db, id);
+  }
   if (raw === null) return null;
 
   let parsed: unknown;
@@ -154,6 +215,22 @@ export async function consumeConnectState(
   return { returnTo };
 }
 
+/** The state's record as the JSON KV would have held it, taken from D1 in one statement, or null. */
+async function takeStateFromD1(db: D1Database, id: string): Promise<string | null> {
+  let row: { return_to: string | null; nonce_hash: string; expires_at: number } | undefined;
+  try {
+    const result = await db
+      .prepare('DELETE FROM connect_states WHERE id_hash = ? RETURNING return_to, nonce_hash, expires_at')
+      .bind(await idHash(id))
+      .all<{ return_to: string | null; nonce_hash: string; expires_at: number }>();
+    row = result.results[0];
+  } catch (dbError) {
+    throw new SessionStoreUnavailable('KV had no sign-in state and D1 could not be asked', { cause: dbError });
+  }
+  if (row === undefined) return null;
+  return JSON.stringify({ returnTo: row.return_to, nonceHash: row.nonce_hash, expiresAt: row.expires_at });
+}
+
 /**
  * The cookie the sign-in sets so only the browser that minted the state can
  * complete it. Host-only and scoped to `/connect`: the key endpoints never see
@@ -168,21 +245,67 @@ export function connectNonce(request: Request): string | null {
   return readCookie(request.headers.get('cookie'), CONNECT_NONCE_COOKIE);
 }
 
-/** A fresh opaque session id, stored with the account it names for thirty days, renewed as it is used up to a year. */
-export async function createConnectSession(kv: KVNamespace, accountId: number): Promise<string> {
+/**
+ * A fresh opaque session id, stored with the account it names for thirty days, renewed as it is used up to a year.
+ * The D1 row is the durable copy and KV the fast one; either alone is enough to sign someone in, so a refusal from one
+ * is logged and the other carries the session. Only when both refuse is there no session to hand out.
+ */
+export async function createConnectSession(stores: SessionStores, accountId: number): Promise<string> {
   const id = encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = Math.floor(Date.now() / 1000);
   const record: ConnectSessionRecord = { accountId, expiresAt: now + CONNECT_SESSION_IDLE_SECONDS, signedInAt: now };
-  await kv.put(`${SESSION_PREFIX}${id}`, JSON.stringify(record), { expirationTtl: CONNECT_SESSION_IDLE_SECONDS });
+  const hash = await idHash(id);
+
+  const inD1 = await writeSessionToD1(stores.db, hash, record, true);
+  const inKv = await writeSessionToKv(stores.kv, id, record, now, inD1);
+  if (!inD1 && !inKv) throw new SessionStoreUnavailable('Neither KV nor D1 could store the session');
   return id;
 }
 
-/** The account a live session id names, or null. Any failure is absent, never a fallback. */
-export async function connectSessionAccountId(kv: KVNamespace, sessionId: string): Promise<number | null> {
+/**
+ * The account a live session id names, or null. A malformed, unknown or expired id is null: a sign-out, as before. A
+ * store that cannot answer is not: KV is read first, a miss or an error asks D1, and only when D1 cannot answer either
+ * is `SessionStoreUnavailable` thrown, so an outage reads as "try again" and never as a sign-out.
+ */
+export async function connectSessionAccountId(stores: SessionStores, sessionId: string): Promise<number | null> {
   if (!SESSION_ID.test(sessionId)) return null;
-  const raw = await kv.get(`${SESSION_PREFIX}${sessionId}`);
-  if (raw === null) return null;
+  const now = Math.floor(Date.now() / 1000);
 
+  let record: LiveSession | null = null;
+  try {
+    const raw = await stores.kv.get(`${SESSION_PREFIX}${sessionId}`);
+    if (raw !== null) record = parseSessionRecord(raw);
+  } catch (kvError) {
+    console.error('connect: could not read the session from KV, asking D1', kvError);
+  }
+
+  const hash = await idHash(sessionId);
+  let rebuilt = false;
+  if (record === null) {
+    record = await readSessionFromD1(stores.db, hash, now);
+    if (record === null) return null;
+    rebuilt = true;
+  }
+  if (record.expiresAt <= now) return null;
+
+  if (rebuilt) {
+    // A KV copy that expired or was never written comes back, so the next request is the fast path again.
+    const copy: ConnectSessionRecord = { accountId: record.accountId, expiresAt: record.expiresAt };
+    if (record.signedInAt !== null) copy.signedInAt = record.signedInAt;
+    await writeSessionToKv(stores.kv, sessionId, copy, now, true);
+  }
+  await renewConnectSession(stores, sessionId, hash, record, now);
+  return record.accountId;
+}
+
+interface LiveSession {
+  accountId: number;
+  expiresAt: number;
+  /** Absent on a record written before sliding, which therefore cannot renew and has no D1 row. */
+  signedInAt: number | null;
+}
+
+function parseSessionRecord(raw: string): LiveSession | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -196,45 +319,132 @@ export async function connectSessionAccountId(kv: KVNamespace, sessionId: string
     return null;
   }
   if (typeof record.expiresAt !== 'number' || !Number.isFinite(record.expiresAt)) return null;
-  const now = Math.floor(Date.now() / 1000);
-  if (record.expiresAt <= now) return null;
-  await renewConnectSession(kv, sessionId, record.accountId, record.expiresAt, record.signedInAt, now);
-  return record.accountId;
+  const signedInAt =
+    typeof record.signedInAt === 'number' && Number.isFinite(record.signedInAt) ? record.signedInAt : null;
+  return { accountId: record.accountId, expiresAt: record.expiresAt, signedInAt };
+}
+
+/** The D1 row for a session, or null when there is none or it has ended. D1 not answering is `SessionStoreUnavailable`. */
+async function readSessionFromD1(db: D1Database, hash: string, now: number): Promise<LiveSession | null> {
+  let row: { account_id: number; signed_in_at: number; expires_at: number } | null;
+  try {
+    row = await db
+      .prepare('SELECT account_id, signed_in_at, expires_at FROM connect_sessions WHERE id_hash = ?')
+      .bind(hash)
+      .first<{ account_id: number; signed_in_at: number; expires_at: number }>();
+  } catch (dbError) {
+    throw new SessionStoreUnavailable('KV had no session and D1 could not be asked', { cause: dbError });
+  }
+  if (row === null) return null;
+  if (row.expires_at <= now) {
+    // An ended row is of no use to anyone; removing it is housekeeping, so a failure to do so is not the caller's.
+    await db
+      .prepare('DELETE FROM connect_sessions WHERE id_hash = ?')
+      .bind(hash)
+      .run()
+      .catch(() => undefined);
+    return null;
+  }
+  return { accountId: row.account_id, expiresAt: row.expires_at, signedInAt: row.signed_in_at };
+}
+
+/**
+ * Insert or move a session's D1 row, and drop any row that has ended while the statement is going out. True when the
+ * row is written; false (logged) when D1 refused, which the caller survives as long as KV holds the session.
+ */
+async function writeSessionToD1(
+  db: D1Database,
+  hash: string,
+  record: ConnectSessionRecord,
+  sweep: boolean,
+): Promise<boolean> {
+  try {
+    const upsert = db
+      .prepare(
+        `INSERT INTO connect_sessions (id_hash, account_id, signed_in_at, expires_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (id_hash) DO UPDATE SET expires_at = excluded.expires_at`,
+      )
+      .bind(hash, record.accountId, record.signedInAt ?? record.expiresAt, record.expiresAt);
+    if (sweep) {
+      const now = Math.floor(Date.now() / 1000);
+      await db.batch([db.prepare('DELETE FROM connect_sessions WHERE expires_at <= ?').bind(now), upsert]);
+    } else {
+      await upsert.run();
+    }
+    return true;
+  } catch (dbError) {
+    console.error('connect: could not write the session to D1', dbError);
+    return false;
+  }
+}
+
+/**
+ * Put a session's KV copy. The copy lives a day when D1 holds the real end, and the whole remaining time when it does
+ * not, so a failed D1 write never leaves a session whose only copy is about to lapse. True when KV took it.
+ */
+async function writeSessionToKv(
+  kv: KVNamespace,
+  sessionId: string,
+  record: ConnectSessionRecord,
+  now: number,
+  durableInD1: boolean,
+): Promise<boolean> {
+  const remaining = record.expiresAt - now;
+  const ttl = Math.max(
+    KV_MIN_TTL_SECONDS,
+    durableInD1 ? Math.min(CONNECT_SESSION_KV_COPY_SECONDS, remaining) : remaining,
+  );
+  try {
+    await kv.put(`${SESSION_PREFIX}${sessionId}`, JSON.stringify(record), { expirationTtl: ttl });
+    return true;
+  } catch (kvError) {
+    console.error('connect: could not write the session to KV', kvError);
+    return false;
+  }
 }
 
 /**
  * Slide a live session's end forward, never past `MAX` from sign-in. Only a session that is live is renewed (the caller
  * has already refused a lapsed one), a record with no sign-in time is left to run out as it was written, and a move of
- * less than `RENEW_STEP` is skipped so a poll is not a KV write. A failed write is not a failed sign-in: the session
- * is still valid until its current end, so the error is swallowed and the next request tries again.
+ * less than `RENEW_STEP` is skipped so a poll is not a write. Neither store failing is a failed request: the session is
+ * still valid until its current end, so each failure is logged and the next request tries again. The D1 write is an
+ * upsert, so a session written before the fallback existed gets its row the first time it is renewed.
  */
 async function renewConnectSession(
-  kv: KVNamespace,
+  stores: SessionStores,
   sessionId: string,
-  accountId: number,
-  expiresAt: number,
-  signedInAt: unknown,
+  hash: string,
+  live: LiveSession,
   now: number,
 ): Promise<void> {
-  if (typeof signedInAt !== 'number' || !Number.isFinite(signedInAt)) return;
-  const renewed = Math.min(now + CONNECT_SESSION_IDLE_SECONDS, signedInAt + CONNECT_SESSION_MAX_SECONDS);
-  if (renewed - expiresAt < CONNECT_SESSION_RENEW_STEP_SECONDS) return;
-  const record: ConnectSessionRecord = { accountId, expiresAt: renewed, signedInAt };
-  try {
-    await kv.put(`${SESSION_PREFIX}${sessionId}`, JSON.stringify(record), { expirationTtl: renewed - now });
-  } catch {
-    // Still valid until `expiresAt`; the next validation retries.
-  }
+  if (live.signedInAt === null) return;
+  const renewed = Math.min(now + CONNECT_SESSION_IDLE_SECONDS, live.signedInAt + CONNECT_SESSION_MAX_SECONDS);
+  if (renewed - live.expiresAt < CONNECT_SESSION_RENEW_STEP_SECONDS) return;
+  const record: ConnectSessionRecord = { accountId: live.accountId, expiresAt: renewed, signedInAt: live.signedInAt };
+  const inD1 = await writeSessionToD1(stores.db, hash, record, false);
+  await writeSessionToKv(stores.kv, sessionId, record, now, inD1);
 }
 
 /**
- * End a session: delete its record, so the id stops naming an account at once instead of when its idle window or its year runs
- * out. A malformed or unknown id is a no-op, never an error: signing out twice, or with a cookie that already lapsed,
- * is the same successful outcome.
+ * End a session: delete its record from both stores, so the id stops naming an account at once instead of when its
+ * idle window or its year runs out. A malformed or unknown id is a no-op, never an error: signing out twice, or with a
+ * cookie that already lapsed, is the same successful outcome. Both deletes are attempted, and if either fails this
+ * throws, because a session one store still holds is not ended and the sign-out route must say so.
  */
-export async function endConnectSession(kv: KVNamespace, sessionId: string): Promise<void> {
+export async function endConnectSession(stores: SessionStores, sessionId: string): Promise<void> {
   if (!SESSION_ID.test(sessionId)) return;
-  await kv.delete(`${SESSION_PREFIX}${sessionId}`);
+  const hash = await idHash(sessionId);
+  // Each delete is its own async step: a store that throws before it returns a promise must not stop the other.
+  const outcomes = await Promise.allSettled([
+    (async () => stores.db.prepare('DELETE FROM connect_sessions WHERE id_hash = ?').bind(hash).run())(),
+    (async () => stores.kv.delete(`${SESSION_PREFIX}${sessionId}`))(),
+  ]);
+  const failed = outcomes.filter((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+  if (failed.length > 0) {
+    throw new SessionStoreUnavailable('The session could not be deleted from every store', {
+      cause: failed[0]?.reason,
+    });
+  }
 }
 
 /**
@@ -252,6 +462,11 @@ export function sessionCookie(issuer: string, value: string): string {
 
 function randomToken(bytes: number): string {
   return encodeBase64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+/** What the D1 rows are keyed by, so a copy of the database holds no id a browser could present. */
+async function idHash(id: string): Promise<string> {
+  return encodeBase64url(await hashTokenBytes(id));
 }
 
 async function hashTokenBytes(value: string): Promise<Uint8Array> {
