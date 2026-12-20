@@ -38,9 +38,9 @@ The prepaid-term and status state machine, PayPal checkout and the usage display
 
 Run from this directory, or from the root with `bun run --cwd apps/dashboard <script>`. The root `typecheck` and `test` already include this workspace.
 
-| Command          | Purpose                                                                                                        |
-| ---------------- | -------------------------------------------------------------------------------------------------------------- |
-| `bun run dev`    | Local dev server on http://127.0.0.1:3101 (the port and host are fixed: the Workers' CORS allow-list names it) |
-| `bun run build`  | Client and Worker bundles into `dist/`                                                                         |
-| `bun run check`  | typecheck, lint and tests for this workspace                                                                   |
-| `bun run deploy` | Build and publish to Cloudflare. A production operation, never run from a test; nothing deploys it for you     |
+| Command          | Purpose                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `bun run dev`    | Local dev server on http://127.0.0.1:3101 (the port and host are fixed: the Workers' CORS allow-list names it)    |
+| `bun run build`  | Client and Worker bundles into `dist/`                                                                            |
+| `bun run check`  | typecheck, lint and tests for this workspace                                                                      |
+| `bun run deploy` | Build and publish to Cloudflare. A production operation, never run from a test; `dashboard.yml` runs it on `main` |

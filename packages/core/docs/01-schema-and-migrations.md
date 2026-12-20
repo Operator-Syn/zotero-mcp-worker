@@ -21,6 +21,14 @@
 
 Locally, the tests read `0001_tenants.sql` as text and execute it against a real D1 database in workerd; `tests/tenants.test.ts` also proves a second application fails. A deployment applies it with `wrangler d1 migrations apply` before the tenant path is switched on.
 
+This is the one production step that no workflow runs, and it needs a clean credential environment:
+
+```bash
+env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID bunx wrangler d1 migrations apply zotero-mcp-tenants --remote
+```
+
+Run it from `apps/mcp` or `apps/auth`, whose `wrangler.jsonc` binds the database and points `migrations_dir` here. The `env -u` prefix matters when the shell has sourced `apps/landing/.env.deploy`: that token has no D1 rights, and wrangler answers `not authorized [7403]` instead of using the login it would otherwise find. Apply a new migration before merging the code that needs it, because the merge deploys the Worker.
+
 ## Append-only
 
 Until a real database exists, the placeholder `database_id` in the app's `wrangler.jsonc` means local miniflare only: no test, verification script or migration command targets a remote database. **From the first remote apply, `0001_tenants.sql` is history.** A schema change is a new numbered file, never an edit to one that has been applied — an edited migration and a fresh database disagree forever, and nothing in the code would ever reveal which one a given deployment ran.
