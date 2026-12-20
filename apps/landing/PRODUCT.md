@@ -46,7 +46,7 @@ The tool catalogue and behaviour in the repository README and `apps/mcp/AGENTS.m
 
 ## Product Principles
 
-1. Say only what is true today; the service is not open, and the page says so plainly.
+1. Say only what is true today; the service is not open to everyone, and the page says so plainly.
 2. The library belongs to the researcher: safety of the records outranks convenience.
 3. Show the tools doing the job, not a description of an integration.
 4. Speak to a researcher mid-thesis, not to an infrastructure engineer.

@@ -473,13 +473,15 @@ describe('5a. what to do next', () => {
     expect(section.getByText(/which Zotero libraries it can see/)).toBeTruthy();
   });
 
-  it('says plainly that it is not open yet, so nobody is told an assistant can use the key today', async () => {
+  it('says the key is stored and what an assistant needs, and no longer says the service is closed', async () => {
     const { view } = stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) });
     render(view());
 
     const section = within(await screen.findByRole('region', { name: 'what to do next' }));
-    expect(section.getByText(/Not open yet\./)).toBeTruthy();
-    expect(section.getByText(/cannot use it until the service opens/)).toBeTruthy();
+    expect(section.getByText(/Your key is stored\./)).toBeTruthy();
+    expect(section.getByText(/sign in with the same\s+Google account/)).toBeTruthy();
+    expect(section.queryByText(/Not open yet/)).toBeNull();
+    expect(section.queryByText(/until the service opens/)).toBeNull();
   });
 
   it('is not shown before a key is stored, when signed out, or when the server cannot read the stored key', async () => {

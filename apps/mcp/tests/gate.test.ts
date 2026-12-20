@@ -236,8 +236,14 @@ afterEach(() => {
 describe('tenancy off', () => {
   it('keeps the deployment token as the only credential', async () => {
     stubMetadataOnly();
-    const withToken = await run(mcpRequest('tools/list', {}, OPERATOR_TOKEN), { ...env, TENANCY_MODE: 'off' } as Env);
-    const withoutToken = await run(mcpRequest('tools/list', {}, null), { ...env, TENANCY_MODE: 'off' } as Env);
+    const withToken = await run(mcpRequest('tools/list', {}, OPERATOR_TOKEN), {
+      ...env,
+      TENANCY_MODE: 'off',
+    } as unknown as Env);
+    const withoutToken = await run(mcpRequest('tools/list', {}, null), {
+      ...env,
+      TENANCY_MODE: 'off',
+    } as unknown as Env);
 
     expect(withToken.status).toBe(200);
     expect(withoutToken.status).toBe(401);
@@ -517,7 +523,7 @@ describe('daily caps', () => {
     const response = await run(mcpRequest('tools/call', { name: 'zotero_search', arguments: {} }, OPERATOR_TOKEN), {
       ...(env as unknown as Env),
       TENANCY_MODE: 'off',
-    } as Env);
+    } as unknown as Env);
 
     expect(response.status).toBe(200);
     expect(await resultText(response)).toContain('No items matched');
@@ -653,7 +659,7 @@ describe('rate limits', () => {
     const response = await run(mcpRequest('tools/call', { name: 'zotero_search', arguments: {} }, OPERATOR_TOKEN), {
       ...(env as unknown as Env),
       TENANCY_MODE: 'off',
-    } as Env);
+    } as unknown as Env);
 
     expect(response.status).toBe(200);
     expect(await resultText(response)).toContain('No items matched');
