@@ -1,10 +1,9 @@
 /**
  * Signed, short-lived values. The OAuth Google redirect carries `state`; the
- * consent form carries `pending`; Connect carries a sign-in `state` and its
- * browser session cookie. All are HMAC-SHA256 over a purpose-prefixed body, so
- * a value signed for one step cannot be replayed in another, and none stores a
- * server-side session. The Connect pair shares `connect_session` but has
- * disjoint payloads: the state carries a nonce, the cookie an account id.
+ * consent form carries `pending`; Connect carries a sign-in `state`. All are
+ * HMAC-SHA256 over a purpose-prefixed body, so a value signed for one step
+ * cannot be replayed in another. The Connect browser session is no longer a
+ * signed value: it is an opaque id looked up in `OAUTH_KV`.
  *
  * The HMAC key is the Google client secret. That secret already authenticates
  * this Worker to Google, is a Worker secret, and never leaves the deployment;

@@ -6,10 +6,10 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 
 ## The separation that matters
 
-- **This Worker never uses a Zotero key to read a library.** The Connect surface receives a key only to validate it at `GET /keys/current`, list the account's groups at `GET /users/<id>/groups`, and encrypt it for the MCP Worker. It never calls an item, collection, file or search endpoint, and it never logs the key or puts it in a URL.
+- **This Worker never reads a Zotero key.** It has no Zotero binding, no Zotero client and no call to the Zotero API. Its only database work is the `accounts` table, through `@zmcp/core`'s `AccountsRepository`.
 - **The MCP Worker never reads Google credentials.** `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` exist only here. The resource server validates a bearer token by asking this Worker over a Service Binding (`validateToken`), not by reading anything Google issued.
 
-A change that reads library data here, or puts a Google secret in `apps/mcp`, undoes the split.
+A change that puts a Zotero key here, or a Google secret in `apps/mcp`, undoes the split.
 
 ## Invariants
 
@@ -23,13 +23,10 @@ A change that reads library data here, or puts a Google secret in `apps/mcp`, un
 - **PKCE is S256 only.** The provider advertises `["S256"]` and refuses `plain`; this Worker does not add a second, weaker path.
 - **Registration is DCR; CIMD is off.** `POST /oauth/register` issues a public client (`token_endpoint_auth_method: "none"`). Client ID Metadata Documents stay off because M0 could only show the flag being live, not a real `https` document being resolved end to end. Turn it on only with that proof and the `global_fetch_strictly_public` compatibility flag.
 - **The account key is `(auth_issuer, auth_subject)`.** The issuer is stored as Google's canonical `https://accounts.google.com`, the subject is the Google `sub`, and a later sign-in refreshes the email on the same row. The provider's `userId` is the numeric account id, which contains no `:`.
-- **`OAUTH_KV` is required and is the only grant store.** It holds clients, grants, codes and hashed tokens. Losing or recreating the namespace invalidates every registered client and every grant; a restore must carry it.
+- **`OAUTH_KV` is required and is the only grant store.** It holds clients, grants, codes and hashed tokens, plus the opaque Connect sessions (`connect_session:<id>`). Losing or recreating the namespace invalidates every registered client, every grant and every open Connect session; a restore must carry it.
 - **The accounts schema is `packages/core`'s.** A change to the table is a new append-only migration; this checkout has `0001_tenants.sql`, `0002_tenant_tokens.sql` and `0004_accounts.sql`, and `0003` belongs to another slice and is not here. The accessor is `packages/core/src/accounts.ts`, tested in `packages/core/tests/accounts.test.ts`.
-- **The Connect session is not the OAuth grant.** `GET /connect` reads a cookie signed with the `state.ts` primitives under the `connect_session` purpose. It carries the account id and an expiry, nothing else; `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/connect`, thirty minutes. A cookie that fails verification is absent, never an anonymous-but-allowed session. The Google redirect's `state` uses the same purpose and is ten minutes.
-- **A key is validated at intake and stored only as ciphertext.** `POST /connect/key` sends it to `GET https://api.zotero.org/keys/current` in an `Authorization` header, records the `access` object Zotero reports, refuses a key without personal-library access, and encrypts the key with `@zmcp/core`'s `encryptKey` under `ZOTERO_KEYRING` with the tenant id as AAD. The key is never logged, echoed, put in a URL, or returned. A `401` or `403` from Zotero is a `422` to the person; a re-connect replaces the row in one D1 batch.
-- **Permissions have no column of their own.** The schema cannot store them without a migration this slice may not add, so `GET /connect/state` re-reads `/keys/current` and `/users/<id>/groups` with the decrypted key and reports those live results. No endpoint returns the key, its ciphertext or its IV.
-- **Disconnect deletes the credential row.** `tenants.status` has no `revoked` value, and `suspended` belongs to the payment grace ladder, so revocation is the absence of an active credential; the tenant row stays for a reconnect. The MCP gate then refuses reads with its existing `403` no-key body.
-- **The Connect refusal shape is the tenant gate's.** Policy refusals are `{"error": "..."}` with a `422`, so a client learns one shape. Upstream failures that stored nothing are `502`; a missing session is `401`.
+- **The Connect session is not the OAuth grant.** `GET /connect` reads a `connect_session` cookie carrying an opaque random id and nothing else. The account and expiry live in `OAUTH_KV` as `connect_session:<id>` → `{accountId, expiresAt}` for thirty minutes; an unknown, malformed or expired id is absent, never an anonymous-but-allowed session. The cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, `Max-Age=1800`, with `Domain` unset locally and `syn-forge.com` in production. That difference exists because the key endpoints are on the MCP origin: a host-only cookie would never reach a sibling subdomain in production, while local `127.0.0.1:8787` and `:8788` already share a jar because cookies ignore ports. The Google redirect's `state` uses the `connect_session` signing purpose and is ten minutes; a session id is looked up, never signed.
+- **`validateConnectSession` is the only account lookup this Worker exposes over RPC.** Given an opaque id it returns `{accountId}` or `null`; it never returns a session record, an email or key material. The MCP Worker calls it over `AUTH` for the three key endpoints. A change that lets the MCP Worker derive an account from the cookie value it already holds, or that puts a Zotero key or keyring in this Worker, undoes the split.
 
 ## Accepted risks
 
@@ -52,4 +49,4 @@ Run from this directory, or through the root scripts that delegate here.
 
 ## Local setup
 
-Copy `apps/auth/.dev.vars.example` to `apps/auth/.dev.vars` and fill the Google values and `ZOTERO_KEYRING`. Add `http://127.0.0.1:8788/auth/google/callback` and `http://127.0.0.1:8788/connect/callback` as authorized redirect URIs on that Google OAuth client. The file is gitignored; only the template is tracked.
+Copy `apps/auth/.dev.vars.example` to `apps/auth/.dev.vars` and fill the Google values. Add `http://127.0.0.1:8788/auth/google/callback` and `http://127.0.0.1:8788/connect/callback` as authorized redirect URIs on that Google OAuth client. The file is gitignored; only the template is tracked.

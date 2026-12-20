@@ -2,15 +2,19 @@
  * The browser session behind `/connect`.
  *
  * This is not the OAuth grant. A grant authenticates a client to the resource
- * server; this cookie authenticates a person browsing the Connect page, and it
- * carries one number: the account id. It is signed with the same HMAC
- * primitives as the OAuth `state` and the consent `pending` value, under the
- * `connect_session` purpose, so none of the three can be replayed as another.
- * The Connect sign-in state and this cookie share that purpose but have
- * disjoint payloads: one carries a nonce, the other the account id.
+ * server; this cookie authenticates a person browsing Connect. Its value is an
+ * opaque random id and nothing else: the account it names and its expiry live
+ * in `OAUTH_KV` under `connect_session:<id>`, so no Worker downstream can read
+ * an account out of the cookie or forge one. The MCP Worker, which owns the key
+ * endpoints, learns the account only by asking this Worker's
+ * `validateConnectSession` over the Service Binding.
  *
- * A value that does not verify, has expired, or is missing the expected shape
- * is absent. There is no fallback to an anonymous-but-allowed session.
+ * The Connect sign-in `state` remains HMAC-signed under the `connect_session`
+ * purpose. It carries a nonce and an expiry, never an account id, and cannot be
+ * confused with a session id: one is signed, the other is looked up.
+ *
+ * An unknown, expired or malformed id is absent. There is no fallback to an
+ * anonymous-but-allowed session.
  */
 
 import { encodeBase64url } from './base64url';
@@ -20,16 +24,19 @@ export const CONNECT_SESSION_COOKIE = 'connect_session';
 export const CONNECT_SESSION_TTL_SECONDS = 30 * 60;
 export const CONNECT_STATE_TTL_SECONDS = 10 * 60;
 
+const SESSION_PREFIX = 'connect_session:';
+const SESSION_ID = /^[A-Za-z0-9_-]{16,128}$/;
+
 /** The Google redirect carries this; it is not a session. */
 interface ConnectStatePayload {
   nonce: string;
   exp: number;
 }
 
-/** The cookie payload. The account id and the expiry are everything. */
-interface ConnectSessionPayload {
+interface ConnectSessionRecord {
   accountId: number;
-  exp: number;
+  /** Unix seconds. KV also expires the entry; this is the value a reader checks. */
+  expiresAt: number;
 }
 
 export async function signConnectState(secret: string): Promise<{ state: string; nonce: string }> {
@@ -48,31 +55,61 @@ export async function verifyConnectState(secret: string, value: string): Promise
   return payload.nonce;
 }
 
-export async function createSessionValue(secret: string, accountId: number): Promise<string> {
-  return signValue(secret, 'connect_session', {
+/** A fresh opaque session id, stored with the account it names for thirty minutes. */
+export async function createConnectSession(kv: KVNamespace, accountId: number): Promise<string> {
+  const id = encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
+  const record: ConnectSessionRecord = {
     accountId,
-    exp: Math.floor(Date.now() / 1000) + CONNECT_SESSION_TTL_SECONDS,
-  } satisfies ConnectSessionPayload);
+    expiresAt: Math.floor(Date.now() / 1000) + CONNECT_SESSION_TTL_SECONDS,
+  };
+  await kv.put(`${SESSION_PREFIX}${id}`, JSON.stringify(record), { expirationTtl: CONNECT_SESSION_TTL_SECONDS });
+  return id;
 }
 
-/** The account id, or null. Any failure is an absent cookie, never a fallback. */
-export async function sessionAccountId(request: Request, secret: string): Promise<number | null> {
-  const value = readCookie(request.headers.get('cookie'), CONNECT_SESSION_COOKIE);
-  if (value === null) return null;
-  const payload = await verifyValue<ConnectSessionPayload>(secret, 'connect_session', value);
-  if (payload === null) return null;
-  if (typeof payload.accountId !== 'number' || !Number.isSafeInteger(payload.accountId) || payload.accountId < 1) {
+/** The account a live session id names, or null. Any failure is absent, never a fallback. */
+export async function connectSessionAccountId(kv: KVNamespace, sessionId: string): Promise<number | null> {
+  if (!SESSION_ID.test(sessionId)) return null;
+  const raw = await kv.get(`${SESSION_PREFIX}${sessionId}`);
+  if (raw === null) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
     return null;
   }
-  return payload.accountId;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.accountId !== 'number' || !Number.isSafeInteger(record.accountId) || record.accountId < 1) {
+    return null;
+  }
+  if (typeof record.expiresAt !== 'number' || !Number.isFinite(record.expiresAt)) return null;
+  if (record.expiresAt <= Math.floor(Date.now() / 1000)) return null;
+  return record.accountId;
 }
 
-export function sessionCookie(value: string): string {
-  return `${CONNECT_SESSION_COOKIE}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/connect; Max-Age=${CONNECT_SESSION_TTL_SECONDS}`;
+/**
+ * The cookie must reach the MCP origin, where the key endpoints live. In
+ * production that is a sibling hostname (`auth.syn-forge.com` and
+ * `zotero-mcp.syn-forge.com`), so it is scoped to the registrable domain; a
+ * host-only cookie set by the authorization Worker would never be sent there.
+ * Local development leaves `Domain` unset on purpose: cookies ignore the port,
+ * so `127.0.0.1:8788` and `127.0.0.1:8787` already share one jar, and browsers
+ * reject an explicit domain for an IP literal.
+ */
+export function sessionCookie(issuer: string, value: string): string {
+  return `${CONNECT_SESSION_COOKIE}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${CONNECT_SESSION_TTL_SECONDS}${cookieDomain(issuer)}`;
 }
 
-export function clearedSessionCookie(): string {
-  return `${CONNECT_SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/connect; Max-Age=0`;
+/** The session id this request carries, or null. Not an account id; not trusted by itself. */
+export function connectSessionId(request: Request): string | null {
+  return readCookie(request.headers.get('cookie'), CONNECT_SESSION_COOKIE);
+}
+
+function cookieDomain(issuer: string): string {
+  const { hostname } = new URL(issuer);
+  return hostname === 'syn-forge.com' || hostname.endsWith('.syn-forge.com') ? '; Domain=syn-forge.com' : '';
 }
 
 function readCookie(header: string | null, name: string): string | null {

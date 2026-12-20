@@ -8,13 +8,6 @@
 GOOGLE_CLIENT_ID=replace-with-a-google-oauth-client-id
 GOOGLE_CLIENT_SECRET=replace-with-a-google-oauth-client-secret
 
-# The versioned AES-GCM keyring the Connect surface encrypts a customer's
-# Zotero key with. The same secret must be set on the MCP Worker, which
-# decrypts the row on each request. Generate a version 1 secret with:
-#   openssl rand -base64 32
-# then write it as JSON: {"1":"<base64 32-byte secret>"}
-ZOTERO_KEYRING={"1":"replace-with-a-base64-32-byte-secret"}
-
 # The issuer this Worker advertises. The production var is
 # https://auth.syn-forge.com; a local worker names its own origin, which is also
 # the base of the redirect URI Google must have registered.
