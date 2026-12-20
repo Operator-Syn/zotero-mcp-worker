@@ -365,7 +365,7 @@ describe('4. connected', () => {
 
     const libraries = within(screen.getByRole('region', { name: 'libraries it reaches' }));
     const rows = libraries.getAllByRole('listitem').map((row) => row.textContent);
-    expect(rows).toEqual(['ReaderYour library · Read only', 'Shared LabGroup library · Read and make changes']);
+    expect(rows).toEqual(['ReaderYour library, read only', 'Shared LabGroup library, read and make changes']);
     expect(screen.getByText('Zotero user ID 12345')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Disconnect Zotero key' })).toBeTruthy();
   });

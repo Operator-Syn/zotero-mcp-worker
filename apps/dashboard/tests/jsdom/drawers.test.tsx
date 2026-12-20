@@ -80,7 +80,7 @@ afterEach(() => {
 describe('the cabinet', () => {
   it('makes every panel a native drawer, and opens only the allowance to start', async () => {
     page();
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
 
     for (const id of DRAWERS) expect(drawer(id).tagName, id).toBe('DETAILS');
     expect(DRAWERS.filter((id) => drawer(id).open)).toEqual(['usage']);
@@ -88,7 +88,7 @@ describe('the cabinet', () => {
 
   it('puts the heading inside the summary, and labels each panel’s region by it', async () => {
     page();
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
 
     for (const id of DRAWERS) {
       const heading = within(drawer(id)).getByRole('heading', { level: 2 });
@@ -103,7 +103,7 @@ describe('the cabinet', () => {
   it('says the answer on the closed tab, so nothing has to be opened to learn it', async () => {
     page();
 
-    expect((await screen.findByText(/38% used · resets in 3h/)).closest('summary')).toBe(tab('usage'));
+    expect((await screen.findByText(/38% used, resets in 3h/)).closest('summary')).toBe(tab('usage'));
     expect(await within(tab('tokens')).findByText('1 of 5 tokens')).toBeTruthy();
     expect(within(tab('grants')).getByText('Read only')).toBeTruthy();
     expect(within(tab('libraries')).getByText('2 libraries')).toBeTruthy();
@@ -112,7 +112,7 @@ describe('the cabinet', () => {
 
   it('opens and closes by its tab, and one opening does not close another', async () => {
     page();
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
 
     await userEvent.click(tab('grants'));
     await userEvent.click(tab('libraries'));
@@ -127,7 +127,7 @@ describe('the cabinet', () => {
 
   it('leaves the tab to the browser: it takes focus, and nothing here intercepts the key that opens it', async () => {
     page();
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
 
     // jsdom does not turn Enter or Space on a <summary> into a click, and every real browser does, so what can be held
     // here is that the tab is the first child of its <details>, takes focus, and has no handler of ours that could
@@ -155,7 +155,7 @@ describe('the cabinet', () => {
 describe('a token on show is forgotten when its drawer is shut', () => {
   it('removes the secret from the page when the person walks away from it', async () => {
     page([]);
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
     await userEvent.click(tab('tokens'));
     await userEvent.type(await screen.findByLabelText('Name for a new token'), 'Hermes');
     await userEvent.click(screen.getByRole('button', { name: 'Make a token' }));
@@ -199,7 +199,7 @@ describe('without script', () => {
 describe('markup the CSP allows', () => {
   it('carries no inline style attribute anywhere in the connected view', async () => {
     const { sent } = page();
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
 
     expect(document.querySelectorAll('[style]')).toHaveLength(0);
     expect(sent).toContain('GET /connect/tokens');

@@ -5,7 +5,7 @@ import { PRODUCT_NAME } from '~/content/site';
 import { NO_SCRIPT_CSS } from '~/lib/noScript';
 import appCss from '~/styles/app.css?url';
 
-const TITLE = `Connect your Zotero library · ${PRODUCT_NAME}`;
+const TITLE = `Connect your Zotero library | ${PRODUCT_NAME}`;
 
 /** The same red caret as the landing page, as the tab icon. */
 const FAVICON =

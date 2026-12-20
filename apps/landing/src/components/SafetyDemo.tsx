@@ -18,7 +18,7 @@ function ItemRow({ item, dispatch }: ItemRowProps) {
   if (item.status === 'deleted') {
     return (
       <li className="flex min-h-[5.5rem] items-center gap-4 border-b border-dashed border-ink/25 py-4">
-        <span className="stamp animate-stamp text-[0.8rem] text-red-pen">Deleted · no undo</span>
+        <span className="stamp animate-stamp text-[0.8rem] text-red-pen">Deleted, no undo</span>
         <code className="font-code text-[0.8rem] text-ink-soft line-through">{item.key}</code>
       </li>
     );
@@ -42,7 +42,7 @@ function ItemRow({ item, dispatch }: ItemRowProps) {
             </span>
           </p>
           <p className="mt-1 font-code text-[0.75rem] text-ink-soft">
-            {item.key} · {trashed ? 'in the trash' : 'in the library'}
+            {item.key}, {trashed ? 'in the trash' : 'in the library'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">

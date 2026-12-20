@@ -6,7 +6,7 @@ import { pageHead } from '~/lib/seo';
 export const Route = createFileRoute('/terms')({
   head: () =>
     pageHead('/terms', {
-      title: `Terms of service · ${PRODUCT_NAME}`,
+      title: `Terms of service | ${PRODUCT_NAME}`,
       description: `The rules for using ${PRODUCT_NAME}, in plain words.`,
     }),
   component: TermsOfService,
