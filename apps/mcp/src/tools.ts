@@ -1278,8 +1278,11 @@ function parseDpiArg(args: Record<string, unknown>): number {
   return parsed;
 }
 
+/** The one tool that posts to the renderer, and therefore pays the render weight. */
+export const RENDER_TOOL_NAME = 'zotero_pdf_pages';
+
 const pdfPages: ToolDefinition<CopyToolAnnotations> = {
-  name: 'zotero_pdf_pages',
+  name: RENDER_TOOL_NAME,
   title: 'Render pages of a Zotero PDF as PNGs',
   annotations: { ...COPY_HINTS, title: 'Render pages of a Zotero PDF as PNGs' },
   description:

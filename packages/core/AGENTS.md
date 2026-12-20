@@ -7,7 +7,7 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 ## What it owns
 
 - `src/crypto.ts` — AES-256-GCM encrypt/decrypt of a Zotero key at rest.
-- `src/tenants.ts` — the D1 repository for accounts, tenants, credentials and daily usage.
+- `src/tenants.ts` — the D1 repository for accounts, tenants, credentials and daily usage, including the one cap check.
 - `src/accounts.ts` — the sign-in upsert: one account per `(issuer, subject)`, email refreshed on each sign-in.
 - `src/reach.ts` — selector → library resolution against a key's reachable set.
 - `src/dashboard.ts` — the one allow-list of dashboard origins: which `return` URL sign-in may follow and which origin the Connect JSON answers CORS for. Exact strings keyed on the issuer, never a pattern or a wildcard; both Workers call it so the decision cannot drift.
@@ -26,6 +26,7 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 - **Prepared statements only.** Every SQL statement is a constant with `?` placeholders and values arrive only through `bind()`. `SQL` is exported so the injection test reads the exact strings the module sends.
 - **Migrations are append-only once applied remotely.** `0001_tenants.sql` is history from the first remote apply; a schema change is a new numbered file, never an edit to an applied one. Until a real database exists, the placeholder `database_id` means local miniflare only — no test, verification script or migration command targets a remote database.
 - **`reach` stays pure.** No `fetch`, no clock, no `env`, no import of the Zotero client: the reachable set is a required argument, so a deployment default has no path into the resolver.
+- **The daily cap is one atomic statement, and a refusal moves nothing.** `consumeUsage` inserts or increments only while the resulting weight stays at or under `USAGE_DAILY_CAP`, so a refused charge leaves the row untouched and two concurrent requests cannot both take the last unit. A read is `USAGE_READ_WEIGHT` (1); a render is `USAGE_RENDER_WEIGHT` (20, so 500 renders fit the same 10,000 read-equivalents). Reads and renders are independent counters: reads keep the plain `usageDay()` key the table always wrote, renders use the same day with a `:render` suffix, and both share the table's `(tenant_id, day)` primary key without a migration. `usageReset` is the only reset instant and is derived from `usageDay()` and the one offset constant, never `now + 24h`. The function takes a tenant id; a caller with no tenant does not call it and is therefore not capped.
 
 ## Commands
 

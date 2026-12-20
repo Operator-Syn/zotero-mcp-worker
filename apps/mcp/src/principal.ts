@@ -22,8 +22,15 @@
  */
 
 import { insufficientScope, type OAuthResourceAuth } from '@cloudflare/workers-oauth-provider';
-import { decryptKey, type MasterKeyring, type Tenant, TenantsRepository } from '@zmcp/core';
-import { findTool } from './tools';
+import {
+  consumeUsage,
+  decryptKey,
+  type MasterKeyring,
+  type Tenant,
+  TenantsRepository,
+  type UsageRefused,
+} from '@zmcp/core';
+import { findTool, RENDER_TOOL_NAME } from './tools';
 import { resolveWriteConcurrency, tenantReach, type ZoteroAccess, ZoteroError } from './zotero';
 
 export type TenancyMode = 'off' | 'on';
@@ -137,6 +144,24 @@ function refused(status: number, message: string): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+/**
+ * The cap refusal extends the policy shape rather than inventing a second one:
+ * `error` is the sentence a client displays, `resetAt` is the same instant
+ * machine-readably, and `Retry-After` carries it in whole seconds.
+ */
+function capRefused(decision: UsageRefused): Response {
+  return new Response(
+    JSON.stringify({
+      error: `Daily usage cap reached for ${decision.kind} work; it resets at ${decision.resetAt}.`,
+      resetAt: decision.resetAt,
+    }),
+    {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(decision.retryAfterSeconds) },
+    },
+  );
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -278,10 +303,8 @@ async function continueWithTenant(
   };
 
   const toolNames = await requestedToolCalls(request);
-  const writeTool = toolNames.find((name) => {
-    const tool = findTool(name);
-    return tool !== undefined && tool.annotations.readOnlyHint !== true;
-  });
+  const calledTools = toolNames.filter((name) => findTool(name) !== undefined);
+  const writeTool = calledTools.find((name) => findTool(name)?.annotations.readOnlyHint !== true);
   if (writeTool !== undefined) {
     // Two gates meet here, and neither replaces the other. The OAuth scope was
     // checked in `authorizeOAuthRequest` before this point; this is the
@@ -293,7 +316,19 @@ async function continueWithTenant(
     if (!tenant.writesOptIn) return { ok: false, response: refused(403, NO_WRITE_OPT_IN) };
   }
 
-  if (toolNames.some((name) => findTool(name) !== undefined)) {
+  // Consume the tenant's daily budget before any Zotero or renderer request:
+  // one charge per admitted request, a render charged at the render weight and
+  // everything else one read. A refusal therefore reaches neither upstream, and
+  // the tool handler never charges again. A request with no tool call (list,
+  // initialize) costs nothing.
+  if (calledTools.length > 0) {
+    const now = new Date();
+    const kind = calledTools.includes(RENDER_TOOL_NAME) ? 'render' : 'read';
+    const decision = await consumeUsage(env.DB, tenant.id, kind, now);
+    if (!decision.allowed) return { ok: false, response: capRefused(decision) };
+  }
+
+  if (calledTools.length > 0) {
     try {
       access.reach = await tenantReach(access, request.signal);
     } catch (failure) {
