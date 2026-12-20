@@ -150,3 +150,14 @@ describe('daily caps', () => {
     await expect(repo.getUsage(TENANT_A, before)).resolves.toBe(USAGE_DAILY_CAP);
   });
 });
+
+describe('the approved caps', () => {
+  // Every other test charges against USAGE_DAILY_CAP itself, so all of them stay green whatever
+  // that constant becomes. These are the plan's numbers, pinned as literals: 10,000 reads and 500
+  // renders a day (a render costs 20 reads, because the renderer is single-flight on one host).
+  it('refuses nothing until 10,000 reads, and 500 renders cost the same', () => {
+    expect(USAGE_DAILY_CAP).toBe(10_000);
+    expect(USAGE_RENDER_WEIGHT).toBe(20);
+    expect(USAGE_RENDER_WEIGHT * 500).toBe(USAGE_DAILY_CAP);
+  });
+});
