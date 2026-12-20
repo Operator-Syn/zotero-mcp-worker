@@ -24,6 +24,7 @@ import {
   type DonationOutcome,
   DonationRepository,
   invoiceAmount,
+  invoiceFromEvent,
   invoiceTenantId,
   isFullyPaid,
   TenantsRepository,
@@ -186,7 +187,8 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
     return json({ error: 'malformed_event' }, 400);
   }
 
-  const resource = asRecord(event.resource);
+  // `resource` wraps the object: an invoice event delivers `{ invoice: {...} }`.
+  const resource = invoiceFromEvent(event.resource);
   const namedTenant = resource === null ? null : invoiceTenantId(resource);
   const tenant = namedTenant === null ? null : await new TenantsRepository(env.DB).getTenant(namedTenant);
   const amount = resource === null ? null : invoiceAmount(resource);

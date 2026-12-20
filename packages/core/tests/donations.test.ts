@@ -155,10 +155,12 @@ describe('isFullyPaid', () => {
     expect(isFullyPaid({ ...PAID_OBJECT, payments: [{ amount: { value: '5.00' } }] })).toBe(false);
   });
 
-  it('refuses a status other than PAID, even when the money covers the total', () => {
+  it('treats a recorded payment as settled, and refuses the statuses that mean money is still owed', () => {
+    // Measured: recording an external payment settles the invoice as MARKED_AS_PAID.
+    expect(isFullyPaid({ ...PAID_OBJECT, status: 'MARKED_AS_PAID' })).toBe(true);
     expect(isFullyPaid({ ...PAID_OBJECT, status: 'PAYMENT_PENDING' })).toBe(false);
-    expect(isFullyPaid({ ...PAID_OBJECT, status: 'MARKED_AS_PAID' })).toBe(false);
     expect(isFullyPaid({ ...PAID_OBJECT, status: 'PARTIALLY_PAID' })).toBe(false);
+    expect(isFullyPaid({ ...PAID_OBJECT, status: 'SENT' })).toBe(false);
   });
 
   it('refuses an invoice with no total or no paid amount rather than treating it as zero', () => {
