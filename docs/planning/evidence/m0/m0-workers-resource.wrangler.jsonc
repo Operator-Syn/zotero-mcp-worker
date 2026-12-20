@@ -1,0 +1,6 @@
+{
+  "name": "m0-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "services": [{ "binding": "AUTH_SERVER", "service": "m0-auth" }]
+}

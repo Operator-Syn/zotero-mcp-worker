@@ -1,0 +1,52 @@
+{
+  "measured_at": "2026-12-20T02:14:29Z",
+  "library": {
+    "name": "@cloudflare/workers-oauth-provider",
+    "version": "1.5.0",
+    "tarball_sha256": "5d52acbb06ec65b2996ed9668e872216a08f728afadb4d9ba18302981d50428c",
+    "installed_package_json_sha256": "5615cafa48dd36691eb196d8803122a678ef9eca160b1387091acb87dbfc06b6",
+    "resolved_with": "bun 1.5.0",
+    "runtime": "wrangler 4.176.0 local (workerd), node v26.15.1 host"
+  },
+  "token": {
+    "step": "token-shape",
+    "placeholder": "<ACCESS_TOKEN>",
+    "sha256": "TEThzSwDx1YLXBdTEt9R5fgIk5q141OdcY-cMdMtwIA",
+    "prefix": "harn",
+    "length": 62,
+    "colon_parts": 3,
+    "first_segment_bytes": 12,
+    "segments": [
+      {
+        "length": 12,
+        "looks_jwt": false
+      },
+      {
+        "length": 16,
+        "looks_jwt": false
+      },
+      {
+        "length": 32,
+        "looks_jwt": false
+      }
+    ]
+  },
+  "segments": {
+    "count": 3,
+    "lengths": [
+      12,
+      16,
+      32
+    ],
+    "observed_prefix": "harness-user:",
+    "meaning": "the first segment is the userId, the second the grant id, the third a 32-character secret; the userId is stored in the bearer string in clear, so a userId containing \":\" would corrupt it (the library documents the same constraint for enterprise userId mapping)"
+  },
+  "format": "opaque, not a JWT: no dots, no signature, no alg, no claims inside. Authorisation for a resource is decided only by the KV token record and the audience stored with it.",
+  "kv_storage": {
+    "token_sha256_hex": "4c44e1cd2c03c7560b5c175312df51e5f808939ab5e3539d718f9c31d32dc080",
+    "kv_token_key": "token:harness-user:XnCYhlKCWnQz06fU:4c44e1cd2c03c7560b5c175312df51e5f808939ab5e3539d718f9c31d32dc080",
+    "raw_token_present_in_kv": false,
+    "observation": "the KV key is sha256(full bearer token) in hex; the raw bearer string does not occur in the namespace"
+  },
+  "consequence_for_m2": "there is no JWKS and no JWT to verify for tokens this provider issues. OIDC_ISSUER + JWKS is needed only if we accept tokens from another issuer; for these tokens the Service Binding validateToken call (or the same-Worker local call) is the only validation path."
+}

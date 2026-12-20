@@ -1,0 +1,67 @@
+{
+  "measured_at": "2026-12-20T02:14:29Z",
+  "library": {
+    "name": "@cloudflare/workers-oauth-provider",
+    "version": "1.5.0",
+    "tarball_sha256": "5d52acbb06ec65b2996ed9668e872216a08f728afadb4d9ba18302981d50428c",
+    "installed_package_json_sha256": "5615cafa48dd36691eb196d8803122a678ef9eca160b1387091acb87dbfc06b6",
+    "resolved_with": "bun 1.5.0",
+    "runtime": "wrangler 4.176.0 local (workerd), node v26.15.1 host"
+  },
+  "required_binding": {
+    "name": "OAUTH_KV",
+    "type": "KV namespace",
+    "declined_if_absent": "the Worker fails at construction: no OAUTH_KV binding means no client, grant or token storage"
+  },
+  "inventory_from_a_full_run": {
+    "keys": [
+      "client:L8AJZiqMXtujuBlh",
+      "client:UUQR9LWey7_mqioB",
+      "client:ZXJM-WNP1U4B3Whk",
+      "grant:harness-user:86aPxxQIHkuZKXFu",
+      "grant:harness-user:RKTan2JJWgBgYGsB",
+      "grant:harness-user:XnCYhlKCWnQz06fU",
+      "grant:harness-user:fuv016c6J813Lsin",
+      "token:harness-user:86aPxxQIHkuZKXFu:11764380479320b982fd8365a5c9b7bf7683d691cd6c5fa2fd6a01bdc525001a",
+      "token:harness-user:RKTan2JJWgBgYGsB:5a25719c4ad01793a1cd9b601fbd1f6394ca280861b49b24a8d0b055f7fb4ac5",
+      "token:harness-user:XnCYhlKCWnQz06fU:4c44e1cd2c03c7560b5c175312df51e5f808939ab5e3539d718f9c31d32dc080"
+    ],
+    "list_complete": true,
+    "classes": {
+      "client:<clientId>": "registered client metadata, DCR and createClient alike",
+      "grant:<userId>:<grantId>": "one authorization grant, with refresh lifetime",
+      "token:<userId>:<grantId>:<sha256(token)>": "one access token record; props encrypted, keyed by the token hash"
+    },
+    "counts_this_run": {
+      "clients": 3,
+      "grants": 4,
+      "tokens": 3
+    },
+    "writes_per_authorization": "client 1 (registration, once), grant 1, token 1 per access token issued; a refresh writes a new token record and a new grant record"
+  },
+  "worker_restart_same_state": {
+    "procedure": "minted an access token and a refresh token, stopped the auth Worker, started it again on the same local KV state, then refreshed",
+    "log": "refresh 200 {\n  access_token: \"<62 chars>\",\n  token_type: \"bearer\",\n  expires_in: 60,\n  refresh_token: \"<REFRESH_TOKEN>\",\n  scope: \"zotero.read\",\n  resource: \"http://127.0.0.1:10214/mcp\",\n}\nvalidate-after-restart {\"resource\":\"http://127.0.0.1:10214/mcp\",\"outcome\":{\"props\":{\"userId\":\"harness-user\",\"harness\":\"m0-workers\"},\"audience\":\"http://127.0.0.1:10214/mcp\",\"expiresAt\":1797732794,\"scope\":[\"zotero.read\"],\"userId\":\"harness-user\",\"clientId\":\"XxoaWmxNeGl866YA\"}}\n",
+    "result": "PASS: the grant and the client survived; the refresh returned 200 with a new access token that validateToken accepted"
+  },
+  "cold_kv": {
+    "procedure": "stopped the auth Worker, deleted its local KV state directory (auth/.wrangler), started it again",
+    "log": "discovery-after-wipe 200 795 bytes\nkv-after-wipe {\"keys\":[],\"list_complete\":true,\"needle_present_in_kv\":false,\"matching_keys\":[]}\nrefresh-after-wipe 401 {\"error\":\"invalid_client\",\"error_description\":\"Client not found\"}\nvalidate-old-token {\"resource\":\"http://127.0.0.1:10214/mcp\",\"outcome\":null}\nauthorize-old-client 400 {\"error\":\"invalid_request\",\"error_description\":\"Invalid client_id\"}\n",
+    "result": "discovery still 200 (it is computed, not stored); every client, grant and token is gone; refresh answers 401 invalid_client \"Client not found\"; an old access token validates to null; an authorize with the old client_id answers 400 invalid_request \"Invalid client_id\"",
+    "operational_consequence": "recreating or losing the OAUTH_KV namespace invalidates every DCR client and every grant at once. A production restore must preserve this namespace, and CIMD clients are the only ones that can recover without a new registration."
+  },
+  "free_plan_limits_that_bind": {
+    "kv_writes_to_different_keys": "1,000 per day (free), unlimited on paid; 1 write/second to the same key",
+    "kv_reads": "100,000 per day (free)",
+    "kv_storage": "1 GB per account/namespace (free)",
+    "workers_requests": "100,000 per day (free)",
+    "workers_cpu": "10 ms per HTTP request (free); 30 s default on paid, raisable to 5 min",
+    "workers_memory": "128 MB per isolate",
+    "service_binding_rpc": "one RPC per protected request, on Cloudflare\u2019s network, no public exposure",
+    "sources": [
+      "https://developers.cloudflare.com/kv/platform/limits/",
+      "https://developers.cloudflare.com/workers/platform/limits/"
+    ],
+    "reading": "a sign-in writes about 3 KV records (client once, grant, token), so the free plan\u2019s 1,000 writes/day caps new authorizations at roughly 300\u20131,000 per day; that is the first limit we would hit, and paid Workers removes it. CPU was not measured under load locally; per-request work is a few KV operations plus AES-GCM, which fits in 10 ms only if measured, so do not commit to the free plan before measuring on the deployed Worker."
+  }
+}
