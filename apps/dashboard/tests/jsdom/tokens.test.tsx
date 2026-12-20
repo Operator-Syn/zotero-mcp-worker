@@ -188,6 +188,17 @@ describe('making a token', () => {
     expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy();
   });
 
+  it('names the header and the value separately, so the scheme cannot be typed into the name', async () => {
+    const { api } = stub({ 'GET /connect/tokens': () => list([]) });
+    render(<AccessTokens api={api} address={ADDRESS} onSignedOut={() => {}} />);
+    const instruction = await screen.findByText(/give the assistant two things/i);
+    expect(instruction.textContent).toContain('Authorization');
+    expect(instruction.textContent).toContain('Bearer');
+    // The old sentence ran the scheme into the header name, and a client answers "Invalid Header name:
+    // Authorization: Bearer" — which is exactly what a person then typed.
+    expect(instruction.textContent).not.toMatch(/Authorization:\s*Bearer/);
+  });
+
   it('shows a refusal exactly as the server sent it, and makes no row', async () => {
     const { api } = stub({
       'GET /connect/tokens': () => list([]),
