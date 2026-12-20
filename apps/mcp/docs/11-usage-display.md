@@ -63,6 +63,23 @@ What a customer sees follows from that, and it is the property #114 asked for:
 A percentage of the allowance from `used / limit` is therefore sound, including for the warning
 thresholds (#113, #115, #116): an alert at 90% now means 90% of one pool with 10% left to spend.
 
+## What a client sees
+
+The meter is not the only place the allowance shows. When a successful tool call carries the pool
+past 50%, 75%, 90% or empty for the first time that day, the result's first text block ends with one
+extra paragraph, for example `You have used 75% of today's allowance (7,500 of 10,000). It resets
+at 2026-12-20T00:00:00.000Z.` or, on the call that empties the pool, `That used the last of today's
+allowance. Calls are refused until 2026-12-20T00:00:00.000Z.` Each threshold speaks once per day,
+and a call that jumps several at once speaks only the most urgent. The mechanism and its reasoning
+are in `packages/core/docs/06-notices.md`.
+
+The sentence is added to the result that succeeded and to nothing else. A refusal (`429`), a
+`403 not_admitted`, a gate `502`, a result with `isError: true`, `initialize`, `tools/list`, `ping`
+and the operator's shared token carry none, and `structuredContent`, `resultType` and every other
+block are untouched. The notice is written after the tool has run, so a call that failed does not
+use up the announcement and the next success still carries it. If the write fails it is logged and
+the result goes out exactly as it would have without one.
+
 ## It charges nothing
 
 Reading your own meter is not a tool call. The handler never calls `consumeUsage` or `consumeRate`, and `usageToday` is a `SELECT` that inserts and increments nothing. A tab left open polling every five seconds therefore cannot spend the allowance it is displaying, and a person who has hit the cap can still see why. `tests/connect.test.ts` ("GET /connect/usage") asserts the `usage_daily` rows and the `usage_rate` bucket are identical after the call, and that a tenant with no spend gets no row.
@@ -73,4 +90,4 @@ The counter moves only when that person's own MCP requests arrive at the Worker,
 
 ## Where it is tested
 
-`packages/core/tests/usage.test.ts` ("usageToday") for the read; `apps/mcp/tests/connect.test.ts` ("GET /connect/usage") for the shape, `401`, the foreign-origin `403`, the echoed dashboard origin, a boosted tenant and the no-charge guarantee; `apps/dashboard/tests/jsdom/usage.test.tsx` for the panel.
+`packages/core/tests/usage.test.ts` ("usageToday") for the read; `apps/mcp/tests/connect.test.ts` ("GET /connect/usage") for the shape, `401`, the foreign-origin `403`, the echoed dashboard origin, a boosted tenant and the no-charge guarantee; `apps/dashboard/tests/jsdom/usage.test.tsx` for the panel, and `apps/mcp/tests/notices.test.ts` for the sentence in tool results.

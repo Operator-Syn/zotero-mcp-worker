@@ -319,6 +319,17 @@ async function requestedToolCalls(request: Request): Promise<string[]> {
   return names;
 }
 
+/** What the daily charge of a tool call left behind, for the usage notice that may follow it. */
+export interface UsageCharge {
+  tenantId: string;
+  /** The pool after the charge, the limit it was decided against and the next boundary. */
+  used: number;
+  limit: number;
+  resetAt: string;
+  /** The one clock reading the charge was made at. */
+  now: Date;
+}
+
 /**
  * `release` and `releaseHost` are present only for a render that reserved the
  * per-tenant slot and the global host slot. The caller that dispatches the
@@ -334,6 +345,8 @@ export type GateOutcome =
       releaseHost?: () => Promise<void>;
       /** Returns the per-tenant render slot. */
       release?: () => Promise<void>;
+      /** What the daily charge left behind; present exactly when a tool call was charged. */
+      charge?: UsageCharge;
     }
   | { ok: false; response: Response };
 
@@ -494,10 +507,18 @@ async function continueWithTenant(
     }
 
     handedOff = true;
-    if (reservation === null) return { ok: true, access };
+    const charge: UsageCharge = {
+      tenantId: tenant.id,
+      used: decision.used,
+      limit: decision.limit,
+      resetAt: decision.resetAt,
+      now,
+    };
+    if (reservation === null) return { ok: true, access, charge };
     return {
       ok: true,
       access,
+      charge,
       release: () => releaseRender(env, tenant.id, reservation.lease),
       releaseHost: () => releaseHostSlot(env, reservation.host),
     };

@@ -18,6 +18,7 @@ import {
   OAuthResourceServer,
   type OAuthResourceTokenValidation,
 } from '@cloudflare/workers-oauth-provider';
+import { usageDay, usageNotice } from '@zmcp/core';
 import { handleConnect } from './connect';
 import { handleDonationWebhook } from './donations';
 import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
@@ -110,6 +111,67 @@ async function respondWithLease(
   }
 }
 
+interface ResultBlock {
+  type?: unknown;
+  text?: unknown;
+}
+
+/** The first text block of a tool result that ran and succeeded, or null for anything else. */
+function noticeTarget(payload: unknown): ResultBlock | null {
+  for (const entry of Array.isArray(payload) ? payload : [payload]) {
+    const result = (entry as { result?: { content?: unknown; isError?: unknown } } | null)?.result;
+    if (typeof result !== 'object' || result === null || result.isError !== false) continue;
+    if (!Array.isArray(result.content)) continue;
+    const block = (result.content as ResultBlock[]).find((b) => b?.type === 'text' && typeof b.text === 'string');
+    if (block !== undefined) return block;
+  }
+  return null;
+}
+
+/**
+ * The usage sentence rides the result that succeeded, as its own paragraph at
+ * the end of the first text block. It is written after the tool ran, because
+ * the write is the announcement and a refused or failed call must not spend
+ * it. A failed write is logged and the call goes out unchanged.
+ */
+async function appendUsageNotice(
+  response: Response,
+  gate: Extract<GateOutcome, { ok: true }>,
+  env: Env,
+): Promise<Response> {
+  const charge = gate.charge;
+  if (charge === undefined) return response;
+  try {
+    const payload: unknown = await response.clone().json();
+    const block = noticeTarget(payload);
+    if (block === null) return response;
+    const sentence = await usageNotice(env.DB, {
+      tenantId: charge.tenantId,
+      day: usageDay(charge.now),
+      used: charge.used,
+      limit: charge.limit,
+      resetAt: charge.resetAt,
+      now: charge.now,
+    });
+    if (sentence === null) return response;
+    block.text = `${block.text}\n\n${sentence}`;
+    return Response.json(payload, { status: response.status });
+  } catch (failure) {
+    console.error('usage notice: could not announce, the result goes out without it', failure);
+    return response;
+  }
+}
+
+/** Both tenant credentials dispatch the same way: the call under its leases, then the notice. */
+async function dispatchTenantPost(
+  request: Request,
+  env: Env,
+  gate: Extract<GateOutcome, { ok: true }>,
+): Promise<Response> {
+  const response = await respondWithLease(gate, () => handleMcpPost(request, env, gate.access));
+  return appendUsageNotice(response, gate, env);
+}
+
 /**
  * The protected resource, built per request because its identifier and issuer
  * are deployment vars. The library publishes the RFC 9728 metadata, answers an
@@ -143,7 +205,7 @@ async function oauthHandler(request: Request, env: Env, ctx: OAuthResourceContex
     return serverError(failure);
   }
   if (!gate.ok) return gate.response;
-  if (request.method === 'POST') return respondWithLease(gate, () => handleMcpPost(request, env, gate.access));
+  if (request.method === 'POST') return dispatchTenantPost(request, env, gate);
   return methodNotAllowed();
 }
 
@@ -256,7 +318,7 @@ export default {
         return serverError(failure);
       }
       if (!gate.ok) return gate.response;
-      if (request.method === 'POST') return respondWithLease(gate, () => handleMcpPost(request, env, gate.access));
+      if (request.method === 'POST') return dispatchTenantPost(request, env, gate);
       return methodNotAllowed();
     }
 
