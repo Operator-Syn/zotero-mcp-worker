@@ -28,8 +28,9 @@ import {
   SQL,
   type Tenant,
   TenantsRepository,
+  USAGE_RENDER_WEIGHT,
   usageReset,
-  usedToday,
+  usageToday,
   withDashboardCors,
 } from '@zmcp/core';
 import { parseKeyring } from './principal';
@@ -502,8 +503,10 @@ async function handleState(request: Request, env: Env): Promise<Response> {
  *
  * Authenticated exactly like `/connect/state`, and it charges nothing: reading
  * your own meter is not a tool call, so neither `consumeUsage` nor `consumeRate`
- * is reached from here. The clock is read once, so `limit`, `used` and `resetAt`
- * all describe the same instant; the limit comes from `effectiveLimits`, never a
+ * is reached from here. The clock is read once, so every field describes the
+ * same instant; reads and renders come back apart (`readCalls`, `pages`) because
+ * a page costs `USAGE_RENDER_WEIGHT` calls, and `pagesRemaining` is what is left
+ * in pages; the limit comes from `effectiveLimits`, never a
  * literal, so a boosted tenant sees the doubled cap.
  */
 async function handleUsage(request: Request, env: Env): Promise<Response> {
@@ -517,11 +520,16 @@ async function handleUsage(request: Request, env: Env): Promise<Response> {
 
   const now = new Date();
   const limit = effectiveLimits(tenant.boostUntil, now).dailyCap;
-  const used = await usedToday(env.DB, tenant.id, now);
+  const { readCalls, renderUnits } = await usageToday(env.DB, tenant.id, now);
+  const used = readCalls + renderUnits;
+  const remaining = Math.max(0, limit - used);
   return json({
     limit,
     used,
-    remaining: Math.max(0, limit - used),
+    readCalls,
+    pages: Math.floor(renderUnits / USAGE_RENDER_WEIGHT),
+    remaining,
+    pagesRemaining: Math.floor(remaining / USAGE_RENDER_WEIGHT),
     resetAt: usageReset(now).toISOString(),
     boostUntil: tenant.boostUntil,
   });

@@ -268,23 +268,35 @@ export async function consumeUsage(
   return { allowed: true, kind, used: row.weight, limit: limits.dailyCap, resetAt };
 }
 
+/** What a tenant has spent today, split by kind. See `usageToday`. */
+export interface UsageToday {
+  /** Reads charged today; each costs `USAGE_READ_WEIGHT` (1), so weight and call count are the same number. */
+  readCalls: number;
+  /** Render weight charged today, in read-equivalents: `USAGE_RENDER_WEIGHT` (20) per page rendered. */
+  renderUnits: number;
+}
+
 /**
- * What the tenant has spent today, in read-equivalents: the read counter and the
- * render counter for the current usage day, added. Reads and renders live under
- * two keys (`<day>` and `<day>:render`, see `usageCounterKey`), and a person
- * looking at their allowance wants one number.
+ * What the tenant has spent today, the two kinds kept apart: the read counter and
+ * the render counter for the current usage day. They live under two keys
+ * (`<day>` and `<day>:render`, see `usageCounterKey`), and a page costs
+ * `USAGE_RENDER_WEIGHT` calls, so one summed total would hide which kind is
+ * eating the day.
  *
- * A read of the meter, not a charge: it never inserts, increments or consumes
- * anything, and `0` means the tenant has no row today.
+ * A read of the meter, not a charge: one statement, it never inserts, increments
+ * or consumes anything, and a missing row reads as `0`.
  */
-export async function usedToday(
+export async function usageToday(
   db: D1Database,
   tenantId: string,
   now: Date,
   offsetMinutes: number = USAGE_DAY_OFFSET_MINUTES,
-): Promise<number> {
-  const row = await db.prepare(SQL.usedToday).bind(tenantId, usageDay(now, offsetMinutes)).first<{ total: number }>();
-  return row?.total ?? 0;
+): Promise<UsageToday> {
+  const row = await db
+    .prepare(SQL.usageToday)
+    .bind(tenantId, usageDay(now, offsetMinutes))
+    .first<{ reads: number | null; renders: number | null }>();
+  return { readCalls: row?.reads ?? 0, renderUnits: row?.renders ?? 0 };
 }
 
 export interface RateAllowed {
@@ -469,9 +481,11 @@ export const SQL = {
     FROM usage_daily
     WHERE tenant_id = ? AND day = ?
   `,
-  /** `?1` tenant, `?2` the usage day. Both counters for that day, as one total (0 when there are no rows). */
-  usedToday: `
-    SELECT COALESCE(SUM(weight), 0) AS total
+  /** `?1` tenant, `?2` the usage day. The read and the render counter for that day, separately (0 when there are no rows). */
+  usageToday: `
+    SELECT
+      COALESCE(SUM(CASE WHEN day = ?2 THEN weight END), 0) AS reads,
+      COALESCE(SUM(CASE WHEN day = ?2 || ':render' THEN weight END), 0) AS renders
     FROM usage_daily
     WHERE tenant_id = ?1 AND (day = ?2 OR day = ?2 || ':render')
   `,

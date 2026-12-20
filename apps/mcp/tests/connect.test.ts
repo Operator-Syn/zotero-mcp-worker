@@ -741,12 +741,12 @@ describe('GET /connect/usage', () => {
     return new Request(request, { headers });
   }
 
-  it('answers the five-field shape: limit, used (reads plus renders), remaining, resetAt and a null boost', async () => {
+  it('answers the eight-field shape, with reads and pages apart from the total', async () => {
     const accountId = await account();
     const tenantId = await tenantFor(accountId);
     const repo = new TenantsRepository(db());
-    await repo.incrementUsage(tenantId, 40, new Date(), 'read');
-    await repo.incrementUsage(tenantId, USAGE_RENDER_WEIGHT * 3, new Date(), 'render');
+    await repo.incrementUsage(tenantId, 3, new Date(), 'read');
+    await repo.incrementUsage(tenantId, USAGE_RENDER_WEIGHT * 2, new Date(), 'render');
     const asked: string[] = [];
 
     const before = Date.now();
@@ -762,17 +762,43 @@ describe('GET /connect/usage', () => {
     expect(response.headers.get('content-type')).toMatch(/application\/json/);
     expect(asked).toEqual([LIVE_SESSION]);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(Object.keys(body).sort()).toEqual(['boostUntil', 'limit', 'remaining', 'resetAt', 'used']);
+    expect(Object.keys(body).sort()).toEqual(
+      ['boostUntil', 'limit', 'pages', 'pagesRemaining', 'readCalls', 'remaining', 'resetAt', 'used'].sort(),
+    );
+    const used = 3 + USAGE_RENDER_WEIGHT * 2;
+    expect(used).toBe(43);
     expect(body).toEqual({
       limit: USAGE_DAILY_CAP,
-      used: 40 + USAGE_RENDER_WEIGHT * 3,
-      remaining: USAGE_DAILY_CAP - 40 - USAGE_RENDER_WEIGHT * 3,
+      used,
+      readCalls: 3,
+      pages: 2,
+      remaining: USAGE_DAILY_CAP - used,
+      pagesRemaining: Math.floor((USAGE_DAILY_CAP - used) / USAGE_RENDER_WEIGHT),
       resetAt: body.resetAt,
       boostUntil: null,
     });
     // The reset is the next day boundary of the clock the route read, not a literal.
     const resetAt = Date.parse(String(body.resetAt));
     expect([usageReset(new Date(before)).getTime(), usageReset(new Date(after)).getTime()]).toContain(resetAt);
+  });
+
+  it('counts a partial render weight as no page, and a partial remainder as no page left', async () => {
+    const accountId = await account();
+    const tenantId = await tenantFor(accountId);
+    // Leaves a remainder of one render weight minus one: not enough for another page.
+    await new TenantsRepository(db()).incrementUsage(
+      tenantId,
+      USAGE_DAILY_CAP - (USAGE_RENDER_WEIGHT - 1),
+      new Date(),
+      'read',
+    );
+
+    const response = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
+    expect(await response.json()).toMatchObject({
+      remaining: USAGE_RENDER_WEIGHT - 1,
+      pagesRemaining: 0,
+      pages: 0,
+    });
   });
 
   it('401 with no cookie, without asking AUTH, and 401 for a session AUTH does not know', async () => {
@@ -830,6 +856,8 @@ describe('GET /connect/usage', () => {
     const body = (await response.json()) as Record<string, unknown>;
     expect(body.limit).toBe(USAGE_DAILY_CAP * BOOST_MULTIPLIER);
     expect(body.remaining).toBe(USAGE_DAILY_CAP * BOOST_MULTIPLIER);
+    expect(body.pagesRemaining).toBe(Math.floor((USAGE_DAILY_CAP * BOOST_MULTIPLIER) / USAGE_RENDER_WEIGHT));
+    expect(body.pagesRemaining).toBe(2 * Math.floor(USAGE_DAILY_CAP / USAGE_RENDER_WEIGHT));
     expect(body.boostUntil).toBe(boostUntil);
   });
 
@@ -839,7 +867,12 @@ describe('GET /connect/usage', () => {
     await new TenantsRepository(db()).incrementUsage(tenantId, USAGE_DAILY_CAP + 5, new Date(), 'read');
 
     const response = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
-    expect(await response.json()).toMatchObject({ used: USAGE_DAILY_CAP + 5, remaining: 0 });
+    expect(await response.json()).toMatchObject({
+      used: USAGE_DAILY_CAP + 5,
+      readCalls: USAGE_DAILY_CAP + 5,
+      remaining: 0,
+      pagesRemaining: 0,
+    });
   });
 
   it('charges nothing: the usage rows and the rate bucket are unchanged after any number of calls', async () => {
@@ -864,7 +897,12 @@ describe('GET /connect/usage', () => {
     const tenantId = await tenantFor(accountId);
 
     const response = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
-    expect(await response.json()).toMatchObject({ used: 0, remaining: USAGE_DAILY_CAP });
+    expect(await response.json()).toMatchObject({
+      used: 0,
+      readCalls: 0,
+      pages: 0,
+      remaining: USAGE_DAILY_CAP,
+    });
     await expect(usageRows(tenantId)).resolves.toEqual([]);
   });
 
