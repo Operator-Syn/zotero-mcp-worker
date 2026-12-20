@@ -705,6 +705,38 @@ export async function implicitLibrary(
 
 export type WriteMethod = 'POST' | 'PATCH' | 'DELETE';
 
+/**
+ * Zotero's write token: 16 random bytes as 32 hexadecimal characters. The
+ * server caches a successful token for 12 hours and rejects a replay with
+ * `412`; it is defined for unversioned write requests only, so it is never sent
+ * beside `If-Unmodified-Since-Version`.
+ */
+const WRITE_TOKEN_PATTERN = /^[0-9a-fA-F]{32}$/;
+
+export function isValidWriteToken(value: unknown): value is string {
+  return typeof value === 'string' && WRITE_TOKEN_PATTERN.test(value);
+}
+
+/**
+ * A fresh token for one create call. Random, never derived from the body: two
+ * intentional creates of identical fields must not share a token, because the
+ * second would then be reported as a replay of the first.
+ */
+export function generateWriteToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export interface WriteOptions {
+  /**
+   * The caller pinned the version, so a `412` is a conflict to report rather
+   * than a stale version to refresh.
+   */
+  authoritativeVersion?: boolean;
+  /** `Zotero-Write-Token` for an unversioned create. Dropped when a version is sent. */
+  writeToken?: string;
+}
+
 const MAX_ATTEMPTS = 3;
 const MAX_WAIT_MS = 10_000;
 const MAX_JITTER_MS = 250;
@@ -732,6 +764,12 @@ export interface WriteOutcome {
 
 export interface CreateOutcome {
   created: { index: number; key: string }[];
+  /**
+   * Zotero rejected the write token because it already completed a create:
+   * those objects exist, and no key came back for them. Not a failure and not a
+   * success with a key; the caller is told to search rather than re-create.
+   */
+  alreadyApplied: { index: number; message: string }[];
   failed: { index: number; message: string }[];
 }
 
@@ -787,6 +825,24 @@ export class UncertainOutcome extends Error {
   }
 }
 
+/**
+ * A `412` on a request that carried a write token. The token is already cached
+ * for a successful create, so the object exists — but Zotero returns no key
+ * with this rejection, and this is not a failure to retry: a second request is
+ * exactly the duplicate the header prevents.
+ */
+export class WriteTokenReused extends Error {
+  readonly code = 'write_token_reused';
+
+  constructor() {
+    super(
+      'This write token already completed a create in this library, so the object already exists and nothing was created now. ' +
+        'Zotero returns no key for a replayed token — search the library for the item instead of creating it again.',
+    );
+    this.name = 'WriteTokenReused';
+  }
+}
+
 const WRITE_OPT_IN_REFUSAL = 'Write refused: writes are not enabled for this account.';
 
 /**
@@ -826,8 +882,10 @@ export function assertWriteAllowed(access: ZoteroAccess, library: LibraryTarget)
  * (3 attempts total): 429/503 honour Retry-After (capped at 10s). A 412 is
  * retried only when we fetched the version ourselves — an explicit caller
  * version is a concurrency guard, so a 412 there surfaces as a conflict instead
- * of silently overwriting whoever got there first. POST is never retried on 412.
- * A `Backoff` header delays the return so the next request waits.
+ * of silently overwriting whoever got there first. POST is never retried on 412,
+ * and a 412 on a request carrying a write token is a replay of a create that
+ * already landed, reported as `WriteTokenReused` and never retried. A `Backoff`
+ * header delays the return so the next request waits.
  */
 export async function zsend(
   credential: ZoteroCredential,
@@ -837,7 +895,7 @@ export async function zsend(
   body: unknown,
   version?: number,
   signal?: AbortSignal,
-  options?: { authoritativeVersion?: boolean },
+  options?: WriteOptions,
 ): Promise<WriteResponse> {
   const access = accessFrom(credential);
   // The single choke point every mutation passes, so a caller that reached the
@@ -854,6 +912,12 @@ export async function zsend(
    * just a starting point, so a 412 there is retried with the fresh version.
    */
   const versionIsAuthoritative = options?.authoritativeVersion === true;
+  /**
+   * Only an unversioned request may carry a write token; Zotero calls the
+   * header redundant beside `If-Unmodified-Since-Version`. The client owns
+   * that decision so no caller can pair the two.
+   */
+  const writeToken = version === undefined ? options?.writeToken : undefined;
 
   for (let attempt = 1; ; attempt++) {
     const headers: Record<string, string> = {
@@ -862,6 +926,7 @@ export async function zsend(
       Accept: 'application/json',
     };
     if (currentVersion !== undefined) headers['If-Unmodified-Since-Version'] = String(currentVersion);
+    if (writeToken !== undefined) headers['Zotero-Write-Token'] = writeToken;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     const response = await fetch(url, {
@@ -889,6 +954,14 @@ export async function zsend(
     }
 
     const failure = new ZoteroError(response.status, await response.text(), { method, path });
+
+    // A 412 on a request that carried a write token is not a stale version: an
+    // unversioned create has no version precondition, so the token is what
+    // failed, and it is cached because that create already succeeded. Retrying
+    // would create the duplicate this header exists to prevent, and there is no
+    // key to report, so the outcome is distinct rather than a failure list.
+    if (response.status === 412 && writeToken !== undefined) throw new WriteTokenReused();
+
     if (attempt >= MAX_ATTEMPTS) throw failure;
 
     if (response.status === 429 || response.status === 503) {
@@ -1019,27 +1092,55 @@ interface MultiWriteResult {
   failed?: Record<string, { message?: string }>;
 }
 
+export interface CreateOptions {
+  /** The token this create is keyed by. Omitted means the create is not protected against a replay. */
+  writeToken?: string;
+}
+
+/**
+ * One token per POST. A create larger than one batch costs several requests and
+ * Zotero caches a token per request, so the second POST cannot reuse the
+ * first's. Later chunks derive theirs from the call's token and the chunk index:
+ * deterministic, so replaying the whole call is still recognised, and never
+ * payload-derived, so two intentional identical creates keep different tokens.
+ */
+function chunkToken(token: string, index: number): string {
+  if (index === 0) return token;
+  return token.slice(0, 28) + (index & 0xffff).toString(16).padStart(4, '0');
+}
+
 async function createObjects(
   access: ZoteroAccess,
   library: LibraryTarget,
   path: string,
   drafts: unknown[],
   signal?: AbortSignal,
+  writeToken?: string,
 ): Promise<CreateOutcome> {
   const chunks = chunk(drafts, CHUNK_SIZE);
   const concurrency = access.writeConcurrency ?? DEFAULT_CONCURRENCY;
   const outcomes = await mapLimit(chunks, concurrency, async (objects, c): Promise<CreateOutcome> => {
     const offset = c * CHUNK_SIZE;
+    const token = writeToken === undefined ? undefined : chunkToken(writeToken, c);
     try {
-      const { json } = await zsend(access, library, 'POST', path, objects, undefined, signal);
+      const { json } = await zsend(access, library, 'POST', path, objects, undefined, signal, { writeToken: token });
       const result = (json ?? {}) as MultiWriteResult;
       const created = Object.entries(result.success ?? {}).map(([i, key]) => ({ index: offset + Number(i), key }));
       const failed = Object.entries(result.failed ?? {}).map(([i, f]) => ({
         index: offset + Number(i),
         message: f.message ?? 'unknown failure',
       }));
-      return { created, failed };
+      return { created, alreadyApplied: [], failed };
     } catch (error) {
+      // A replayed token means the earlier create landed; reporting it as a
+      // plain failure invites exactly the retry that would duplicate it.
+      if (error instanceof WriteTokenReused) {
+        return {
+          created: [],
+          alreadyApplied: objects.map((_, i) => ({ index: offset + i, message: error.message })),
+          failed: [],
+        };
+      }
       // Only a Zotero verdict is a definite failure. Anything else (network
       // reset while reading the response, unparsable 2xx, abort) leaves the
       // outcome unknown, and calling that "failed" invites a retry that would
@@ -1048,12 +1149,14 @@ async function createObjects(
         error instanceof ZoteroError
           ? zoteroFailureMessage(error)
           : `outcome unknown — the write may have succeeded; verify before retrying (${error instanceof Error ? error.message : String(error)})`;
-      return { created: [], failed: objects.map((_, i) => ({ index: offset + i, message })) };
+      return { created: [], alreadyApplied: [], failed: objects.map((_, i) => ({ index: offset + i, message })) };
     }
   });
+  const byIndex = <T extends { index: number }>(entries: T[]) => entries.sort((a, b) => a.index - b.index);
   return {
-    created: outcomes.flatMap((o) => o.created).sort((a, b) => a.index - b.index),
-    failed: outcomes.flatMap((o) => o.failed).sort((a, b) => a.index - b.index),
+    created: byIndex(outcomes.flatMap((o) => o.created)),
+    alreadyApplied: byIndex(outcomes.flatMap((o) => o.alreadyApplied)),
+    failed: byIndex(outcomes.flatMap((o) => o.failed)),
   };
 }
 
@@ -1062,9 +1165,10 @@ export async function createItems(
   library: LibraryTarget,
   drafts: Record<string, unknown>[],
   signal?: AbortSignal,
+  options?: CreateOptions,
 ): Promise<CreateOutcome> {
   assertCap(drafts.length, 'items');
-  return createObjects(accessFrom(credential), library, '/items', drafts, signal);
+  return createObjects(accessFrom(credential), library, '/items', drafts, signal, options?.writeToken);
 }
 
 /** PATCH each object behind the pool; a missing version is fetched first. */
@@ -1171,11 +1275,24 @@ export async function createCollection(
   library: LibraryTarget,
   draft: { name: string; parentCollection?: string },
   signal?: AbortSignal,
+  options?: CreateOptions,
 ): Promise<{ key: string }> {
   const body = { name: draft.name, parentCollection: draft.parentCollection ?? false };
-  const result = await createObjects(accessFrom(credential), library, '/collections', [body], signal);
+  const result = await createObjects(
+    accessFrom(credential),
+    library,
+    '/collections',
+    [body],
+    signal,
+    options?.writeToken,
+  );
   const created = result.created[0];
-  if (!created) throw new Error(`Collection was not created: ${result.failed[0]?.message ?? 'unknown failure'}`);
+  if (!created) {
+    throw new Error(
+      result.alreadyApplied[0]?.message ??
+        `Collection was not created: ${result.failed[0]?.message ?? 'unknown failure'}`,
+    );
+  }
   return { key: created.key };
 }
 

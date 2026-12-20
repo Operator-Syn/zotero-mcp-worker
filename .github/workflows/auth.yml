@@ -1,0 +1,84 @@
+# Build, check and deploy the authorization server (`apps/auth`). Mirrors .github/workflows/landing.yml: `check` on every pull
+# request, `deploy` on main only after the check passes, and this workflow's credentials are visible to no other job.
+# Google credentials and the keyring stay in Cloudflare secrets; nothing is written into this workflow.
+name: auth
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/auth/**
+      - packages/core/**
+      - .github/workflows/auth.yml
+      - package.json
+      - bun.lock
+      - biome.json
+      - tsconfig.base.json
+  pull_request:
+    paths:
+      - apps/auth/**
+      - packages/core/**
+      - .github/workflows/auth.yml
+      - package.json
+      - bun.lock
+      - biome.json
+      - tsconfig.base.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auth-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: Typecheck, lint and test apps/auth
+        run: bun run --cwd apps/auth check
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: auth-production
+      url: https://auth.syn-forge.com
+    concurrency:
+      group: auth-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: Publish the Worker
+        run: bun run --cwd apps/auth deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # The metadata document is what an MCP client reads first; if it does not answer, no client can find the
+      # token endpoint at all.
+      - name: Smoke test the live host
+        run: |
+          curl --fail --silent --show-error --location --max-time 20 \
+            --retry 30 --retry-delay 10 --retry-all-errors \
+            --output metadata.json \
+            https://auth.syn-forge.com/.well-known/oauth-authorization-server
+          grep --quiet 'token_endpoint' metadata.json

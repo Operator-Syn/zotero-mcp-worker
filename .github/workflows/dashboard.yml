@@ -1,0 +1,87 @@
+# Build, check and deploy the dashboard (`apps/dashboard`). Mirrors .github/workflows/landing.yml: `check` on every pull
+# request, `deploy` on main only after the check passes, and this workflow's credentials are visible to no other job.
+# Deployed through the VPS nginx hop, which is why the smoke test reads the response headers.
+name: dashboard
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/dashboard/**
+      - packages/core/src/dashboard.ts
+      - .github/workflows/dashboard.yml
+      - package.json
+      - bun.lock
+      - biome.json
+      - tsconfig.base.json
+  pull_request:
+    paths:
+      - apps/dashboard/**
+      - packages/core/src/dashboard.ts
+      - .github/workflows/dashboard.yml
+      - package.json
+      - bun.lock
+      - biome.json
+      - tsconfig.base.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: Typecheck, lint and test apps/dashboard
+        run: bun run --cwd apps/dashboard check
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: dashboard-production
+      url: https://dash.eisora.syn-forge.com
+    concurrency:
+      group: dashboard-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: Publish the Worker
+        run: bun run --cwd apps/dashboard deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # This hostname reaches the Worker through nginx on the VPS, so the check covers that hop too: a Worker that
+      # deployed and a proxy that lost its upstream both show up here.
+      - name: Smoke test the live host
+        run: |
+          curl --silent --show-error --location --max-time 20 \
+            --retry 30 --retry-delay 10 --retry-all-errors \
+            --output page.html --dump-header headers.txt \
+            https://dash.eisora.syn-forge.com/
+          head -20 headers.txt
+          grep --quiet 'Eisora' page.html
+          # The pasted key sits in a field on this page; a deploy that drops the policy is the XSS surface back.
+          grep --quiet --ignore-case '^content-security-policy:' headers.txt
