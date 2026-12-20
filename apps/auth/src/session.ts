@@ -24,7 +24,16 @@ import { signValue, verifyValue } from './state';
 
 export const CONNECT_SESSION_COOKIE = 'connect_session';
 export const CONNECT_NONCE_COOKIE = 'connect_nonce';
-export const CONNECT_SESSION_TTL_SECONDS = 30 * 60;
+/**
+ * A session slides: every use pushes its end out to `IDLE` from now, so it ends after thirty days without use. It is
+ * capped: it never outlives `MAX` from sign-in, however it is used, so a year is the longest anyone stays signed in
+ * without signing in again. The cookie's `Max-Age` is `MAX` and the KV record decides what is actually live, which is
+ * why no response has to re-issue the cookie to renew it. `RENEW_STEP` bounds the writes: a renewal that would move
+ * the end by less than a day is skipped, because the dashboard validates the session on every poll.
+ */
+export const CONNECT_SESSION_IDLE_SECONDS = 30 * 24 * 60 * 60;
+export const CONNECT_SESSION_MAX_SECONDS = 365 * 24 * 60 * 60;
+export const CONNECT_SESSION_RENEW_STEP_SECONDS = 24 * 60 * 60;
 export const CONNECT_STATE_TTL_SECONDS = 10 * 60;
 
 const SESSION_PREFIX = 'connect_session:';
@@ -55,8 +64,10 @@ interface ConnectStateRecord {
 
 interface ConnectSessionRecord {
   accountId: number;
-  /** Unix seconds. KV also expires the entry; this is the value a reader checks. */
+  /** Unix seconds. KV also expires the entry; this is the value a reader checks. It moves forward as the session is used. */
   expiresAt: number;
+  /** Unix seconds of the sign-in. Never changes: the cap is measured from here. Absent on a record written before sliding. */
+  signedInAt?: number;
 }
 
 /**
@@ -157,14 +168,12 @@ export function connectNonce(request: Request): string | null {
   return readCookie(request.headers.get('cookie'), CONNECT_NONCE_COOKIE);
 }
 
-/** A fresh opaque session id, stored with the account it names for thirty minutes. */
+/** A fresh opaque session id, stored with the account it names for thirty days, renewed as it is used up to a year. */
 export async function createConnectSession(kv: KVNamespace, accountId: number): Promise<string> {
   const id = encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
-  const record: ConnectSessionRecord = {
-    accountId,
-    expiresAt: Math.floor(Date.now() / 1000) + CONNECT_SESSION_TTL_SECONDS,
-  };
-  await kv.put(`${SESSION_PREFIX}${id}`, JSON.stringify(record), { expirationTtl: CONNECT_SESSION_TTL_SECONDS });
+  const now = Math.floor(Date.now() / 1000);
+  const record: ConnectSessionRecord = { accountId, expiresAt: now + CONNECT_SESSION_IDLE_SECONDS, signedInAt: now };
+  await kv.put(`${SESSION_PREFIX}${id}`, JSON.stringify(record), { expirationTtl: CONNECT_SESSION_IDLE_SECONDS });
   return id;
 }
 
@@ -187,12 +196,39 @@ export async function connectSessionAccountId(kv: KVNamespace, sessionId: string
     return null;
   }
   if (typeof record.expiresAt !== 'number' || !Number.isFinite(record.expiresAt)) return null;
-  if (record.expiresAt <= Math.floor(Date.now() / 1000)) return null;
+  const now = Math.floor(Date.now() / 1000);
+  if (record.expiresAt <= now) return null;
+  await renewConnectSession(kv, sessionId, record.accountId, record.expiresAt, record.signedInAt, now);
   return record.accountId;
 }
 
 /**
- * End a session: delete its record, so the id stops naming an account at once instead of when its thirty minutes run
+ * Slide a live session's end forward, never past `MAX` from sign-in. Only a session that is live is renewed (the caller
+ * has already refused a lapsed one), a record with no sign-in time is left to run out as it was written, and a move of
+ * less than `RENEW_STEP` is skipped so a poll is not a KV write. A failed write is not a failed sign-in: the session
+ * is still valid until its current end, so the error is swallowed and the next request tries again.
+ */
+async function renewConnectSession(
+  kv: KVNamespace,
+  sessionId: string,
+  accountId: number,
+  expiresAt: number,
+  signedInAt: unknown,
+  now: number,
+): Promise<void> {
+  if (typeof signedInAt !== 'number' || !Number.isFinite(signedInAt)) return;
+  const renewed = Math.min(now + CONNECT_SESSION_IDLE_SECONDS, signedInAt + CONNECT_SESSION_MAX_SECONDS);
+  if (renewed - expiresAt < CONNECT_SESSION_RENEW_STEP_SECONDS) return;
+  const record: ConnectSessionRecord = { accountId, expiresAt: renewed, signedInAt };
+  try {
+    await kv.put(`${SESSION_PREFIX}${sessionId}`, JSON.stringify(record), { expirationTtl: renewed - now });
+  } catch {
+    // Still valid until `expiresAt`; the next validation retries.
+  }
+}
+
+/**
+ * End a session: delete its record, so the id stops naming an account at once instead of when its idle window or its year runs
  * out. A malformed or unknown id is a no-op, never an error: signing out twice, or with a cookie that already lapsed,
  * is the same successful outcome.
  */
@@ -211,7 +247,7 @@ export async function endConnectSession(kv: KVNamespace, sessionId: string): Pro
  * reject an explicit domain for an IP literal.
  */
 export function sessionCookie(issuer: string, value: string): string {
-  return `${CONNECT_SESSION_COOKIE}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${CONNECT_SESSION_TTL_SECONDS}${cookieDomain(issuer)}`;
+  return `${CONNECT_SESSION_COOKIE}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${CONNECT_SESSION_MAX_SECONDS}${cookieDomain(issuer)}`;
 }
 
 function randomToken(bytes: number): string {

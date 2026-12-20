@@ -70,11 +70,20 @@ describe('the privacy policy states what the code stores', () => {
       expect(privacy).toContain(cookie.name);
       expect(privacy).toContain(cookie.lifetime);
     }
-    const minutesIn = (constant: string) => Number(session.match(new RegExp(`${constant} = (\\d+) \\* 60`))?.[1]);
-    expect(COOKIES.map((cookie) => cookie.lifetimeSeconds / 60)).toEqual([
-      minutesIn('CONNECT_SESSION_TTL_SECONDS'),
-      minutesIn('CONNECT_STATE_TTL_SECONDS'),
+    // The seconds in the source are a product of integers (`30 * 24 * 60 * 60`); the page must carry the same number.
+    const secondsIn = (constant: string) => {
+      const factors = session.match(new RegExp(`${constant} = (\\d+(?: \\* \\d+)*);`))?.[1];
+      return factors === undefined
+        ? Number.NaN
+        : factors.split(' * ').reduce((product, factor) => product * Number(factor), 1);
+    };
+    expect(COOKIES.map((cookie) => cookie.lifetimeSeconds)).toEqual([
+      secondsIn('CONNECT_SESSION_MAX_SECONDS'),
+      secondsIn('CONNECT_STATE_TTL_SECONDS'),
     ]);
+    // The session also ends after a stretch without use; the page says that number too, from the same source.
+    expect(COOKIES[0]?.idleSeconds).toBe(secondsIn('CONNECT_SESSION_IDLE_SECONDS'));
+    expect(privacy).toContain('30 days after you last use it');
   });
 
   it('says disconnect removes the key and nothing else, and that is all disconnect does', () => {
