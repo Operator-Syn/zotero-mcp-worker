@@ -3,7 +3,9 @@ import { FILE_COPY_DAYS, LANDING_URL, PRODUCT_NAME, ZOTERO_KEYS_URL } from '~/co
 import type { Account, ConnectApi, StateResult, WriteScopeWarning } from '~/lib/api';
 import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/permissions';
 import { AccessTokens } from './AccessTokens';
+import { CabinetStrip } from './CabinetStrip';
 import { Colophon } from './Colophon';
+import { Drawer } from './Drawer';
 import { Masthead } from './Masthead';
 import { DashMark, SquiggleMark, TickMark } from './marks';
 import { NextSteps } from './NextSteps';
@@ -441,15 +443,14 @@ interface ConnectedProps {
 
 function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onConfirm, onSignedOut }: ConnectedProps) {
   const working = disconnect.status === 'working';
+  const ready = account.permissions !== null && account.error === null;
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <Heading>{account.permissions === null ? 'A Zotero key is stored' : 'Your Zotero key is connected'}</Heading>
-        {account.permissions !== null && account.error === null && (
-          <p className="stamp animate-stamp text-[0.8rem] text-blue-pen">Connected</p>
-        )}
+        {ready && <p className="stamp animate-stamp text-[0.8rem] text-blue-pen">Connected</p>}
       </div>
-      <p className="mt-4 text-[0.95rem] text-ink-soft">Zotero user ID {account.zoteroUserId}</p>
+      <p className="mt-2 text-[0.95rem] text-ink-soft">Zotero user ID {account.zoteroUserId}</p>
 
       {account.error !== null && (
         <p role="alert" className="mt-6 text-[1.05rem] text-red-pen">
@@ -461,63 +462,77 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
         <WriteScopeNotice warning={account.permissions.warning} />
       )}
 
-      {account.permissions !== null && (
-        <section aria-labelledby="grants-title" className="mt-8">
-          <h2 id="grants-title" className="font-pen text-[2rem] leading-none text-blue-pen">
-            what this key may do
-          </h2>
-          <ul className="mt-4 space-y-2">
-            {describeGrants(account.permissions).map((grant) => (
-              <li key={grant.label} className="flex items-center gap-3">
-                {grant.allowed ? (
-                  <TickMark className="size-6 shrink-0 text-blue-pen" />
-                ) : (
-                  <DashMark className="size-6 shrink-0 text-ink-soft" />
-                )}
-                <span className={grant.allowed ? 'text-ink' : 'text-ink-soft'}>
-                  {grant.label}
-                  <span className="sr-only">{grant.allowed ? ': allowed' : ': not allowed'}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <div className="mt-6">
+        {ready && account.libraries !== null && <CabinetStrip />}
 
-      {account.libraries !== null && (
-        <section aria-labelledby="libraries-title" className="mt-8">
-          <h2 id="libraries-title" className="font-pen text-[2rem] leading-none text-blue-pen">
-            libraries it reaches
-          </h2>
-          {account.libraries.length === 0 ? (
-            <p className="mt-4 text-ink-soft">No libraries are reachable with this key.</p>
-          ) : (
-            <ul className="mt-4 divide-y divide-ink/20 border-y border-ink/20">
-              {account.libraries.map((library) => (
-                <li
-                  key={`${library.type}:${library.id}`}
-                  className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-3"
-                >
-                  <span className="font-bold">{libraryName(library)}</span>
-                  <span className="text-[0.9rem] text-ink-soft">
-                    {libraryKind(library)} · {libraryAccess(library)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
+        {ready && <UsagePanel api={api} />}
 
-      {account.permissions !== null && account.error === null && <UsagePanel api={api} />}
+        {ready && <AccessTokens api={api} address={mcpAddress} onSignedOut={onSignedOut} />}
 
-      {account.permissions !== null && account.error === null && <NextSteps address={mcpAddress} />}
+        {ready && <NextSteps address={mcpAddress} />}
 
-      {account.permissions !== null && account.error === null && (
-        <AccessTokens api={api} address={mcpAddress} onSignedOut={onSignedOut} />
-      )}
+        {account.permissions !== null && (
+          <Drawer
+            id="grants"
+            title="what this key may do"
+            summary={account.permissions.canWrite ? 'Read and make changes' : 'Read only'}
+            tag={account.permissions.canWrite ? 'write' : 'read'}
+          >
+            <section aria-labelledby="grants-title">
+              <ul className="space-y-2">
+                {describeGrants(account.permissions).map((grant) => (
+                  <li key={grant.label} className="flex items-center gap-3">
+                    {grant.allowed ? (
+                      <TickMark className="size-6 shrink-0 text-blue-pen" />
+                    ) : (
+                      <DashMark className="size-6 shrink-0 text-ink-soft" />
+                    )}
+                    <span className={grant.allowed ? 'text-ink' : 'text-ink-soft'}>
+                      {grant.label}
+                      <span className="sr-only">{grant.allowed ? ': allowed' : ': not allowed'}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </Drawer>
+        )}
 
-      <div className="mt-10 border-t-2 border-dashed border-ink/30 pt-6">
+        {account.libraries !== null && (
+          <Drawer
+            id="libraries"
+            title="libraries it reaches"
+            tag={String(account.libraries.length)}
+            summary={
+              account.libraries.length === 0
+                ? 'None reachable'
+                : `${account.libraries.length} ${account.libraries.length === 1 ? 'library' : 'libraries'}`
+            }
+          >
+            <section aria-labelledby="libraries-title">
+              {account.libraries.length === 0 ? (
+                <p className="text-ink-soft">No libraries are reachable with this key.</p>
+              ) : (
+                <ul className="divide-y divide-ink/20 border-y border-ink/20">
+                  {account.libraries.map((library) => (
+                    <li
+                      key={`${library.type}:${library.id}`}
+                      className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-3"
+                    >
+                      <span className="font-bold">{libraryName(library)}</span>
+                      <span className="text-[0.9rem] text-ink-soft">
+                        {libraryKind(library)} · {libraryAccess(library)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </Drawer>
+        )}
+      </div>
+
+      <div className="mt-8 border-t-2 border-dashed border-ink/30 pt-5">
         {disconnect.status === 'confirming' || disconnect.status === 'working' || disconnect.status === 'failed' ? (
           <Confirm disconnect={disconnect} working={working} onCancel={onCancel} onConfirm={onConfirm} />
         ) : (
@@ -542,7 +557,7 @@ function WriteScopeNotice({ warning }: { readonly warning: WriteScopeWarning }) 
   return (
     <section
       aria-labelledby="write-scope-title"
-      className="mt-8 border-y-2 border-dashed border-red-pen/70 bg-paper-old/50 px-4 py-5"
+      className="mt-6 border-y-2 border-dashed border-red-pen/70 bg-paper-old/50 px-4 py-5"
     >
       <h2 id="write-scope-title" className="font-pen text-[1.9rem] leading-none text-red-pen">
         this key can make changes

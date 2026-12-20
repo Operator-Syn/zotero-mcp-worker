@@ -188,15 +188,22 @@ describe('making a token', () => {
     expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy();
   });
 
-  it('names the header and the value separately, so the scheme cannot be typed into the name', async () => {
+  it('names the address, the header and its value as three separate things, with no colon in the header', async () => {
     const { api } = stub({ 'GET /connect/tokens': () => list([]) });
     render(<AccessTokens api={api} address={ADDRESS} onSignedOut={() => {}} />);
-    const instruction = await screen.findByText(/give the assistant two things/i);
-    expect(instruction.textContent).toContain('Authorization');
-    expect(instruction.textContent).toContain('Bearer');
-    // The old sentence ran the scheme into the header name, and a client answers "Invalid Header name:
-    // Authorization: Bearer" — which is exactly what a person then typed.
-    expect(instruction.textContent).not.toMatch(/Authorization:\s*Bearer/);
+    const names = await screen.findAllByText(/^(Address|Header name|Header value)$/);
+    const rows = names.map((term) => [term.textContent, term.nextElementSibling?.textContent]);
+    expect(rows).toEqual([
+      ['Address', ADDRESS],
+      ['Header name', 'Authorization'],
+      ['Header value', 'Bearer zmcp_…'],
+    ]);
+    // The old sentence ran the scheme into the header's name, and a client answers "Invalid Header name:
+    // Authorization: Bearer", which is exactly what a person then typed. The name is its own row now, and neither
+    // header row may carry a colon for anyone to copy.
+    expect(rows[1]?.[1]).not.toContain(':');
+    expect(rows[2]?.[1]).not.toContain(':');
+    expect(document.body.textContent).not.toMatch(/Authorization:\s*Bearer/);
   });
 
   it('shows a refusal exactly as the server sent it, and makes no row', async () => {
