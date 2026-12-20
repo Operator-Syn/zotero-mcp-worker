@@ -54,18 +54,18 @@ The script never writes into the repository: its default output is under the OS 
 
 A manual run: `bun scripts/backup-d1.mjs [--out DIR] [--database NAME] [--no-upload]`, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set.
 
-### What the API token must be allowed to do
+### The token this job uses
 
-A logged-in `wrangler` on a workstation inherits the person's own rights, so a backup that works by hand says nothing about the token CI uses. The token needs exactly two things beyond what deploying already requires:
+A logged-in `wrangler` on a workstation inherits the person's own rights, so a backup that works by hand says nothing about the token CI uses. `backup.yml` therefore uses a **dedicated** token, `github-actions-eisora-backup` (`4f34ca0e…`, minted 2026-12-20T15:51:37Z), stored as the environment secret `CLOUDFLARE_BACKUP_API_TOKEN` in `mcp-production`:
 
-| Permission                              | Why                                 |
-| --------------------------------------- | ----------------------------------- |
-| Account → **D1** → Edit                 | the `/d1/database/<id>/export` call |
-| Account → **Workers R2 Storage** → Edit | the three `r2 object put` calls     |
+| Permission                   | Scope   | Why                                 |
+| ---------------------------- | ------- | ----------------------------------- |
+| **D1 Write**                 | account | the `/d1/database/<id>/export` call |
+| **Workers R2 Storage Write** | account | the three `r2 object put` calls     |
 
-The `mcp-production` token is scoped for `wrangler deploy`, which needs neither, so the first scheduled run failed with `Authentication error [code: 10000]` on the export. The script now names those two permissions when it sees that error instead of passing the raw API text through, because "authentication error" on a scheduled job reads as an outage rather than as a missing box someone forgot to tick.
+Nothing else — no Workers Scripts, no Pages, no zone. The deploy token was deliberately not widened: it is scoped for `wrangler deploy`, and granting it D1 and R2 write would let every workflow that uses it drop a database. When the token is rotated, rotate the Cloudflare token and the GitHub secret together; the workflow comment says the same where the secret is read.
 
-Either grant both to the existing token, or mint a backup-only token with only those two and store it as its own environment secret — the second is the smaller blast radius if the token ever leaks.
+Two things that cost time to learn. The deploy token genuinely cannot export — the first dispatch failed with `Authentication error [code: 10000]`, which is why the script now recognises that string and names the two permissions instead of forwarding the API's text. And R2 write could not be narrowed to the one bucket: the API rejected a bucket-scoped resource name (`com.cloudflare.edge.r2.bucket.<account>_<bucket>` is not a valid resource), so the token holds account-wide R2 write. That is the same breadth the portfolio token already had; narrowing it is worth revisiting if Cloudflare exposes a bucket-level resource scope for this permission.
 
 ## The restore drill
 
