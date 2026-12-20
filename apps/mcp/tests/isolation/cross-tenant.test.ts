@@ -6,6 +6,7 @@ import {
   type Fixture,
   MASTER_SECRET_BASE64,
   moveCredential,
+  mutationCalls,
   refusalText,
   resetSchema,
   runTool,
@@ -160,8 +161,8 @@ describe('cross-tenant state', () => {
 });
 
 describe('disclosure', () => {
-  it.fails('ROW 20 — a Zotero 403 body reaches neither the model nor the log (EXPECTED TO FAIL: finding F-20)', async () => {
-    const a = tenantA();
+  it('ROW 20 — a Zotero 403 body reaches neither the model nor the log', async () => {
+    const a = tenantA({ writesOptIn: true });
     await seed(a);
     stubWorld([a], {
       library: () =>
@@ -175,13 +176,71 @@ describe('disclosure', () => {
     try {
       const { isError, text } = await toolOutcome(await runTool('zotero_search', {}, a.token));
       expect(isError).toBe(true);
+      // The write path reports Zotero's per-object explanation, so it needs the
+      // same guarantee: a 403 body is never relayed there either.
+      const write = await toolOutcome(
+        await runTool('zotero_create_item', { items: [{ itemType: 'book', title: 'x' }] }, a.token),
+      );
+      expect(write.isError).toBe(true);
       const logs = capture.lines.join('\n');
       expect(logs).not.toContain('FRAGMENT-DO-NOT-SHOW');
       expect(logs).not.toContain('4444');
       expect(text).not.toContain('FRAGMENT-DO-NOT-SHOW');
       expect(text).not.toContain('4444');
+      expect(write.text).not.toContain('FRAGMENT-DO-NOT-SHOW');
+      expect(write.text).not.toContain('4444');
+      // Body prose, not just the two tokens: no part of the upstream text is
+      // relayed, so a redaction that only masks the fixture's values fails too.
+      expect(text).not.toContain('Forbidden');
+      expect(write.text).not.toContain('Forbidden');
     } finally {
       capture.restore();
+    }
+  });
+
+  it('ROW 20b — a write tool refuses a 403 body without relaying it or faking an unknown outcome', async () => {
+    const a = tenantA({ writesOptIn: true });
+    await seed(a);
+    const libraryId = '9009';
+    const keyFragment = 'SECRET-KEY-FRAGMENT';
+    stubWorld([a], {
+      library: () =>
+        new Response(`{"error":"Forbidden: library ${libraryId} holds key ${keyFragment}"}`, {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+
+    const create = await toolOutcome(
+      await runTool('zotero_create_item', { items: [{ itemType: 'book', title: 'x' }] }, a.token),
+    );
+    const update = await toolOutcome(
+      await runTool(
+        'zotero_update_item',
+        { items: [{ key: 'ITEMKEY1', fields: { title: 'y' }, version: 1 }] },
+        a.token,
+      ),
+    );
+
+    // The writes reached the stub. Without this, a refusal made before any
+    // request would let the disclosure assertions pass untested.
+    expect(mutationCalls().map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      'POST /users/1001/items',
+      'PATCH /users/1001/items/ITEMKEY1',
+    ]);
+
+    for (const write of [create, update]) {
+      expect(write.isError).toBe(true);
+      expect(write.text).not.toContain(libraryId);
+      expect(write.text).not.toContain(keyFragment);
+      expect(write.text).not.toContain('Forbidden');
+      // A 403 is definite: "may have succeeded" would invite a retry that
+      // cannot help, and an empty detail must not leave the line starting at
+      // the dash.
+      expect(write.text).toContain('write was refused');
+      expect(write.text).not.toContain('may have succeeded');
+      const failureLine = write.text.split('\n').find((line) => line.startsWith('FAILED ')) ?? '';
+      expect(failureLine).toMatch(/^FAILED [^:]+: (?:403 )?[A-Za-z0-9]/);
     }
   });
 

@@ -13,12 +13,67 @@ import { type ReachAccess, type ReachGroup, resolveReach } from '@zmcp/core';
 const API_ORIGIN = 'https://api.zotero.org';
 const API_VERSION = '3';
 
+/**
+ * Statuses whose Zotero body is the actionable explanation of our own bad
+ * request: validation, not-found, version conflict. Every other status — 401
+ * and 403 above all — may carry another library's id or a partner's key in its
+ * body, so its body is dropped at construction and never stored or logged.
+ */
+const RELAYABLE_DETAIL_STATUS = new Set([400, 404, 409, 412, 413, 415, 428]);
+
+/** Our own description of a failure. The upstream body is never interpolated. */
+const STATUS_REASON: Record<number, string> = {
+  400: 'Zotero rejected the request',
+  401: 'the API key was rejected',
+  403: 'the API key lacks access to this resource',
+  404: 'the resource was not found',
+  409: 'the write conflicts with the current state',
+  412: 'the object was modified since the specified version',
+  413: 'the request was too large',
+  415: 'the media type was not accepted',
+  428: 'a version is required for this write',
+  429: 'the rate limit was exceeded',
+  503: 'Zotero is temporarily unavailable',
+};
+
+/**
+ * The request path with every library id and object key replaced: ids become
+ * `:id` and anything that is not a plain lowercase resource word becomes
+ * `:key`. Query strings are dropped. This is the only request detail an error
+ * may name.
+ */
+function safePath(path: string): string {
+  const bare = path.split('?')[0] ?? '';
+  return bare
+    .split('/')
+    .map((segment) => {
+      if (segment === '') return '';
+      if (/^[a-z]+$/.test(segment)) return segment;
+      return /^\d+$/.test(segment) ? ':id' : ':key';
+    })
+    .join('/');
+}
+
+/** Strip identifiers that can appear inside an otherwise actionable body. */
+function scrubIdentifiers(text: string): string {
+  return text.replace(/\blibrary\s+\d+/gi, 'library :id').replace(/\b[A-Z0-9]{8}\b/g, ':key');
+}
+
+/**
+ * One upstream failure. Construction is the single redaction boundary: the
+ * message carries status, our own reason and a sanitized request path — never
+ * the body. `detail` holds the body only for `RELAYABLE_DETAIL_STATUS`, where
+ * per-object write reporting needs Zotero's own explanation; it is never
+ * logged, and auth failures leave it empty.
+ */
 export class ZoteroError extends Error {
   readonly status: number;
   readonly detail: string;
 
-  constructor(status: number, detail: string) {
-    super(`Zotero API ${status}: ${detail}`);
+  constructor(status: number, body: string, request?: { method: string; path: string }) {
+    const detail = RELAYABLE_DETAIL_STATUS.has(status) ? scrubIdentifiers(body.slice(0, 400)) : '';
+    const where = request === undefined ? '' : ` on ${request.method} ${safePath(request.path)}`;
+    super(`Zotero API ${status}${where}: ${STATUS_REASON[status] ?? 'Zotero rejected the request'}`);
     this.name = 'ZoteroError';
     this.status = status;
     this.detail = detail;
@@ -190,7 +245,7 @@ export async function zget<T>(
 
   if (!response.ok) {
     const body = await response.text();
-    throw new ZoteroError(response.status, body.slice(0, 400));
+    throw new ZoteroError(response.status, body, { method: 'GET', path });
   }
 
   const data = (await response.json()) as T;
@@ -304,7 +359,10 @@ export async function zgetFile(
         `Zotero refused access to ${key}'s file (403): the API key lacks file read access for this library. Nothing was downloaded.`,
       );
     }
-    throw new ZoteroError(response.status, (await response.text()).slice(0, 400));
+    throw new ZoteroError(response.status, await response.text(), {
+      method: 'GET',
+      path: `/items/${key}/file`,
+    });
   }
 
   const rawType = response.headers.get('content-type');
@@ -382,7 +440,9 @@ async function zotJson<T>(access: ZoteroAccess, path: string, signal?: AbortSign
     },
     signal: signal ?? null,
   });
-  if (!response.ok) throw new ZoteroError(response.status, (await response.text()).slice(0, 400));
+  if (!response.ok) {
+    throw new ZoteroError(response.status, await response.text(), { method: 'GET', path });
+  }
   return (await response.json()) as T;
 }
 
@@ -828,8 +888,7 @@ export async function zsend(
       return { status: response.status, json };
     }
 
-    const detail = (await response.text()).slice(0, 400);
-    const failure = new ZoteroError(response.status, detail);
+    const failure = new ZoteroError(response.status, await response.text(), { method, path });
     if (attempt >= MAX_ATTEMPTS) throw failure;
 
     if (response.status === 429 || response.status === 503) {
@@ -918,13 +977,33 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+/**
+ * One object's line after Zotero answered. A relayable status keeps Zotero's
+ * own explanation. An auth refusal has no stored detail — that body may name
+ * another library — and it is definite: nothing was written and the same key
+ * will be refused again, so it must not borrow the "may have succeeded"
+ * warning reserved for an outcome that is genuinely unknown.
+ */
+function zoteroFailureMessage(error: ZoteroError): string {
+  if (error.detail !== '') return error.detail;
+  if (error.status === 401 || error.status === 403) {
+    return `${error.message}. The write was refused, so nothing was changed; retrying will not help until the key's access changes.`;
+  }
+  return error.message;
+}
+
 function failureOf(key: string, error: unknown): WriteOutcome['failed'][number] {
-  if (error instanceof ZoteroError) return { key, status: error.status, message: error.detail };
+  if (error instanceof ZoteroError) {
+    return { key, status: error.status, message: zoteroFailureMessage(error) };
+  }
   if (error instanceof UncertainOutcome) {
+    // `detail` is the unparsable 2xx body; an empty one must not leave the
+    // sentence starting at the dash.
+    const detail = error.detail.trim() === '' ? 'outcome unknown' : error.detail;
     return {
       key,
       status: 'unknown',
-      message: `${error.detail} — the write may have succeeded; read the object before retrying`,
+      message: `${detail} — the write may have succeeded; read the object before retrying`,
     };
   }
   const message = error instanceof Error ? error.message : String(error);
@@ -967,7 +1046,7 @@ async function createObjects(
       // duplicate every object the server actually created.
       const message =
         error instanceof ZoteroError
-          ? error.detail
+          ? zoteroFailureMessage(error)
           : `outcome unknown — the write may have succeeded; verify before retrying (${error instanceof Error ? error.message : String(error)})`;
       return { created: [], failed: objects.map((_, i) => ({ index: offset + i, message })) };
     }
