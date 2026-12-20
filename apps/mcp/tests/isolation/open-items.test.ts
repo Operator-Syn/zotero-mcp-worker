@@ -272,7 +272,7 @@ describe('the F5 fixture: a tenant whose own library is unreachable', () => {
     expect(text).not.toContain('[default]');
   });
 
-  it.fails('F5c — the list says explicitly that no library is the default (EXPECTED TO FAIL: finding F-5)', async () => {
+  it('F5c — the list says explicitly that no library is the default', async () => {
     const a = tenantA({ access: { user: { library: false, files: true } } });
     await seed(a);
     stubWorld([a]);

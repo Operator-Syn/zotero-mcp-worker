@@ -868,11 +868,18 @@ const libraries: ToolDefinition<ReadToolAnnotations> = {
       listLibraries(credential, signal),
       implicitLibrary(env, credential, signal),
     ]);
-    return [
+    const lines = [
       `${all.length} librar${all.length === 1 ? 'y' : 'ies'}.`,
       '',
       ...all.map((l) => libraryLine(l, fallback)),
-    ].join('\n');
+    ];
+    if (fallback === undefined) {
+      lines.push(
+        '',
+        'No default library: the Zotero key does not grant access to the account’s own library, so every other tool call must name a `library` explicitly.',
+      );
+    }
+    return lines.join('\n');
   },
 };
 

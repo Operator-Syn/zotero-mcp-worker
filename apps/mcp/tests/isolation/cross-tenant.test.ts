@@ -160,8 +160,8 @@ describe('cross-tenant state', () => {
 });
 
 describe('disclosure', () => {
-  it.fails('ROW 20 — a Zotero 403 body reaches neither the model nor the log (EXPECTED TO FAIL: finding F-20)', async () => {
-    const a = tenantA();
+  it('ROW 20 — a Zotero 403 body reaches neither the model nor the log', async () => {
+    const a = tenantA({ writesOptIn: true });
     await seed(a);
     stubWorld([a], {
       library: () =>
@@ -175,11 +175,23 @@ describe('disclosure', () => {
     try {
       const { isError, text } = await toolOutcome(await runTool('zotero_search', {}, a.token));
       expect(isError).toBe(true);
+      // The write path reports Zotero's per-object explanation, so it needs the
+      // same guarantee: a 403 body is never relayed there either.
+      const write = await toolOutcome(
+        await runTool('zotero_create_item', { items: [{ itemType: 'book', title: 'x' }] }, a.token),
+      );
+      expect(write.isError).toBe(true);
       const logs = capture.lines.join('\n');
       expect(logs).not.toContain('FRAGMENT-DO-NOT-SHOW');
       expect(logs).not.toContain('4444');
       expect(text).not.toContain('FRAGMENT-DO-NOT-SHOW');
       expect(text).not.toContain('4444');
+      expect(write.text).not.toContain('FRAGMENT-DO-NOT-SHOW');
+      expect(write.text).not.toContain('4444');
+      // Body prose, not just the two tokens: no part of the upstream text is
+      // relayed, so a redaction that only masks the fixture's values fails too.
+      expect(text).not.toContain('Forbidden');
+      expect(write.text).not.toContain('Forbidden');
     } finally {
       capture.restore();
     }
