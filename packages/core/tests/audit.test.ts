@@ -1,0 +1,145 @@
+import { env } from 'cloudflare:test';
+import {
+  AUDIT_ACTIONS,
+  AUDIT_FIELDS,
+  AUDIT_SQL,
+  type AuditAction,
+  AuditRepository,
+  TenantsRepository,
+} from '@zmcp/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import migrationSql from '../migrations/0001_tenants.sql?raw';
+import auditMigrationSql from '../migrations/0007_audit_events.sql?raw';
+
+/**
+ * Issue #25: the audit of tenant-level actions. The vocabulary is enumerated in
+ * the schema's CHECK constraints and in `AUDIT_ACTIONS`; the first test is what
+ * stops the two from drifting. D1 survives across tests in this runtime, so
+ * every test starts from no schema.
+ */
+
+const db = env.DB;
+const TENANT_A = 'tenant-a';
+const TENANT_B = 'tenant-b';
+
+function migrationStatements(sql: string): string[] {
+  return sql
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n')
+    .split(';')
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.length > 0);
+}
+
+/** The quoted members of `<column> TEXT NOT NULL CHECK (<column> IN (...))` in the migration. */
+function checkList(column: string): string[] {
+  const match = new RegExp(`${column} TEXT NOT NULL CHECK \\(${column} IN \\(([^)]*)\\)\\)`).exec(auditMigrationSql);
+  if (match?.[1] === undefined) throw new Error(`no CHECK list for ${column} in 0007_audit_events.sql`);
+  return [...match[1].matchAll(/'([^']+)'/g)].map((item) => item[1] as string);
+}
+
+async function applySchema(): Promise<void> {
+  const statements = [...migrationStatements(migrationSql), ...migrationStatements(auditMigrationSql)];
+  await db.batch(statements.map((statement) => db.prepare(statement)));
+}
+
+async function dropSchema(): Promise<void> {
+  await db.batch([
+    db.prepare('DROP TABLE IF EXISTS audit_events'),
+    db.prepare('DROP TABLE IF EXISTS usage_rate'),
+    db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
+    db.prepare('DROP TABLE IF EXISTS usage_daily'),
+    db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
+    db.prepare('DROP TABLE IF EXISTS tenants'),
+    db.prepare('DROP TABLE IF EXISTS accounts'),
+  ]);
+}
+
+async function seedTenant(tenantId: string): Promise<void> {
+  const repo = new TenantsRepository(db);
+  const account = await repo.createAccount({ authIssuer: 'https://auth.example', authSubject: `subject-${tenantId}` });
+  await repo.createTenant({ id: tenantId, accountId: account.id });
+}
+
+beforeEach(async () => {
+  await dropSchema();
+  await applySchema();
+  await seedTenant(TENANT_A);
+  await seedTenant(TENANT_B);
+});
+
+describe('audit vocabulary', () => {
+  it('pins the SQL CHECK lists and the TypeScript vocabulary to each other', () => {
+    expect(new Set(checkList('action'))).toEqual(new Set(AUDIT_ACTIONS));
+    expect(checkList('action')).toHaveLength(AUDIT_ACTIONS.length);
+    expect(new Set(checkList('field'))).toEqual(new Set(AUDIT_FIELDS));
+    expect(checkList('field')).toHaveLength(AUDIT_FIELDS.length);
+  });
+
+  it('refuses an action outside the vocabulary at the database', async () => {
+    const insert = db
+      .prepare(AUDIT_SQL.insertAuditEvent)
+      .bind(TENANT_A, 'account', '1', 'library_read', 'credential', 1);
+    await expect(insert.run()).rejects.toThrow();
+    await expect(new AuditRepository(db).listForTenant(TENANT_A)).resolves.toEqual([]);
+  });
+
+  it('refuses a field outside the vocabulary and an account actor with no id', async () => {
+    await expect(
+      db.prepare(AUDIT_SQL.insertAuditEvent).bind(TENANT_A, 'account', '1', 'connect', 'items', 1).run(),
+    ).rejects.toThrow();
+    await expect(
+      db.prepare(AUDIT_SQL.insertAuditEvent).bind(TENANT_A, 'account', null, 'connect', 'credential', 1).run(),
+    ).rejects.toThrow();
+  });
+});
+
+describe('audit repository', () => {
+  it.each([...AUDIT_ACTIONS])('round-trips %s with its actor and instant', async (action: AuditAction) => {
+    const repo = new AuditRepository(db);
+    await repo.record({
+      tenantId: TENANT_A,
+      actorKind: 'operator',
+      actorId: 'op-1',
+      action,
+      field: 'status',
+      at: 1_700_000_000_123,
+    });
+    await expect(repo.listForTenant(TENANT_A)).resolves.toEqual([
+      { tenantId: TENANT_A, actorKind: 'operator', actorId: 'op-1', action, field: 'status', at: 1_700_000_000_123 },
+    ]);
+  });
+
+  it('keeps a null actor id for a system actor', async () => {
+    const repo = new AuditRepository(db);
+    await repo.record({
+      tenantId: TENANT_A,
+      actorKind: 'system',
+      actorId: null,
+      action: 'suspended',
+      field: 'status',
+      at: 5,
+    });
+    const [event] = await repo.listForTenant(TENANT_A);
+    expect(event).toMatchObject({ actorKind: 'system', actorId: null });
+  });
+
+  it('lists one tenant only, ordered by instant then insertion', async () => {
+    const repo = new AuditRepository(db);
+    const base = { actorKind: 'account', actorId: '1', field: 'credential' } as const;
+    await repo.record({ ...base, tenantId: TENANT_A, action: 'disconnect', at: 300 });
+    await repo.record({ ...base, tenantId: TENANT_B, action: 'connect', at: 150 });
+    await repo.record({ ...base, tenantId: TENANT_A, action: 'connect', at: 100 });
+    await repo.record({ ...base, tenantId: TENANT_A, action: 'key_rotation', at: 100 });
+
+    const events = await repo.listForTenant(TENANT_A);
+    expect(events.map((event) => [event.action, event.at])).toEqual([
+      ['connect', 100],
+      ['key_rotation', 100],
+      ['disconnect', 300],
+    ]);
+    expect(events.every((event) => event.tenantId === TENANT_A)).toBe(true);
+    await expect(repo.listForTenant(TENANT_B)).resolves.toHaveLength(1);
+  });
+});
