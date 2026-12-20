@@ -34,7 +34,7 @@ const INSTRUCTIONS = [
   '',
   'Reading: zotero_search returns stable item keys; zotero_get_item gives a full record; zotero_list_children lists an',
   "item's attachments and notes; zotero_get_note reads a note's text; zotero_get_annotations reads a PDF attachment's",
-  "highlights; zotero_download_pdf stores a copy of a PDF attachment in the server's own storage and returns its object key;",
+  "highlights; zotero_download_pdf stores a copy of a PDF attachment in the server's own storage and returns its object key, or with inline:true also attaches a small file;",
   'zotero_pdf_pages renders up to 5 pages of a PDF attachment to PNGs in that same storage and returns their keys, sizes and',
   'pixel dimensions, or with inline:true also attaches the pages as images (a size budget applies) so figures and tables can be read;',
   'zotero_citation renders a bibliography entry; zotero_fulltext returns the whole indexed PDF text by default, and',

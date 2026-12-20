@@ -393,3 +393,89 @@ describe('tool calls', () => {
     expect(result.content[0].text).toContain('No items matched');
   });
 });
+
+/**
+ * File bytes over the wire (issue #61). The tool functions are tested directly in `pdf.test.ts` and `pdf-pages.test.ts`;
+ * this asserts what a client actually receives once `mcp.ts` has serialised the blocks: a `resource` with a base64 blob and
+ * a MIME type for the whole PDF, and an image block after a caption for each page, with no error flag.
+ */
+describe('files in a tool result, as the client receives them', () => {
+  const PDF = new TextEncoder().encode('%PDF-1.7\n% fixture\n%%EOF\n');
+  const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+  const ATTACHMENT = 'WIRE0001';
+
+  function stubFiles(): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (url.hostname === 'pdf-render.example') {
+          return Response.json({
+            pageCount: 3,
+            rendered: [1, 2].map((page) => ({ page, width: 10, height: 20, pngBase64: PNG_BASE64 })),
+          });
+        }
+        if (url.pathname.endsWith('/file')) {
+          return new Response(PDF, { headers: { 'content-type': 'application/pdf' } });
+        }
+        return Response.json({
+          key: ATTACHMENT,
+          version: 1,
+          data: {
+            key: ATTACHMENT,
+            itemType: 'attachment',
+            filename: 'wire.pdf',
+            contentType: 'application/pdf',
+            linkMode: 'imported_file',
+          },
+        });
+      }),
+    );
+  }
+
+  it('sends the PDF as an embedded resource with its bytes and type, and no error flag', async () => {
+    stubFiles();
+    const response = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'zotero_download_pdf', arguments: { attachmentKey: ATTACHMENT, inline: true } },
+    });
+    const { result } = await readBody(response);
+
+    expect(result.isError).toBe(false);
+    expect(result.content.map((block: { type: string }) => block.type)).toEqual(['text', 'resource']);
+    expect(result.content[1].resource.mimeType).toBe('application/pdf');
+    expect(typeof result.content[1].resource.uri).toBe('string');
+    expect(atob(result.content[1].resource.blob)).toBe(new TextDecoder().decode(PDF));
+  });
+
+  it('sends several pages as captioned images over the modern protocol too', async () => {
+    stubFiles();
+    const response = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'zotero_pdf_pages',
+          arguments: { attachmentKey: ATTACHMENT, pages: '1,2', inline: true },
+          _meta: META,
+        },
+      },
+      modernHeaders('tools/call', 'zotero_pdf_pages'),
+    );
+    const { result } = await readBody(response);
+
+    expect(result.isError).toBe(false);
+    expect(result.resultType).toBe('complete');
+    expect(result.content.map((block: { type: string }) => block.type)).toEqual([
+      'text',
+      'text',
+      'image',
+      'text',
+      'image',
+    ]);
+    expect(result.content[2]).toEqual({ type: 'image', data: PNG_BASE64, mimeType: 'image/png' });
+  });
+});
