@@ -64,7 +64,9 @@ const SECTIONS: readonly LegalSectionSpec[] = [
         <Item title="Counts of your requests">
           For each connection we keep a running total of the requests made that day, which is how the daily limit is
           applied, and a balance of how many requests are left right now, which is how a burst is paced. Both hold
-          counts and times only — no content.
+          counts and times only — no content. We also keep which warning about the day&apos;s allowance you have already
+          been given — at half, at three quarters, at ninety percent, and when it is spent — so that a warning is said
+          once rather than on every request. That record holds the threshold, the day and the time, and nothing else.
         </Item>
         <Item title="A record of what happened to your connection">
           For each connection we keep a short log of the changes made to it: that a key was connected or disconnected,

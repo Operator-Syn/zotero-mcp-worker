@@ -53,6 +53,7 @@ describe('the privacy policy states what the code stores', () => {
       'tenant_tokens',
       'tenants',
       'usage_daily',
+      'usage_notices',
       'usage_rate',
       'zotero_credentials',
     ]);
