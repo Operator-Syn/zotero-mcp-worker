@@ -192,6 +192,16 @@ export async function connectSessionAccountId(kv: KVNamespace, sessionId: string
 }
 
 /**
+ * End a session: delete its record, so the id stops naming an account at once instead of when its thirty minutes run
+ * out. A malformed or unknown id is a no-op, never an error: signing out twice, or with a cookie that already lapsed,
+ * is the same successful outcome.
+ */
+export async function endConnectSession(kv: KVNamespace, sessionId: string): Promise<void> {
+  if (!SESSION_ID.test(sessionId)) return;
+  await kv.delete(`${SESSION_PREFIX}${sessionId}`);
+}
+
+/**
  * The cookie must reach the MCP origin, where the key endpoints live. In
  * production that is a sibling hostname (`auth.syn-forge.com` and
  * `zotero-mcp.syn-forge.com`), so it is scoped to the registrable domain; a

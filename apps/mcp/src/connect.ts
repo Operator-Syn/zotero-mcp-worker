@@ -50,6 +50,8 @@ const TENANT_ID_BY_ACCOUNT = `
 /** The authorization Worker's RPC surface for this module. */
 interface ConnectAuthBinding {
   validateConnectSession(sessionId: string): Promise<{ accountId: number } | null>;
+  /** Deletes the session's record; an unknown id is a quiet no-op. */
+  endConnectSession(sessionId: string): Promise<void>;
 }
 
 export interface ZoteroPermissions {
@@ -470,8 +472,10 @@ async function handleState(request: Request, env: Env): Promise<Response> {
 /**
  * Clear the shared session cookie. Its attributes must match the one
  * `apps/auth/src/session.ts` sets, including the production registrable domain,
- * or the browser keeps the old value. This Worker cannot revoke the
- * `OAUTH_KV` record it does not own; the id expires there in thirty minutes.
+ * or the browser keeps the old value. Clearing the cookie does not revoke the
+ * session: this Worker does not own the `OAUTH_KV` record, so only sign-out,
+ * which asks `AUTH.endConnectSession`, ends it now. After a disconnect the id
+ * still expires there in thirty minutes.
  */
 function clearedSessionCookie(request: Request): string {
   const { hostname } = new URL(request.url);
@@ -504,10 +508,35 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
   return response;
 }
 
+/**
+ * Sign out: end the session on the authorization Worker, then clear the cookie. It is idempotent, so a request with no
+ * cookie, or one whose session is already gone, is the same `200` and asks `AUTH` nothing it need not. The key stays
+ * stored; leaving is not disconnecting. If the session could not be ended the cookie is kept, and the answer says so:
+ * a sign-out that clears the cookie but leaves the record alive has not signed anyone out.
+ */
+async function handleSignOut(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+
+  const id = sessionId(request);
+  if (id !== null) {
+    try {
+      await (env.AUTH as unknown as ConnectAuthBinding).endConnectSession(id);
+    } catch (error) {
+      console.error('signout: could not end the session', error);
+      return json({ error: 'Could not sign you out. You are still signed in; try again.' }, 502);
+    }
+  }
+
+  const response = json({ signedOut: true });
+  response.headers.set('set-cookie', clearedSessionCookie(request));
+  return response;
+}
+
 const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
   '/connect/key': 'POST',
   '/connect/state': 'GET',
   '/connect/disconnect': 'POST',
+  '/connect/signout': 'POST',
 };
 
 async function route(request: Request, env: Env): Promise<Response> {
@@ -519,6 +548,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleState(request, env);
     case '/connect/disconnect':
       return handleDisconnect(request, env);
+    case '/connect/signout':
+      return handleSignOut(request, env);
     default:
       return textResponse(404, 'Not found');
   }

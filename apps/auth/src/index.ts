@@ -33,7 +33,7 @@ import { encodeBase64url } from './base64url';
 import { handleConnect } from './connect';
 import { renderConsentPage } from './consent';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
-import { connectSessionAccountId } from './session';
+import { connectSessionAccountId, endConnectSession } from './session';
 import { signValue, verifyValue } from './state';
 
 const RESOURCE = 'https://zotero-mcp.syn-forge.com/mcp';
@@ -132,6 +132,14 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
   async validateConnectSession(sessionId: string): Promise<{ accountId: number } | null> {
     const accountId = await connectSessionAccountId(this.env.OAUTH_KV, sessionId);
     return accountId === null ? null : { accountId };
+  }
+
+  /**
+   * RPC for the MCP Worker's sign-out; never a public route. Deletes the session record so the id stops naming an
+   * account now, not when its thirty minutes lapse. An unknown or malformed id is not an error.
+   */
+  async endConnectSession(sessionId: string): Promise<void> {
+    await endConnectSession(this.env.OAUTH_KV, sessionId);
   }
 
   private get stateSecret(): string {

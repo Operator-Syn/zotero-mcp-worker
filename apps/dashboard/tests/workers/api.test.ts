@@ -36,11 +36,13 @@ describe('what the client sends', () => {
     await api.state();
     await api.submitKey(KEY);
     await api.disconnect();
+    await api.signOut();
 
     expect(sent.map((call) => `${call.init.method} ${call.url}`)).toEqual([
       `GET ${MCP}/connect/state`,
       `POST ${MCP}/connect/key`,
       `POST ${MCP}/connect/disconnect`,
+      `POST ${MCP}/connect/signout`,
     ]);
     for (const call of sent) {
       expect(new URL(call.url).search, call.url).toBe('');
@@ -72,6 +74,27 @@ describe('what the client makes of the answers', () => {
     await expect(api.state()).resolves.toEqual({ kind: 'signed-out' });
     await expect(api.submitKey(KEY)).resolves.toEqual({ kind: 'signed-out', message: 'Sign in to continue.' });
     await expect(api.disconnect()).resolves.toEqual({ kind: 'signed-out', message: 'Sign in to continue.' });
+    // Asking to leave when there is nothing to leave is not a failure.
+    await expect(api.signOut()).resolves.toEqual({ kind: 'signed-out' });
+  });
+
+  it("reads a sign-out as done on 200, and as failed, in the server's words, on anything else", async () => {
+    const done = clientAnswering(() => Response.json({ signedOut: true }));
+    await expect(done.api.signOut()).resolves.toEqual({ kind: 'signed-out' });
+
+    const refused = clientAnswering(() =>
+      Response.json({ error: 'Could not sign you out. You are still signed in; try again.' }, { status: 502 }),
+    );
+    await expect(refused.api.signOut()).resolves.toEqual({
+      kind: 'failed',
+      message: 'Could not sign you out. You are still signed in; try again.',
+    });
+
+    const silent = clientAnswering(() => new Response('', { status: 500 }));
+    await expect(silent.api.signOut()).resolves.toEqual({
+      kind: 'failed',
+      message: 'The server answered with status 500 and no message.',
+    });
   });
 
   it('reads a connected state, keeping only what the server said', async () => {
