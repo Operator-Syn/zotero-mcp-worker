@@ -65,21 +65,34 @@ the isolation guarantee to a customer, and file the result under `docs/planning/
 
 **Weeks 1–2, ending 2027-01-05.**
 
-The Worker stops accepting a static bearer token and starts validating tokens from the
-authorization server.
+The Worker stops accepting a static bearer token and starts accepting tokens from an
+authorization server it runs itself.
 
-- Protected Resource Metadata published at `/.well-known/oauth-protected-resource`, naming
-  the authorization server.
-- JWT validation: signature against the server's JWKS, then `iss`, `aud`/`resource`, `exp`
-  and the granted scopes.
-- `401` with a `WWW-Authenticate` challenge pointing at the metadata for a missing or bad
+**Provider decision, 2026-12-20:** the authorization server runs on Workers as
+`@cloudflare/workers-oauth-provider` (MIT, v1, built for remote MCP servers), not as
+`node-oidc-provider` on a VPS. That removes a VPS, a Postgres instance and a TLS certificate
+from a one-person operation. It also changes the design: the library's resource server accepts
+a token and validates it over a **Service Binding** to the authorization server, rather than
+verifying a JWT against a JWKS. M0's evidence was measured against the old provider, so it is
+re-run for this one before any application code is written — the same discipline M0 exists
+for, applied to a changed decision.
+
+- Protected Resource Metadata published at `/.well-known/oauth-protected-resource` naming the
+  authorization server, so a client that gets a `401` knows where to authenticate.
+- The MCP endpoint wrapped so a request's token is validated over the service binding, and the
+  subject it yields resolves to a tenant row. A verified token with no tenant is `401`, never
+  a new tenant.
+- `401` with a `WWW-Authenticate` challenge naming the metadata URL for a missing or bad
   token; `403` with a scope challenge for a token that is valid but insufficient.
-- Google sign-in through the authorization server end to end.
-- A token request that omits `resource` must fail in a way the client can diagnose, not as a
-  `500` inherited from the provider.
+- The tenant bearer-token path stays, unchanged, for hand-provisioned pilot users. Removing it
+  belongs to M3, once a customer can obtain a token from the authorization server; deleting the
+  only working credential would mean rewriting the isolation suite's assertions to make a slice
+  pass, which is how a suite stops meaning anything.
+- Google sign-in at the authorization server's `/authorize`, end to end.
 
-**Evidence:** a request with no token, a request with a token minted for another audience, and
-a successful request, all captured.
+**Evidence:** a request with no token, a request with a token minted for another resource, and
+a successful request, all captured under `docs/planning/evidence/m2/`; plus
+`docs/planning/evidence/m0/` re-measured for this provider, with a verdict that can say no.
 
 ## M3 — Connect Zotero
 
@@ -189,7 +202,8 @@ render that neither starves nor interleaves.
 
 Two things this plan does not control, and either can stop launch after the code is finished.
 
-1. **Zotero's terms of use for commercial access.** Their Terms of Service §6, read on
+1. **Zotero's terms of use for commercial access — accepted risk, 2026-12-20.** Their
+   Terms of Service §6, read on
    2026-12-20, says: "Any commercial or promotional distribution, publishing or exploitation
    of the Services is strictly prohibited unless you have received the express prior written
    permission of CDS." The clause governs use of their service — not ownership of the
@@ -202,11 +216,13 @@ Two things this plan does not control, and either can stop launch after the code
    establish permission, and from outside there is no way to tell whether permission was
    asked for, tolerated, or unnoticed.
 
-   Permission is therefore requested before any money is taken. The draft lives in the vault at
-   `03-projects/eisora/01-cds-permission-email-draft.md`, asking for a ruling rather than for
-   an interpretation, and offering to point the hosted service at a self-deployed `dataserver`
-   if that is preferred. A developer asked a similar question on `zotero-dev` on 2026-08-07
-   and received no answer, so silence from one channel is not a decision.
+   Yashindo's decision on 2026-12-20 was to proceed without requesting permission, on the
+   ground that comparable commercial services already operate. That is recorded here as an
+   accepted risk rather than a closed question: precedents demonstrate tolerance or silence,
+   not consent, and "other services do it" is not a defence if CDS ever objects. The draft
+   asking for a ruling is written and unsent at
+   `03-projects/eisora/01-cds-permission-email-draft.md` in the vault, and the decision is
+   reversible at any point before money is taken.
 
 2. **A second Zotero identity**, for the foreign-library attempt described in M1. Without it
    the isolation guarantee is proven against a stub and not against Zotero, which is enough to
