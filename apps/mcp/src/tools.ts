@@ -2124,6 +2124,21 @@ export function findTool(name: string): ToolDefinition | undefined {
   return TOOLS.find((tool) => tool.name === name);
 }
 
+/**
+ * Whether a call can change the Zotero library: the question the OAuth scope check and the tenant's write opt-in both
+ * ask. It is not the same question as `readOnlyHint`, which is a promise to the host that nothing at all is written. The
+ * two copy tools answer that hint with `false` because they put a file in this server's own bucket, and answer this
+ * question with "no", because the library record is untouched; a gate that conflated them demanded the `zotero.write`
+ * scope and a write opt-in for reading a paper (issue #69). A name that is not a tool is not a write here, as before:
+ * the dispatcher answers it.
+ */
+export function changesZotero(name: string): boolean {
+  const tool = findTool(name);
+  if (tool === undefined) return false;
+  if (tool === downloadPdf || tool === pdfPages) return false;
+  return tool.annotations.readOnlyHint !== true;
+}
+
 /** Exported for the tool listing: everything a host needs, nothing internal. */
 export function toolCatalog(): {
   name: string;
