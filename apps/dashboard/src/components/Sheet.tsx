@@ -4,9 +4,8 @@ type Corner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 interface SheetProps {
   readonly children?: ReactNode;
+  /** Classes, including the resting angle as `[--tilt:-0.5deg]`; an inline `style` would need `'unsafe-inline'`. */
   readonly className?: string;
-  /** Resting angle in degrees. */
-  readonly tilt?: number;
   /** Corners held down with tape. */
   readonly tape?: readonly Corner[];
 }
@@ -19,9 +18,9 @@ const CORNER_CLASS: Readonly<Record<Corner, string>> = {
 };
 
 /** One ruled sheet of paper on the desk. It does not lean toward the pointer: a form must hold still while it is typed into. */
-export function Sheet({ children, className = '', tilt = 0, tape = [] }: SheetProps) {
+export function Sheet({ children, className = '', tape = [] }: SheetProps) {
   return (
-    <div className={`sheet sheet-ruled ${className}`} style={{ '--tilt': `${tilt}deg` }}>
+    <div className={`sheet sheet-ruled ${className}`}>
       {tape.map((corner) => (
         <span key={corner} aria-hidden="true" className={`tape ${CORNER_CLASS[corner]}`} />
       ))}

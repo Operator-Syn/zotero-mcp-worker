@@ -40,6 +40,7 @@ A page belongs to the workspace that owns its subject, and a test sits beside th
 | Change the Connect sign-in or session                                | `apps/auth/src/connect.ts` (sign-in and callback), `apps/auth/src/session.ts` (opaque `connect_session:<id>` record and cookie), `apps/auth/src/index.ts` (`validateConnectSession` RPC)                                                                                     | `apps/auth/AGENTS.md` "Connect session"; `apps/auth/tests/connect.test.ts`; `apps/auth/docs/README.md` "Connect"; cookie `Domain` differs by issuer because the key endpoints are on the MCP origin                                                                                                                                                                                          |
 | Change Connect key intake, state or disconnect                       | `apps/mcp/src/connect.ts` (routes, `/keys/current`, tenant attach, disconnect), `apps/mcp/src/index.ts` (`/connect/*` dispatch before the OAuth and tenancy branches), `apps/mcp/src/principal.ts` (`parseKeyring`)                                                          | `apps/mcp/AGENTS.md` "This Worker is the only one holding `ZOTERO_KEYRING`"; `apps/mcp/tests/connect.test.ts`; `apps/auth/src/session.ts` for the id this Worker asks `AUTH` about                                                                                                                                                                                                           |
 | Change the Connect page                                              | `apps/dashboard/src/components/ConnectPage.tsx` (the three states), `apps/dashboard/src/lib/api.ts` (what is sent and how each status reads), `apps/dashboard/src/lib/origins.ts` (which origins it calls), `apps/dashboard/src/routes/index.tsx` (the route that mounts it) | `apps/dashboard/AGENTS.md`; `apps/dashboard/tests/jsdom/page.test.tsx` and `tests/workers/api.test.ts`; `apps/dashboard/docs/README.md` for running it against the local Workers; `apps/dashboard/wrangler.jsonc` (no bindings, one custom domain) and `apps/dashboard/vitest.config.ts` (the workerd and jsdom projects); the look is held to `apps/landing` by `tests/jsdom/theme.test.ts` |
+| Change the security headers or the CSP                               | `apps/dashboard/src/lib/security.ts` (the policy and the header set; `connect-src` is derived, never retyped), `apps/dashboard/src/server.ts` (the entry that applies them to every response and opens the nonce scope), `apps/dashboard/src/router.tsx` (`ssr.nonce`)       | `apps/dashboard/tests/workers/security.test.ts`; `apps/dashboard/AGENTS.md` "Every response the Worker serves"; `apps/dashboard/docs/README.md` "Security headers"; then `bun run --cwd apps/dashboard build` and inspect a response                                                                                                                                                         |
 | Change which origin may call Connect, or where sign-in may return to | `packages/core/src/dashboard.ts` (`dashboardOrigins`, `dashboardReturnUrl`, `withDashboardCors`, `dashboardPreflight`), used by `apps/auth/src/connect.ts` and `apps/mcp/src/connect.ts`                                                                                     | `packages/core/tests/dashboard.test.ts`, `apps/auth/tests/connect.test.ts` and `apps/mcp/tests/connect.test.ts`; `apps/dashboard/src/lib/origins.ts` and its `tests/jsdom/origins.test.ts` must change in the same commit                                                                                                                                                                    |
 | Change discovery, registration, scopes or the issuer                 | `apps/auth/src/index.ts` — the `OAuthAuthorizationServer` options (`issuer: env.ISSUER`, resources, scopes, `clientRegistrationEndpoint`); `apps/auth/wrangler.jsonc` for the `ISSUER` var                                                                                   | `apps/auth/tests/oauth.test.ts` cases 1–2; `apps/auth/docs/README.md`; M0's measured discovery fields in `docs/planning/evidence/m0/m0-workers-report.md`                                                                                                                                                                                                                                    |
 | Change the accounts table or the sign-in identity                    | `packages/core/migrations/0004_accounts.sql` (append-only), `packages/core/src/accounts.ts` (`upsertAccount`), never an edit to `tenants.ts` or `0001`                                                                                                                       | `packages/core/tests/accounts.test.ts`; `packages/core/AGENTS.md` "Migrations are append-only"; `apps/auth/tests/oauth.test.ts` case 6                                                                                                                                                                                                                                                       |
@@ -86,31 +87,33 @@ bun, not npm: `bun run <script>`, `bunx <cli>`, and `bun.lock` is the only lockf
 
 ## Entry points
 
-| Path                            | Role                                                                                                       |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `apps/mcp/src/index.ts`         | Worker entry: `/health`, bearer auth, the `/mcp` branch and the canonical-host redirect                    |
-| `apps/mcp/src/principal.ts`     | The request gate: OAuth subject → tenant, scopes, tenant-token lookup, credential decrypt and write policy |
-| `apps/auth/src/index.ts`        | Authorization-server entry: provider options, `/authorize`, Google callback, consent, `/connect` routing   |
-| `apps/auth/src/connect.ts`      | The Connect sign-in: Google callback, opaque session creation; no Zotero call                              |
-| `apps/auth/src/session.ts`      | The opaque Connect session id in `OAUTH_KV`, its cookie and the sign-in state                              |
-| `apps/mcp/src/connect.ts`       | The Connect key surface: intake validation, encryption, state, disconnect; the only place a key is handled |
-| `apps/auth/src/google.ts`       | Google authorization redirect, code exchange, local ID-token verification                                  |
-| `apps/auth/src/state.ts`        | HMAC-signed state, consent and Connect session values with purpose separation and expiry                   |
-| `apps/auth/src/consent.ts`      | The consent page; scope wording and HTML escaping                                                          |
-| `apps/auth/src/base64url.ts`    | Base64url encode/decode for JWT segments and short opaque tokens                                           |
-| `apps/auth/src/env.d.ts`        | The `*.sql?raw` declaration the auth tests use to apply the real migrations                                |
-| `apps/mcp/src/mcp.ts`           | JSON-RPC 2.0 over stateless Streamable HTTP; dual-era protocol                                             |
-| `apps/mcp/src/tools.ts`         | The tool catalogue, argument validation and output shaping (12 read, 8 write)                              |
-| `apps/mcp/src/zotero.ts`        | Zotero Web API client: reads, library resolution, batched versioned writes                                 |
-| `apps/mcp/src/render.ts`        | Client for the external PDF page renderer                                                                  |
-| `apps/mcp/src/rendergate.ts`    | Per-tenant render concurrency gate: a Durable Object holding four slots and the 120s alarm                 |
-| `apps/mcp/src/shape.ts`         | Record types and model-friendly formatting                                                                 |
-| `apps/mcp/src/env.d.ts`         | Secret declarations, hand-written so typecheck does not depend on generation order                         |
-| `packages/core/src/crypto.ts`   | AES-GCM credential crypto with the tenant id as AAD                                                        |
-| `packages/core/src/tenants.ts`  | Prepared D1 statements for accounts, tenants, credentials and usage                                        |
-| `packages/core/src/accounts.ts` | The sign-in upsert: `(issuer, subject)` identity, email refreshed per sign-in                              |
-| `packages/core/src/reach.ts`    | Pure selector → library resolution against a key's reachable set                                           |
-| `packages/core/src/index.ts`    | The package's only export surface; TypeScript source, no build step                                        |
+| Path                                 | Role                                                                                                       |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `apps/mcp/src/index.ts`              | Worker entry: `/health`, bearer auth, the `/mcp` branch and the canonical-host redirect                    |
+| `apps/dashboard/src/server.ts`       | The dashboard Worker entry: a per-request CSP nonce and the security headers on every response             |
+| `apps/dashboard/src/lib/security.ts` | The dashboard's header set and policy; `connect-src` is built from `src/lib/origins.ts`                    |
+| `apps/mcp/src/principal.ts`          | The request gate: OAuth subject → tenant, scopes, tenant-token lookup, credential decrypt and write policy |
+| `apps/auth/src/index.ts`             | Authorization-server entry: provider options, `/authorize`, Google callback, consent, `/connect` routing   |
+| `apps/auth/src/connect.ts`           | The Connect sign-in: Google callback, opaque session creation; no Zotero call                              |
+| `apps/auth/src/session.ts`           | The opaque Connect session id in `OAUTH_KV`, its cookie and the sign-in state                              |
+| `apps/mcp/src/connect.ts`            | The Connect key surface: intake validation, encryption, state, disconnect; the only place a key is handled |
+| `apps/auth/src/google.ts`            | Google authorization redirect, code exchange, local ID-token verification                                  |
+| `apps/auth/src/state.ts`             | HMAC-signed state, consent and Connect session values with purpose separation and expiry                   |
+| `apps/auth/src/consent.ts`           | The consent page; scope wording and HTML escaping                                                          |
+| `apps/auth/src/base64url.ts`         | Base64url encode/decode for JWT segments and short opaque tokens                                           |
+| `apps/auth/src/env.d.ts`             | The `*.sql?raw` declaration the auth tests use to apply the real migrations                                |
+| `apps/mcp/src/mcp.ts`                | JSON-RPC 2.0 over stateless Streamable HTTP; dual-era protocol                                             |
+| `apps/mcp/src/tools.ts`              | The tool catalogue, argument validation and output shaping (12 read, 8 write)                              |
+| `apps/mcp/src/zotero.ts`             | Zotero Web API client: reads, library resolution, batched versioned writes                                 |
+| `apps/mcp/src/render.ts`             | Client for the external PDF page renderer                                                                  |
+| `apps/mcp/src/rendergate.ts`         | Per-tenant render concurrency gate: a Durable Object holding four slots and the 120s alarm                 |
+| `apps/mcp/src/shape.ts`              | Record types and model-friendly formatting                                                                 |
+| `apps/mcp/src/env.d.ts`              | Secret declarations, hand-written so typecheck does not depend on generation order                         |
+| `packages/core/src/crypto.ts`        | AES-GCM credential crypto with the tenant id as AAD                                                        |
+| `packages/core/src/tenants.ts`       | Prepared D1 statements for accounts, tenants, credentials and usage                                        |
+| `packages/core/src/accounts.ts`      | The sign-in upsert: `(issuer, subject)` identity, email refreshed per sign-in                              |
+| `packages/core/src/reach.ts`         | Pure selector → library resolution against a key's reachable set                                           |
+| `packages/core/src/index.ts`         | The package's only export surface; TypeScript source, no build step                                        |
 
 ## Checkpoints
 
