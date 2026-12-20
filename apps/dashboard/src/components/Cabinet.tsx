@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMotion } from '~/hooks/useMotion';
-import { DRAWER_IDS, flagCount, type Withheld, whyNoCabinet } from '~/lib/cabinet';
+import { DRAWER_IDS, flagCount, OPEN_SETTLE_MS, type Withheld, whyNoCabinet } from '~/lib/cabinet';
 import type { CabinetHandle } from '~/three/cabinetScene';
 
 type View = 'pending' | 'live' | Withheld;
@@ -163,9 +163,31 @@ export function Cabinet() {
           const index = under(event as MouseEvent);
           const drawer = index === null ? null : (drawers[index] ?? null);
           if (drawer === null) return;
-          drawer.open = !drawer.open;
-          // The drawer a person asked for comes to them: a closed one stays where it is, an opened one is brought into view.
-          if (drawer.open) drawer.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+          // A click on the cabinet goes to that section: it opens the drawer (it never shuts one; the real tab does that) and
+          // brings it to the top of the window. A drawer that was shut grows as it opens, and a scroll worked out before the
+          // page had grown stops short for a drawer near the foot, so it scrolls again when the opening has finished.
+          const wasShut = !drawer.open;
+          drawer.open = true;
+          const bringIntoView = () => drawer.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+          bringIntoView();
+          if (wasShut) {
+            const finish = () => {
+              window.clearTimeout(fallback);
+              drawer.removeEventListener('transitionend', onEnd);
+              bringIntoView();
+            };
+            const onEnd = (ended: Event) => {
+              if ((ended as TransitionEvent).pseudoElement === '::details-content') finish();
+            };
+            // No transition fires when motion is off or the browser has no ::details-content; the longest the page lets a
+            // transition run is a little over half a second.
+            const fallback = window.setTimeout(finish, OPEN_SETTLE_MS);
+            drawer.addEventListener('transitionend', onEnd);
+            cleanups.push(() => {
+              window.clearTimeout(fallback);
+              drawer.removeEventListener('transitionend', onEnd);
+            });
+          }
         });
 
         // The cabinet turns toward the pointer, wherever on the page it is: the offset from its own centre, in pixels.

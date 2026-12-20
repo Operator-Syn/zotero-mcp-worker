@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { MIN_HEIGHT, MIN_WIDTH } from '~/lib/cabinet';
+import { MIN_HEIGHT, MIN_WIDTH, OPEN_SETTLE_MS } from '~/lib/cabinet';
 
 /**
  * The drawer's opening motion is a transition on `::details-content`, and that pseudo-element is the one thing the
@@ -73,5 +73,21 @@ describe('the cabinet’s box', () => {
 
   it('marks the real tab that a cabinet drawer stands for', () => {
     expect(css).toMatch(/\.drawer\[data-cabinet-hover\] > \.drawer-tab \{/);
+  });
+});
+
+describe('going to a section', () => {
+  it('keeps a drawer clear of the window edge when the cabinet scrolls it to the top', () => {
+    const block = /\.drawer \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(block).toMatch(/scroll-margin-top: [\d.]+rem;/);
+  });
+
+  it('waits at least as long as the drawer takes to open before scrolling a second time', () => {
+    const base = Number(/--dur-base: (\d+)ms;/.exec(css)?.[1]);
+    expect(base).toBeGreaterThan(0);
+    expect(OPEN_SETTLE_MS).toBeGreaterThan(base);
+    // ...and not so long that the second scroll feels like a separate event.
+    expect(OPEN_SETTLE_MS).toBeLessThanOrEqual(base * 2);
+    expect(/\.drawer::details-content \{[^}]*block-size var\(--dur-base\)/.test(css)).toBe(true);
   });
 });

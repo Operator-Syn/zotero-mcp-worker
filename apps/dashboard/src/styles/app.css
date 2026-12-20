@@ -316,6 +316,8 @@
     border-radius: 4px;
     background-color: var(--color-paper-old);
     interpolate-size: allow-keywords;
+    /* A click on the cabinet scrolls a drawer to the top of the window; this keeps its tab clear of the edge. */
+    scroll-margin-top: 1.25rem;
   }
   .drawer-tab {
     display: grid;
