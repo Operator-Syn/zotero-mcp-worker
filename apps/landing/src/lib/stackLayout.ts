@@ -21,7 +21,7 @@ export const PHONE_SHEET_SCALE = 0.5;
  *
  * `drift` is the desktop's: a read sheet has to clear the sheet two places behind it on the same side before their
  * depths swap, on a phone as much as on a desktop. At `0.5` the replay in `tests/stackCrossing.test.ts` finds crossings
- * at the phone aspects when it steps finely (0.0125 rather than its 0.05).
+ * at the phone aspects when it steps at 0.025 (twenty windows over five aspects), and none at 0.05.
  */
 export const PHONE_LAYOUT: Layout = {
   xFocus: 1.2,

@@ -184,8 +184,10 @@ describe('viewportChanged', () => {
 
 describe('canvasSizing', () => {
   it('sizes the drawing buffer from the host box as it is now, and never lets three.js write the CSS box', () => {
-    // The URL bar sliding 80 px on a phone: below the noise, so the scene does not lay out again and nothing it would
-    // have written gets refreshed. A CSS box three.js wrote would stay at 844; the canvas fills the host, so it is 764.
+    // A host that loses 80 px (a resized window, the on-screen keyboard): below the noise, so the scene does not lay out
+    // again and nothing it would have written gets refreshed. A CSS box three.js wrote would stay at 844; the canvas
+    // fills the host, so it is 764. The URL bar alone does not do this: the host is `h-lvh`, the large viewport, which
+    // does not change when the bar slides.
     const laidOut = { width: 390, height: 844 };
     const host = { width: 390, height: 764 };
     expect(viewportChanged(laidOut, host)).toBe(false);

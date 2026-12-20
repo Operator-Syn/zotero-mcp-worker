@@ -162,13 +162,23 @@ describe('the replay uses the numbers the scene draws with', () => {
     // The scale the replay multiplies by now comes from the layout, as it does in the scene: hold that pairing here.
     expect(layoutFor(DESKTOP_ASPECT).scale).toBe(DESKTOP_SHEET_SCALE);
   });
+
+  it('is fed the layout and the scale the scene actually draws with', () => {
+    // The replay proves `layoutFor`, never the scene's use of it. Reverting the scene to the default layout (the first
+    // version's defect) or to a literal scale kept every other test green, so the wiring is held here at the call site.
+    expect(scene).toMatch(/sheetPose\(\s*index,\s*focus,\s*aspect,\s*arrangement\.layout\s*\)/);
+    expect(scene).toMatch(/mesh\.scale\.setScalar\(\s*arrangement\.scale\s*\)/);
+    expect(scene).not.toContain('DEFAULT_LAYOUT');
+    expect(scene).not.toMatch(/setScalar\(\s*[0-9]/);
+  });
 });
 
 describe('no sheet passes through another', () => {
   // Two resolutions, because one is not enough to be honest. A swap window is narrow in scroll: at the phone drift this
-  // slice found, the crossings below aspect 0.7 are invisible at a 0.05 step of scroll and clear at 0.025, so the phone
-  // end and the blend are sampled at the finer step. Naming aspects alone is also not enough — a single aspect can sit
-  // between two windows — so the blend is swept rather than sampled.
+  // slice found, the crossings below aspect 0.7 are invisible at a 0.05 step of scroll and show at 0.025, so the phone
+  // end is sampled at the finer step. The blend is swept at 0.05; the same sweep at 0.0125 was run once and also finds
+  // nothing, so the coarser step is not hiding anything there. Naming aspects alone is not enough either — a single
+  // aspect can sit between two windows — so the blend is swept rather than sampled.
   const PHONE_ASPECTS = [0.3, 0.4, 0.46, 0.5, 0.6];
   const BLEND = Array.from({ length: 19 }, (_, index) => Number((0.7 + index * 0.05).toFixed(2)));
   const FINE = 0.025;
@@ -179,12 +189,22 @@ describe('no sheet passes through another', () => {
       return crossings(edit === undefined ? layout : edit(layout), aspect, scale, step);
     });
 
-  // The floor is aspect 0.2, and it is a floor on geometry rather than on sampling: below it the frame is narrower than
-  // one sheet's fanned footprint, and no depth setting clears the crossings (drift 2.5 still crosses at 0.15, drift 8
-  // still at 0.05). A 0.2 frame is 390 x 1950 pixels; the narrowest real phone is about 0.4.
-  it.each([0.25, 1.2, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
+  // The floor is aspect 0.24, measured: the shipped phone layout crosses at 0.19 to 0.236 (four windows at each, a read
+  // sheet's tilted corner cut by the sheet two places behind it) and is clean from 0.238 up. That is a 390 x 1640 to
+  // 1950 window; the narrowest real phone is about 0.4, so it is a tall, narrow desktop window and nothing a handset
+  // reaches. Below about 0.17 more drift does not clear it either (2.5 still crosses at 0.15, 8 at 0.05). Both sides of
+  // the edge are held, so neither a regression above it nor an improvement below it goes unnoticed.
+  const PHONE_FLOOR = 0.24;
+  it.each([PHONE_FLOOR, 0.25, 1.2, 1.33, 1.6, 2.4])('at an aspect of %s, at every scroll position', (aspect) => {
     const { layout, scale } = layoutFor(aspect);
     expect(crossings(layout, aspect, scale, 0.05)).toEqual([]);
+  });
+
+  it('crosses below the floor at the step that can see it, so the floor stays a measured edge', () => {
+    // 0.05 is blind here (it finds nothing at 0.2); 0.025 sees four windows. If this starts passing with no crossing,
+    // the layout got better: lower PHONE_FLOOR and the design doc's number, do not delete the test.
+    const { layout, scale } = layoutFor(0.2);
+    expect(crossings(layout, 0.2, scale, FINE).length).toBeGreaterThan(0);
   });
 
   it('has no crossing on a phone, sampled finely enough to see one', () => {
