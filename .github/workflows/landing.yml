@@ -100,3 +100,7 @@ jobs:
             --connect-timeout 10 --max-time 20 \
             --output page.html https://eisora.syn-forge.com/
           grep --quiet 'Eisora' page.html
+          # The share card names this picture; a deploy that drops it leaves every shared link bare.
+          grep --quiet 'property="og:image" content="https://eisora.syn-forge.com/og.png"' page.html
+          curl --fail --silent --show-error --location --max-time 20 \
+            --output og.png --write-out '%{content_type}\n' https://eisora.syn-forge.com/og.png | grep --quiet '^image/png$'

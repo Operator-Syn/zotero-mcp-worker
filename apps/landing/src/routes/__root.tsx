@@ -1,13 +1,9 @@
 /// <reference types="vite/client" />
 import { createRootRoute, HeadContent, Scripts } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { PRODUCT_NAME } from '~/content/site';
 import { NO_SCRIPT_CSS } from '~/lib/noScript';
+import { shareMeta } from '~/lib/seo';
 import appCss from '~/styles/app.css?url';
-
-const TITLE = `${PRODUCT_NAME}: give your advisor the source before they ask`;
-const DESCRIPTION =
-  'Connect your Zotero library to your AI assistant. It finds the paper, reads the record and builds the citation. Not open yet: join the interest list.';
 
 /** A red caret, the proofreader's "insert here", as the tab icon. */
 const FAVICON =
@@ -18,13 +14,8 @@ export const Route = createRootRoute({
     meta: [
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-      { title: TITLE },
-      { name: 'description', content: DESCRIPTION },
       { name: 'theme-color', content: '#d8d1bd' },
-      { property: 'og:title', content: TITLE },
-      { property: 'og:description', content: DESCRIPTION },
-      { property: 'og:type', content: 'website' },
-      { property: 'og:site_name', content: PRODUCT_NAME },
+      ...shareMeta(),
     ],
     links: [
       { rel: 'stylesheet', href: appCss },

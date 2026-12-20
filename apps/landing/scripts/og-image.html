@@ -1,0 +1,118 @@
+<!doctype html>
+<!--
+  Source of public/og.png, the picture a chat app or a social site shows when the link is shared.
+  1200 x 630 is the size every one of them accepts. It is drawn with the page's own fonts, paper and pen colours.
+
+  Regenerate (Playwright, any Chromium), from apps/landing:
+    page.setViewportSize({ width: 1200, height: 630 }); page.goto('file://<abs path>/scripts/og-image.html');
+    page.screenshot({ path: 'public/og.png' })
+  Keep the words here equal to TITLE and the wording in src/routes/__root.tsx; tests/seo.test.ts holds the title.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      @font-face {
+        font-family: 'Libre Caslon Text';
+        font-weight: 400;
+        src: url('../public/fonts/libre-caslon-text-400-latin.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Libre Caslon Text';
+        font-style: italic;
+        font-weight: 400;
+        src: url('../public/fonts/libre-caslon-text-400-italic-latin.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Libre Caslon Text';
+        font-weight: 700;
+        src: url('../public/fonts/libre-caslon-text-700-latin.woff2') format('woff2');
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      html,
+      body {
+        width: 1200px;
+        height: 630px;
+        overflow: hidden;
+      }
+      body {
+        background: #d8d1bd;
+        font-family: 'Libre Caslon Text', Georgia, serif;
+        color: #1d1b18;
+      }
+      .sheet {
+        position: absolute;
+        inset: 36px 48px 36px 48px;
+        background: #f8f5ec;
+        box-shadow: 0 2px 0 #c6bda3, 0 14px 30px rgba(29, 27, 24, 0.18);
+        padding: 52px 64px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 22px;
+      }
+      .brand svg {
+        width: 74px;
+        height: 74px;
+      }
+      .brand span {
+        font-size: 56px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+      }
+      h1 {
+        font-weight: 400;
+        font-size: 84px;
+        line-height: 1.06;
+        letter-spacing: -0.012em;
+      }
+      h1 em {
+        font-style: italic;
+        color: #bf352b;
+        text-decoration: underline;
+        text-decoration-thickness: 5px;
+        text-underline-offset: 10px;
+      }
+      .foot {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        font-size: 30px;
+        color: #4a463f;
+      }
+      .foot strong {
+        font-weight: 700;
+        color: #1d1b18;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="sheet">
+      <div class="brand">
+        <svg viewBox="0 0 44 44" aria-hidden="true">
+          <path
+            d="M7 35 L20 13 L33 35 M32 7 v12 M26 13 h12"
+            fill="none"
+            stroke="#bf352b"
+            stroke-width="4.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span>Eisora</span>
+      </div>
+      <h1>Give your advisor the <em>source</em> before they ask</h1>
+      <div class="foot">
+        <span>Your Zotero library, in your AI assistant.</span>
+        <strong>eisora.syn-forge.com</strong>
+      </div>
+    </div>
+  </body>
+</html>
