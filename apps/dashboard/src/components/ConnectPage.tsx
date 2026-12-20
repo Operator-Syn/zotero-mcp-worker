@@ -135,9 +135,9 @@ export function ConnectPage({ api, signInHref }: ConnectPageProps) {
   }
 
   return (
-    <>
+    <div className="flex min-h-dvh flex-col">
       <Masthead />
-      <main className="mx-auto max-w-[44rem] px-5 py-14 lg:py-20">
+      <main className="mx-auto w-full max-w-[44rem] flex-1 px-5 py-14 lg:py-20">
         <Sheet tilt={-0.5} tape={['top-left', 'bottom-right']} className="px-6 pb-10 pt-10 sm:px-10">
           {/* A new phase is a new element, so each one arrives with the same short rise. */}
           <div key={view.phase} className="animate-rise" aria-busy={view.phase === 'checking'}>
@@ -162,8 +162,12 @@ export function ConnectPage({ api, signInHref }: ConnectPageProps) {
           </div>
         </Sheet>
       </main>
-      <Colophon />
-    </>
+      {/* Pinned to the bottom of the viewport when the page is short, and below the
+          content when it is not: mt-auto in a column that is at least one screen tall. */}
+      <div className="mt-auto">
+        <Colophon />
+      </div>
+    </div>
   );
 }
 
