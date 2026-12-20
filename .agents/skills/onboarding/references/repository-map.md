@@ -9,6 +9,7 @@ Authoritative instructions, in order of precedence when they disagree: the neare
 | Path             | Package           | Manifest                      | Instructions               | Role                                                                             |
 | ---------------- | ----------------- | ----------------------------- | -------------------------- | -------------------------------------------------------------------------------- |
 | `apps/mcp`       | `@zmcp/mcp`       | `apps/mcp/package.json`       | `apps/mcp/AGENTS.md`       | The deployed Worker: 20 MCP tools, JSON-RPC, routing, PDF/R2 tools               |
+| `apps/auth`      | `@zmcp/auth`      | `apps/auth/package.json`      | `apps/auth/AGENTS.md`      | The authorization server: Google sign-in, OAuth discovery, DCR, tokens           |
 | `apps/dashboard` | `@zmcp/dashboard` | `apps/dashboard/package.json` | `apps/dashboard/AGENTS.md` | Scaffold only; will own sessions, the Connect page, terms and usage              |
 | `apps/landing`   | `@zmcp/landing`   | `apps/landing/package.json`   | `apps/landing/AGENTS.md`   | The public homepage (Eisora): TanStack Start on a Worker, strict TS, Tailwind v4 |
 | `packages/core`  | `@zmcp/core`      | `packages/core/package.json`  | `packages/core/AGENTS.md`  | Request-time logic both Workers need: crypto, tenancy, reach, D1 migrations      |
@@ -22,7 +23,8 @@ Every workspace documents itself and tests itself; nothing is mixed.
 | Workspace        | Docs                                                                                                                    | Tests                                                                                                 |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `apps/mcp`       | `apps/mcp/docs/01-verify.md`, `apps/mcp/docs/02-verify-write.md`, `apps/mcp/docs/03-tenancy-mode.md`                    | `apps/mcp/tests/` — the Worker's behaviour                                                            |
-| `packages/core`  | `packages/core/docs/01-schema-and-migrations.md`, `packages/core/docs/02-master-keyring.md`                             | `packages/core/tests/` — crypto, reach, the D1 repository                                             |
+| `apps/auth`      | `apps/auth/docs/README.md` — discovery, scopes, sign-in, local run                                                      | `apps/auth/tests/oauth.test.ts` — protocol, sign-in, consent and refusals                             |
+| `packages/core`  | `packages/core/docs/01-schema-and-migrations.md`, `packages/core/docs/02-master-keyring.md`                             | `packages/core/tests/` — crypto, reach, the D1 repository, the accounts upsert                        |
 | `apps/dashboard` | `apps/dashboard/docs/README.md` — empty on purpose, says what will land there                                           | `apps/dashboard/tests/README.md` — no code, no tests                                                  |
 | `apps/landing`   | `apps/landing/docs/README.md` → `apps/landing/docs/design/01-returned-draft.md`, `apps/landing/docs/deploy/01-ci-cd.md` | `apps/landing/tests/README.md` — the page's copy held to the Worker, and the deploy rules, five files |
 
@@ -34,6 +36,9 @@ A page belongs to the workspace that owns its subject, and a test sits beside th
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Add or change a tool                                 | `apps/mcp/src/tools.ts` — `TOOLS` at the bottom holds the catalogue array; `READ_ONLY_HINTS`/`COPY_HINTS` carry the annotations                                                                  | `apps/mcp/AGENTS.md` invariants and the annotation rule; `apps/mcp/tests/tools-write.test.ts` for the catalogue assertions; `apps/mcp/scripts/verify.mjs` holds `EXPECTED_TOOLS`, which must gain the new name or the live check fails; `bun run check`, then `bun run verify`                |
 | Change protocol or JSON-RPC behaviour                | `apps/mcp/src/mcp.ts` (`handleMcpPost`, `SERVER_INFO`, `methodNotAllowed`)                                                                                                                       | `apps/mcp/tests/mcp.test.ts` drives the real request path through `SELF.fetch`; `apps/mcp/AGENTS.md` "Hand-rolled JSON-RPC"; then mcpjam compatibility                                                                                                                                        |
+| Change sign-in, consent, or token issuance           | `apps/auth/src/index.ts` (routing, `/authorize`, callback, consent), `apps/auth/src/google.ts` (code exchange, ID-token verification), `apps/auth/src/state.ts` (signed state)                   | `apps/auth/AGENTS.md`; `apps/auth/tests/oauth.test.ts` cases 3–8; `bun run --cwd apps/auth test`; then the root `bun run check`                                                                                                                                                               |
+| Change discovery, registration, scopes or the issuer | `apps/auth/src/index.ts` — the `OAuthAuthorizationServer` options (`issuer: env.ISSUER`, resources, scopes, `clientRegistrationEndpoint`); `apps/auth/wrangler.jsonc` for the `ISSUER` var       | `apps/auth/tests/oauth.test.ts` cases 1–2; `apps/auth/docs/README.md`; M0's measured discovery fields in `docs/planning/evidence/m0/m0-workers-report.md`                                                                                                                                     |
+| Change the accounts table or the sign-in identity    | `packages/core/migrations/0004_accounts.sql` (append-only), `packages/core/src/accounts.ts` (`upsertAccount`), never an edit to `tenants.ts` or `0001`                                           | `packages/core/tests/accounts.test.ts`; `packages/core/AGENTS.md` "Migrations are append-only"; `apps/auth/tests/oauth.test.ts` case 6                                                                                                                                                        |
 | Change auth, headers or routing                      | `apps/mcp/src/index.ts` — `/health` and the `/mcp` branch, bearer comparison                                                                                                                     | `apps/mcp/AGENTS.md` "Fail closed" and "One canonical hostname"; `apps/mcp/tests/mcp.test.ts` auth and routing cases                                                                                                                                                                          |
 | Change tenancy, the gate, or what a tenant can reach | `apps/mcp/src/principal.ts` (`authorizeTenantRequest`, the access it builds), `apps/mcp/src/zotero.ts` (`assertWriteAllowed`, `objectNamespace`), `packages/core/src/crypto.ts` and `tenants.ts` | `apps/mcp/docs/03-tenancy-mode.md` (precedence of the four refusals, both object-key shapes); `apps/mcp/tests/isolation/` — the cross-tenant leak cases driven through the real handler; `packages/core/docs/02-master-keyring.md`; `apps/mcp/tests/gate.test.ts` for the gate's own refusals |
 
@@ -66,26 +71,34 @@ bun, not npm: `bun run <script>`, `bunx <cli>`, and `bun.lock` is the only lockf
 | `bun.lock`                    | The dependency tree for every workspace. Committed; there is no `package-lock.json`                                                         |
 | `tsconfig.base.json`          | The compiler options every workspace extends; each workspace supplies its own `include` and `types`                                         |
 | `apps/mcp/tsconfig.json`      | Strict typecheck of the app, including `noUncheckedIndexedAccess`; `types` names the generated Worker typings                               |
+| `apps/auth/tsconfig.json`     | The same strict typecheck for the authorization server; `types` names its generated Worker typings                                          |
 | `packages/core/tsconfig.json` | Typecheck of the shared package: Workers types for `D1Database` and WebCrypto, plus the `Cloudflare.Env` augmentation its own tests declare |
 | `biome.json`                  | Formatter and linter style for every workspace, single-rooted; excludes generated Worker typings                                            |
 
-`apps/mcp/vitest.config.ts`, `packages/core/vitest.config.ts` and `apps/mcp/wrangler.jsonc` are listed under Checkpoints, where what they prove is the point.
+`apps/mcp/vitest.config.ts`, `apps/auth/vitest.config.ts`, `packages/core/vitest.config.ts`, `apps/mcp/wrangler.jsonc` and `apps/auth/wrangler.jsonc` are listed under Checkpoints, where what they prove is the point.
 
 ## Entry points
 
-| Path                           | Role                                                                                    |
-| ------------------------------ | --------------------------------------------------------------------------------------- |
-| `apps/mcp/src/index.ts`        | Worker entry: `/health`, bearer auth, the `/mcp` branch and the canonical-host redirect |
-| `apps/mcp/src/mcp.ts`          | JSON-RPC 2.0 over stateless Streamable HTTP; dual-era protocol                          |
-| `apps/mcp/src/tools.ts`        | The tool catalogue, argument validation and output shaping (12 read, 8 write)           |
-| `apps/mcp/src/zotero.ts`       | Zotero Web API client: reads, library resolution, batched versioned writes              |
-| `apps/mcp/src/render.ts`       | Client for the external PDF page renderer                                               |
-| `apps/mcp/src/shape.ts`        | Record types and model-friendly formatting                                              |
-| `apps/mcp/src/env.d.ts`        | Secret declarations, hand-written so typecheck does not depend on generation order      |
-| `packages/core/src/crypto.ts`  | AES-GCM credential crypto with the tenant id as AAD                                     |
-| `packages/core/src/tenants.ts` | Prepared D1 statements for accounts, tenants, credentials and usage                     |
-| `packages/core/src/reach.ts`   | Pure selector → library resolution against a key's reachable set                        |
-| `packages/core/src/index.ts`   | The package's only export surface; TypeScript source, no build step                     |
+| Path                            | Role                                                                                    |
+| ------------------------------- | --------------------------------------------------------------------------------------- |
+| `apps/mcp/src/index.ts`         | Worker entry: `/health`, bearer auth, the `/mcp` branch and the canonical-host redirect |
+| `apps/auth/src/index.ts`        | Authorization-server entry: provider options, `/authorize`, Google callback, consent    |
+| `apps/auth/src/google.ts`       | Google authorization redirect, code exchange, local ID-token verification               |
+| `apps/auth/src/state.ts`        | HMAC-signed state and consent values with purpose separation and expiry                 |
+| `apps/auth/src/consent.ts`      | The consent page; scope wording and HTML escaping                                       |
+| `apps/auth/src/base64url.ts`    | Base64url encode/decode for JWT segments and short opaque tokens                        |
+| `apps/auth/src/env.d.ts`        | The `*.sql?raw` declaration the auth tests use to apply the real migrations             |
+| `apps/mcp/src/mcp.ts`           | JSON-RPC 2.0 over stateless Streamable HTTP; dual-era protocol                          |
+| `apps/mcp/src/tools.ts`         | The tool catalogue, argument validation and output shaping (12 read, 8 write)           |
+| `apps/mcp/src/zotero.ts`        | Zotero Web API client: reads, library resolution, batched versioned writes              |
+| `apps/mcp/src/render.ts`        | Client for the external PDF page renderer                                               |
+| `apps/mcp/src/shape.ts`         | Record types and model-friendly formatting                                              |
+| `apps/mcp/src/env.d.ts`         | Secret declarations, hand-written so typecheck does not depend on generation order      |
+| `packages/core/src/crypto.ts`   | AES-GCM credential crypto with the tenant id as AAD                                     |
+| `packages/core/src/tenants.ts`  | Prepared D1 statements for accounts, tenants, credentials and usage                     |
+| `packages/core/src/accounts.ts` | The sign-in upsert: `(issuer, subject)` identity, email refreshed per sign-in           |
+| `packages/core/src/reach.ts`    | Pure selector → library resolution against a key's reachable set                        |
+| `packages/core/src/index.ts`    | The package's only export surface; TypeScript source, no build step                     |
 
 ## Checkpoints
 
@@ -96,6 +109,8 @@ bun, not npm: `bun run <script>`, `bunx <cli>`, and `bun.lock` is the only lockf
 | `apps/mcp/tests/zotero-write.test.ts`                                                                                                                                            | Write client: batching, versions, `412` retry, refusals                                                                                                              |
 | `apps/mcp/tests/scoped-client.test.ts`                                                                                                                                           | Tenant/single-tenant credential seam, metadata cache, no deployment fallback                                                                                         |
 | `packages/core/tests/crypto.test.ts`, `packages/core/tests/reach.test.ts`, `packages/core/tests/tenants.test.ts`                                                                 | The shared layer: AAD binding, reach refusals, D1 repository                                                                                                         |
+| `apps/auth/tests/oauth.test.ts`                                                                                                                                                  | Discovery, DCR, unknown client, plain PKCE, tampered state, valid sign-in, `iss`, wrong audience                                                                     |
+| `packages/core/tests/accounts.test.ts`                                                                                                                                           | The sign-in upsert: stable id across an email change, two subjects with one email are two accounts                                                                   |
 | `apps/mcp/tests/fulltext-window.test.ts`, `apps/mcp/tests/item-detail.test.ts`, `apps/mcp/tests/pdf.test.ts`, `apps/mcp/tests/pdf-pages.test.ts`, `apps/mcp/tests/shape.test.ts` | The corresponding read tools and formatting                                                                                                                          |
 | `apps/mcp/scripts/verify.mjs`                                                                                                                                                    | Live read integration, the 20-tool catalogue and the protocol edges                                                                                                  |
 | `apps/mcp/scripts/verify-write.mjs`                                                                                                                                              | Live CRUDL round trip; mutates a real library, opt-in                                                                                                                |
@@ -105,6 +120,8 @@ bun, not npm: `bun run <script>`, `bunx <cli>`, and `bun.lock` is the only lockf
 | `packages/core/vitest.config.ts`                                                                                                                                                 | Core's suite in workerd with `d1Databases: ['DB']`, because the schema tests run against a real local database; its own compat-date pin                              |
 | `packages/core/tests/vite-raw.d.ts`                                                                                                                                              | The `*.sql?raw` declaration and the `Cloudflare.Env` binding core's tests rely on; it exists because an app's generated typings are not a dependency of this package |
 | `apps/mcp/wrangler.jsonc`                                                                                                                                                        | Bindings, `vars`, secrets, the D1 migrations directory and the canonical route                                                                                       |
+| `apps/auth/vitest.config.ts`                                                                                                                                                     | Auth tests in workerd with local KV and D1; Google stubbed; its own compat-date pin                                                                                  |
+| `apps/auth/wrangler.jsonc`                                                                                                                                                       | The auth Worker's `ISSUER`, `OAUTH_KV`, shared D1 database and required Google secrets                                                                               |
 
 ## Boundaries
 
@@ -112,9 +129,11 @@ bun, not npm: `bun run <script>`, `bunx <cli>`, and `bun.lock` is the only lockf
 - `zotero_download_pdf` and `zotero_pdf_pages` store objects in R2. That is outside Zotero and changes nothing in the library, but it is a write to this server's environment, which is why their annotations say so.
 - `RENDER_URL` and `RENDER_TOKEN` are the only non-Zotero upstream. A 4xx from the renderer is relayed; a dead connection or `504` is reported as rendering unavailable and never retried.
 - `apps/mcp/worker-configuration.d.ts` is generated. Edit `apps/mcp/wrangler.jsonc` and regenerate from `apps/mcp`; never hand-edit it.
+- `apps/auth/worker-configuration.d.ts` is generated the same way from `apps/auth/wrangler.jsonc`; never hand-edit it.
+- **The auth split is a credential boundary.** `apps/auth` never reads a Zotero key or calls Zotero, and `apps/mcp` never reads `GOOGLE_CLIENT_ID` or `GOOGLE_CLIENT_SECRET`. Their only shared state is the D1 database, where auth touches `accounts` and the MCP Worker owns tenants, credentials and usage. Resource validation goes through the Service Binding's `validateToken`, not a Google token.
 - `packages/core` never reads `env`; every function takes its keyring, database binding or reachable set as an argument. Its migrations are append-only once applied remotely.
 - **The dependency runs one way: an app imports `@zmcp/core`, never the reverse.** There is no build step and no `dist`, so the app consumes the package's TypeScript source directly — a core edit is inside the app's bundle the moment it is saved, and the app's suite, not the package's, is what proves the seam still holds. A module in `packages/core` importing from an app would invert the graph and make `apps/dashboard`'s promised reuse impossible.
 - **Each workspace owns its own `tests/` and `docs/`.** A test lives beside the code it exercises: `packages/core/tests` for a shared module, `apps/mcp/tests` for the Worker. Filing a shared-module test under `apps/mcp` makes core's suite look thinner than it is and strands it when the dashboard imports the same module.
 - `apps/dashboard` owns no code yet and has no deploy config. A scaffold that pretends to work is worse than an empty one. `apps/landing` has code, its own `wrangler.jsonc` and deploy script, and is in the root `typecheck` and `test`.
 - `.work/` is private to this checkout and gitignored. A fresh clone will not have it.
-- Secrets live in Worker secrets and in a gitignored local file. Only the template is tracked, as `.dev.vars.example`.
+- Secrets live in Worker secrets and in a gitignored local file. Only the template is tracked: `.dev.vars.example` at the root for the MCP Worker, `apps/auth/.dev.vars.example` for the authorization server.

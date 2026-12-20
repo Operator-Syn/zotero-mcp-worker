@@ -7,6 +7,7 @@
  * decides a selector only against the key's reachable set.
  */
 
+export * from './accounts';
 export * from './crypto';
 export * from './reach';
 export * from './tenants';

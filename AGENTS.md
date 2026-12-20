@@ -7,6 +7,7 @@ Eisora is the product; `zotero-mcp-worker` is this repository. A remote MCP serv
 | Path             | Package           | What it is                                                                     |
 | ---------------- | ----------------- | ------------------------------------------------------------------------------ |
 | `apps/mcp`       | `@zmcp/mcp`       | Today's Worker: the 20 MCP tools, JSON-RPC, routing, the deployment            |
+| `apps/auth`      | `@zmcp/auth`      | The authorization server: Google sign-in, OAuth discovery, DCR, tokens         |
 | `apps/dashboard` | `@zmcp/dashboard` | Scaffold only; the user-facing dashboard arrives with its first code           |
 | `apps/landing`   | `@zmcp/landing`   | The public landing page, built and deployed by `.github/workflows/landing.yml` |
 | `packages/core`  | `@zmcp/core`      | Request-time logic both Workers need: crypto, tenancy, reach, D1 migrations    |
@@ -25,25 +26,26 @@ Every workspace carries its own `AGENTS.md`, and that file owns the rules its co
 - **A move updates the onboarding skill in the same commit.** `.agents/skills/onboarding/references/repository-map.md` indexes this checkout, so a file added, renamed, moved between workspaces, or retired — and any change to _which file owns a rule_ — updates the map before the commit lands. `bun run check` runs the map checker, so a stale path fails the gate; it cannot see a stale claim, which is why the rule is here and not only in the skill.
 - **Secrets stay out of the repo.** `.dev.vars` is gitignored; deployed values live in Worker secrets. Only `.dev.vars.example` is tracked, and it is a template, not a place for values.
 - **Tests run locally; the deployment is production.** Every test runs inside workerd or against `bun run dev`. The deployed Worker, the remote D1 database and any migration applied to it are production: no test, verification script or migration command targets them unless the task is explicitly a production operation.
-- **Deploy is per app.** Each app owns its `wrangler.jsonc`, generated types and deploy script; the root `deploy` delegates to `apps/mcp` today. A workspace with no deploy config does not get deployed. The landing page is the one app deployed from CI (`.github/workflows/landing.yml`, on `main` after its checks pass); the MCP Worker is still deployed by hand.
+- **Deploy is per app.** Each app owns its `wrangler.jsonc`, generated types and deploy script; the root `deploy` delegates to `apps/mcp` today. A workspace with no deploy config does not get deployed. The landing page is the one app deployed from CI (`.github/workflows/landing.yml`, on `main` after its checks pass); the MCP Worker and the authorization server are still deployed by hand.
 
 ## Commands
 
 Run from the repository root.
 
-| Command                | Purpose                                                                               |
-| ---------------------- | ------------------------------------------------------------------------------------- |
-| `bun install`          | Install every workspace from the single root lockfile                                 |
-| `bun run dev`          | Local MCP Worker on http://127.0.0.1:8787                                             |
-| `bun run test`         | Vitest inside the real Workers runtime (workerd), ~1s                                 |
-| `bun run lint`         | Biome lint + format check across every workspace (`bun run lint:fix` applies fixes)   |
-| `bun run typecheck`    | `tsc --noEmit` for the MCP Worker                                                     |
-| `bun run check`        | typecheck + lint + tests + the onboarding map and link checks                         |
-| `bun run verify`       | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
-| `bun run verify:write` | Create/update/trash/restore/delete round trip; opt-in, one library at a time          |
-| `bun run deploy`       | Publish the MCP Worker to Cloudflare                                                  |
+| Command                       | Purpose                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| `bun install`                 | Install every workspace from the single root lockfile                                 |
+| `bun run dev`                 | Local MCP Worker on http://127.0.0.1:8787                                             |
+| `bun run --cwd apps/auth dev` | Local authorization server on http://127.0.0.1:8788                                   |
+| `bun run test`                | Vitest inside the real Workers runtime (workerd), ~1s                                 |
+| `bun run lint`                | Biome lint + format check across every workspace (`bun run lint:fix` applies fixes)   |
+| `bun run typecheck`           | `tsc --noEmit` for every workspace                                                    |
+| `bun run check`               | typecheck + lint + tests + the onboarding map and link checks                         |
+| `bun run verify`              | End-to-end MCP checks against a live endpoint (needs `.dev.vars` or `MCP_AUTH_TOKEN`) |
+| `bun run verify:write`        | Create/update/trash/restore/delete round trip; opt-in, one library at a time          |
+| `bun run deploy`              | Publish the MCP Worker to Cloudflare                                                  |
 
-The rules that make those checks meaningful are in the workspace that enforces them: `apps/mcp/AGENTS.md` for the Worker contract, `packages/core/AGENTS.md` for the shared layer.
+The rules that make those checks meaningful are in the workspace that enforces them: `apps/mcp/AGENTS.md` for the Worker contract, `apps/auth/AGENTS.md` for the authorization server and its separation from Zotero, `packages/core/AGENTS.md` for the shared layer.
 
 ## Verifying a change
 
