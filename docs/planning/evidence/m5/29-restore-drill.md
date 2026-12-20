@@ -90,4 +90,20 @@ The first version of `restore-drill.mjs` compared both sides with one `UNION ALL
 
 **Does not cover the keyring itself.** If the Cloudflare account and its secrets are lost together, the dump alone leaves every credential unreadable and every customer pasting their key again. Escrow is an open operator decision, named in `packages/core/docs/13-backups.md`, not a solved problem.
 
-**The workflow's own run is not in this file yet.** `backup.yml` is exercised by running the script it calls (above); its scheduled execution is proven separately once the workflow has run on GitHub.
+## Run 3 — the workflow itself, on GitHub
+
+The first two dispatches failed on authentication (the deploy token cannot export D1 — [50644041959](https://github.com/Operator-Syn/zotero-mcp-worker/actions/runs/50644041959) and, after the message was made plain, [50644706299](https://github.com/Operator-Syn/zotero-mcp-worker/actions/runs/50644706299)). A dedicated token, `github-actions-eisora-backup` (D1 Write + Workers R2 Storage Write, minted 2026-12-20T15:51:37Z), is read as `CLOUDFLARE_BACKUP_API_TOKEN`.
+
+Run [50647140573](https://github.com/Operator-Syn/zotero-mcp-worker/actions/runs/50647140573) at 15:58:31Z is the first one to complete:
+
+| Step | Time | Result |
+| --- | --- | --- |
+| export + verify | 15:58:46 → 15:58:50 | 7,987 bytes, sha256 `92ca1b5de62a86d5063911508b6504907343b995b2024b9917ee67cba8c2c065` |
+| Time Travel bookmark | 15:58:52 | captured |
+| `r2 object put` × 3 | 15:58:54 → 15:58:58 | `eisora-d1-backups/d1/zotero-mcp-tenants/20261220T155846Z.{sql,sha256,bookmark}` |
+
+That is the whole chain running unattended, from a runner with no access to this workstation, which is the only version of it that counts: the backup has to work on a day nobody is watching.
+
+**What this does not change.** The nightly job proves a dump can be taken. It does not re-prove that a dump restores — Run 2 does that, and a drill is worth repeating whenever the schema decides to grow a table.
+
+**Scheduled from here on.** The cron is `17 16 * * *` (00:17 Asia/Manila); the three dispatches above were manual, made to prove the job rather than assume it. A failed scheduled run notifies the repository owner, which is the only reason a nightly job is allowed to exist at all — the failure has to reach someone who is not staring at the Actions tab.
