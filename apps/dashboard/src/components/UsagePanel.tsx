@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import type { ConnectApi } from '~/lib/api';
+import type { ConnectApi, Usage } from '~/lib/api';
 
 /** How often the meter is asked for again. The counter only moves when the person's own assistant calls arrive. */
 const POLL_MS = 5000;
@@ -79,31 +79,68 @@ function Meter({ api }: UsagePanelProps) {
           Reading your usage&hellip;
         </p>
       ) : (
-        <>
-          <p className="mt-4 text-[1.05rem] text-ink">
-            <span className="font-bold">{query.data.used.toLocaleString()}</span> of {query.data.limit.toLocaleString()}{' '}
-            today
-          </p>
-          <progress
-            className="meter mt-2"
-            aria-label="Share of today's allowance used"
-            max={query.data.limit}
-            value={Math.min(query.data.used, query.data.limit)}
-          />
-          <p className="mt-2 text-[0.95rem] text-ink-soft">{resetLine(query.data.resetAt, now)}</p>
-        </>
+        <Figures usage={query.data} now={now} updatedAt={query.dataUpdatedAt} />
       )}
-
-      <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
-        Every call counts as 1, and a page render counts as 20, so the figures above are in those units rather than in
-        pages.
-      </p>
     </section>
   );
+}
+
+interface FiguresProps {
+  readonly usage: Usage;
+  readonly now: number;
+  readonly updatedAt: number;
+}
+
+/** What the person can act on: the share used, the two kinds of spend apart, and how many scanned pages are left. */
+function Figures({ usage, now, updatedAt }: FiguresProps) {
+  const percent = usage.limit > 0 ? Math.min(100, Math.max(0, Math.round((usage.used / usage.limit) * 100))) : 100;
+  const boosted = usage.boostUntil !== null && usage.boostUntil > now;
+  return (
+    <>
+      <p className="mt-4 text-[1.05rem] text-ink">
+        <span className="font-bold">{percent}%</span> of today&rsquo;s allowance used
+      </p>
+      <progress
+        className="meter mt-2"
+        aria-label="Share of today's allowance used"
+        max={usage.limit}
+        value={Math.min(usage.used, usage.limit)}
+      />
+      <p className="mt-2 text-[1.05rem] text-ink">
+        {plural(usage.readCalls, 'request')} &middot; {plural(usage.pages, 'scanned page')}
+      </p>
+      <p className="mt-2 text-[1.05rem] text-ink">
+        {usage.pagesRemaining > 0
+          ? `About ${usage.pagesRemaining.toLocaleString()} scanned ${usage.pagesRemaining === 1 ? 'page' : 'pages'} left today.`
+          : 'No scanned pages left today.'}
+      </p>
+      <p className="mt-2 text-[0.95rem] text-ink-soft">
+        {resetLine(usage.resetAt, now)} &mdash; {updatedLine(updatedAt, now)}
+      </p>
+      <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
+        One request is one question to your assistant. Looking at a scanned page counts as 20 requests.
+      </p>
+      {boosted ? (
+        <p className="mt-2 text-[0.95rem] text-ink">Your donation has doubled today&rsquo;s allowance.</p>
+      ) : null}
+    </>
+  );
+}
+
+function plural(count: number, noun: string): string {
+  return `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 function resetLine(resetAt: string, now: number): string {
   const reset = Date.parse(resetAt);
   const left = countdown(reset - now);
-  return left === null ? `resets at ${clockTime(reset)}` : `resets in ${left}`;
+  return left === null ? `Resets at ${clockTime(reset)}` : `Resets in ${left}`;
+}
+
+/** "updated 4s ago": how old the figures on screen are, ticking with the same clock as the countdown. */
+function updatedLine(updatedAt: number, now: number): string {
+  const seconds = Math.max(0, Math.floor((now - updatedAt) / 1000));
+  if (seconds < 60) return `updated ${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `updated ${minutes}m ago` : `updated ${Math.floor(minutes / 60)}h ago`;
 }

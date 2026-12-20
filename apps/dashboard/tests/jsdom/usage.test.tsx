@@ -18,7 +18,17 @@ const NOW = new Date('2026-12-20T17:48:00.000Z');
 const RESET = '2026-12-21T00:00:00.000Z';
 
 function usageBody(overrides: Record<string, unknown> = {}) {
-  return { limit: 20000, used: 3140, remaining: 16860, resetAt: RESET, boostUntil: null, ...overrides };
+  return {
+    limit: 20000,
+    used: 3140,
+    readCalls: 3000,
+    pages: 7,
+    remaining: 16860,
+    pagesRemaining: 843,
+    resetAt: RESET,
+    boostUntil: null,
+    ...overrides,
+  };
 }
 
 function stubUsage(handler: () => Response | Promise<Response>) {
@@ -73,12 +83,11 @@ describe('the usage panel', () => {
     await settle();
 
     expect(calls).toEqual(['/connect/usage']);
-    expect(screen.getByText('3,140')).toBeTruthy();
-    expect(screen.getByText(/of\s+20,000 today/)).toBeTruthy();
+    expect(screen.getByText('16%').parentElement?.textContent).toBe('16% of today’s allowance used');
     const bar = screen.getByRole('progressbar');
     expect(bar.getAttribute('max')).toBe('20000');
     expect(bar.getAttribute('value')).toBe('3140');
-    expect(screen.getByText('resets in 6h 12m')).toBeTruthy();
+    expect(screen.getByText(/^Resets in 6h 12m/)).toBeTruthy();
   });
 
   it('asks again after five seconds, and not before', async () => {
@@ -96,13 +105,13 @@ describe('the usage panel', () => {
   });
 
   it('shows a newer number when the next answer differs', async () => {
-    const answers = [usageBody({ used: 100, remaining: 19900 }), usageBody({ used: 140, remaining: 19860 })];
-    const { api } = stubUsage(() => Response.json(answers.shift() ?? usageBody({ used: 140 })));
+    const answers = [usageBody({ readCalls: 100, pages: 0 }), usageBody({ readCalls: 140, pages: 0 })];
+    const { api } = stubUsage(() => Response.json(answers.shift() ?? usageBody({ readCalls: 140, pages: 0 })));
     render(<UsagePanel api={api} />);
     await settle();
-    expect(screen.getByText('100')).toBeTruthy();
+    expect(screen.getByText(/^100 requests/)).toBeTruthy();
     await advance(5_000);
-    expect(screen.getByText('140')).toBeTruthy();
+    expect(screen.getByText(/^140 requests/)).toBeTruthy();
   });
 
   it('counts down locally every second without another request', async () => {
@@ -111,10 +120,10 @@ describe('the usage panel', () => {
     );
     render(<UsagePanel api={api} />);
     await settle();
-    expect(screen.getByText('resets in 3m')).toBeTruthy();
+    expect(screen.getByText(/^Resets in 3m/)).toBeTruthy();
 
     await advance(1_000);
-    expect(screen.getByText('resets in 2m')).toBeTruthy();
+    expect(screen.getByText(/^Resets in 2m/)).toBeTruthy();
     expect(calls).toHaveLength(1);
   });
 
@@ -123,13 +132,13 @@ describe('the usage panel', () => {
     const { api } = stubUsage(() => Response.json(usageBody({ resetAt })));
     render(<UsagePanel api={api} />);
     await settle();
-    expect(screen.getByText('resets in 40s')).toBeTruthy();
+    expect(screen.getByText(/^Resets in 40s/)).toBeTruthy();
 
     await advance(2_000);
-    expect(screen.getByText('resets in 38s')).toBeTruthy();
+    expect(screen.getByText(/^Resets in 38s/)).toBeTruthy();
     // Past the reset, with the poll still returning the old instant: say when it was, not a negative countdown.
     await advance(45_000);
-    expect(screen.getByText(/^resets at /)).toBeTruthy();
+    expect(screen.getByText(/^Resets at /)).toBeTruthy();
   });
 
   it('clears its interval and stops polling when it is removed', async () => {
@@ -151,7 +160,7 @@ describe('the usage panel', () => {
 
     expect(screen.getByRole('alert').textContent).toBe('Sign in to continue.');
     expect(screen.queryByRole('progressbar')).toBeNull();
-    expect(screen.queryByText(/today$/)).toBeNull();
+    expect(screen.queryByText(/allowance used/)).toBeNull();
   });
 
   it('says the request did not complete when there was no answer, instead of guessing a zero', async () => {
@@ -173,7 +182,7 @@ describe('the usage panel', () => {
   });
 
   it('carries no inline style attribute anywhere in its output', async () => {
-    const { api } = stubUsage(() => Response.json(usageBody({ used: 19000, remaining: 1000 })));
+    const { api } = stubUsage(() => Response.json(usageBody({ used: 19000, remaining: 1000, pagesRemaining: 50 })));
     const { container } = render(<UsagePanel api={api} />);
     await settle();
     expect(container.querySelector('[style]')).toBeNull();
@@ -190,7 +199,7 @@ describe('the usage panel', () => {
     expect((init?.headers as Record<string, string> | undefined)?.Accept).toBe('application/json');
   });
 
-  it('states the render weight the Worker actually charges', () => {
+  it('states the render weight the Worker actually charges', async () => {
     // A path from the module's own location, as a string: the jsdom `URL` class is not the one `fileURLToPath` wants.
     const source = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), '../../../../packages/core/src/tenants.ts'),
@@ -199,7 +208,105 @@ describe('the usage panel', () => {
     const weight = /export const USAGE_RENDER_WEIGHT = (\d+);/.exec(source)?.[1];
     const { api } = stubUsage(() => Response.json(usageBody()));
     render(<UsagePanel api={api} />);
-    expect(screen.getByText(new RegExp(`a page render counts as ${weight}`))).toBeTruthy();
+    await settle();
+    expect(
+      screen.getByText(
+        `One request is one question to your assistant. Looking at a scanned page counts as ${weight} requests.`,
+      ),
+    ).toBeTruthy();
+  });
+
+  it('no longer carries the apology for the units', async () => {
+    const { api } = stubUsage(() => Response.json(usageBody()));
+    const { container } = render(<UsagePanel api={api} />);
+    await settle();
+    expect(container.textContent).not.toContain(
+      'Every call counts as 1, and a page render counts as 20, so the figures above are in those units rather than in pages.',
+    );
+    expect(container.textContent).not.toMatch(/in those units|rather than in pages|read-equivalent/);
+  });
+
+  it('says the share of the allowance used, rounded and clamped to 0..100', async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ used: 0, readCalls: 0, pages: 0 }, '0%'],
+      [{ used: 26, limit: 10000 }, '0%'],
+      [{ used: 5000, limit: 10000 }, '50%'],
+      [{ used: 9999, limit: 10000 }, '100%'],
+      [{ used: 12000, limit: 10000 }, '100%'],
+    ];
+    for (const [overrides, expected] of cases) {
+      const { api } = stubUsage(() => Response.json(usageBody(overrides)));
+      const { unmount } = render(<UsagePanel api={api} />);
+      await settle();
+      expect(screen.getByText(expected).parentElement?.textContent).toBe(`${expected} of today’s allowance used`);
+      unmount();
+    }
+  });
+
+  it('counts requests and scanned pages apart, singular at one', async () => {
+    const answers = [
+      usageBody({ readCalls: 26, pages: 0 }),
+      usageBody({ readCalls: 1, pages: 1 }),
+      usageBody({ readCalls: 1234, pages: 2 }),
+    ];
+    for (const body of answers) {
+      const { api } = stubUsage(() => Response.json(body));
+      const { unmount } = render(<UsagePanel api={api} />);
+      await settle();
+      const line = `${body.readCalls.toLocaleString()} request${body.readCalls === 1 ? '' : 's'} · ${body.pages} scanned page${body.pages === 1 ? '' : 's'}`;
+      expect(screen.getByText(line)).toBeTruthy();
+      unmount();
+    }
+  });
+
+  it('says how many scanned pages are left, and says none left under one page', async () => {
+    const { api } = stubUsage(() => Response.json(usageBody({ pagesRemaining: 498 })));
+    const first = render(<UsagePanel api={api} />);
+    await settle();
+    expect(screen.getByText('About 498 scanned pages left today.')).toBeTruthy();
+    first.unmount();
+
+    const one = stubUsage(() => Response.json(usageBody({ pagesRemaining: 1 })));
+    const second = render(<UsagePanel api={one.api} />);
+    await settle();
+    expect(screen.getByText('About 1 scanned page left today.')).toBeTruthy();
+    second.unmount();
+
+    // A remainder smaller than one page (a page costs 20) arrives as pagesRemaining 0.
+    const none = stubUsage(() => Response.json(usageBody({ remaining: 19, pagesRemaining: 0 })));
+    render(<UsagePanel api={none.api} />);
+    await settle();
+    expect(screen.getByText('No scanned pages left today.')).toBeTruthy();
+    expect(screen.queryByText(/About/)).toBeNull();
+  });
+
+  it('says the donation doubled the allowance only while the boost is live', async () => {
+    const line = 'Your donation has doubled today’s allowance.';
+    const live = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() + 86_400_000 })));
+    const first = render(<UsagePanel api={live.api} />);
+    await settle();
+    expect(screen.getByText(line)).toBeTruthy();
+    first.unmount();
+
+    const past = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() - 1 })));
+    const second = render(<UsagePanel api={past.api} />);
+    await settle();
+    expect(screen.queryByText(line)).toBeNull();
+    second.unmount();
+
+    const never = stubUsage(() => Response.json(usageBody({ boostUntil: null })));
+    render(<UsagePanel api={never.api} />);
+    await settle();
+    expect(screen.queryByText(line)).toBeNull();
+  });
+
+  it('says how old the figures are, and the age moves with the clock', async () => {
+    const { api } = stubUsage(() => Response.json(usageBody()));
+    render(<UsagePanel api={api} />);
+    await settle();
+    expect(screen.getByText(/^Resets in 6h 12m — updated 0s ago$/)).toBeTruthy();
+    await advance(4_000);
+    expect(screen.getByText(/^Resets in 6h 11m — updated 4s ago$/)).toBeTruthy();
   });
 });
 
@@ -245,7 +352,7 @@ describe('where the panel appears', () => {
     await settle();
     await settle();
     await settle();
-    expect(screen.getByText('3,140')).toBeTruthy();
+    expect(screen.getByText('16%')).toBeTruthy();
     expect(stub.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/connect/usage')).toHaveLength(1);
   });
 

@@ -67,13 +67,18 @@ export type DisconnectResult =
 export type SignOutResult = { readonly kind: 'signed-out' } | { readonly kind: 'failed'; readonly message: string };
 
 /**
- * The signed-in person's daily allowance, exactly as `GET /connect/usage` answers it. Every number is in
- * read-equivalents; `resetAt` is an ISO instant; `boostUntil` is epoch milliseconds, or null when never boosted.
+ * The signed-in person's daily allowance, exactly as `GET /connect/usage` answers it. `limit`, `used` and `remaining`
+ * are in requests (a scanned page is worth `pages * 20` of them); `readCalls` and `pages` are what was spent, apart;
+ * `pagesRemaining` is whole scanned pages left. `resetAt` is an ISO instant; `boostUntil` is epoch milliseconds, or
+ * null when never boosted.
  */
 export interface Usage {
   readonly limit: number;
   readonly used: number;
+  readonly readCalls: number;
+  readonly pages: number;
   readonly remaining: number;
+  readonly pagesRemaining: number;
   readonly resetAt: string;
   readonly boostUntil: number | null;
 }
@@ -153,14 +158,18 @@ function parseLibraries(raw: unknown): Library[] | null {
 
 const UNREADABLE = 'The server answered, but not in a shape this page can read.';
 
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 function parseUsage(body: unknown): Usage | null {
   if (!isRecord(body)) return null;
-  const { limit, used, remaining, resetAt, boostUntil } = body;
-  if (typeof limit !== 'number' || typeof used !== 'number' || typeof remaining !== 'number') return null;
-  if (!Number.isFinite(limit) || !Number.isFinite(used) || !Number.isFinite(remaining)) return null;
+  const { limit, used, readCalls, pages, remaining, pagesRemaining, resetAt, boostUntil } = body;
+  if (!isCount(limit) || !isCount(used) || !isCount(readCalls)) return null;
+  if (!isCount(pages) || !isCount(remaining) || !isCount(pagesRemaining)) return null;
   if (typeof resetAt !== 'string' || Number.isNaN(Date.parse(resetAt))) return null;
   if (boostUntil !== null && (typeof boostUntil !== 'number' || !Number.isFinite(boostUntil))) return null;
-  return { limit, used, remaining, resetAt, boostUntil };
+  return { limit, used, readCalls, pages, remaining, pagesRemaining, resetAt, boostUntil };
 }
 
 function parseState(body: unknown): StateResult {
