@@ -44,23 +44,26 @@ export const GOVERNING_LAW = 'the Republic of the Philippines';
 
 /**
  * The two cookies the service sets, and their lifetimes. Source: `apps/auth/src/session.ts`
- * (`CONNECT_SESSION_COOKIE`, `CONNECT_NONCE_COOKIE`, `CONNECT_SESSION_TTL_SECONDS`, `CONNECT_STATE_TTL_SECONDS`).
+ * (`CONNECT_SESSION_COOKIE`, `CONNECT_NONCE_COOKIE`, `CONNECT_SESSION_MAX_SECONDS`, `CONNECT_SESSION_IDLE_SECONDS`, `CONNECT_STATE_TTL_SECONDS`).
  * `tests/legal.test.ts` compares these with that file, so a lifetime changed there fails here.
  */
-/** `1800` as `30 minutes`: the wording is derived from the seconds, so the two cannot disagree. */
-const minutes = (seconds: number) => `${seconds / 60} minutes`;
+/** `2592000` as `30 days`, `600` as `10 minutes`: the wording is derived from the seconds, so the two cannot disagree. */
+const DAY = 24 * 60 * 60;
+const lifetimeWords = (seconds: number) => (seconds % DAY === 0 ? `${seconds / DAY} days` : `${seconds / 60} minutes`);
 
 export const COOKIES = [
   {
     name: 'connect_session',
-    lifetimeSeconds: 30 * 60,
-    lifetime: minutes(30 * 60),
+    lifetimeSeconds: 365 * DAY,
+    idleSeconds: 30 * DAY,
+    lifetime: `${lifetimeWords(365 * DAY)} at most, and ${lifetimeWords(30 * DAY)} after you last use it`,
     purpose: 'Keeps you signed in on the Connect page, so the page can show and change your connection.',
   },
   {
     name: 'connect_nonce',
     lifetimeSeconds: 10 * 60,
-    lifetime: minutes(10 * 60),
+    idleSeconds: null,
+    lifetime: lifetimeWords(10 * 60),
     purpose: 'Ties a sign-in to the browser that started it, so a sign-in link cannot be finished somewhere else.',
   },
 ] as const;
