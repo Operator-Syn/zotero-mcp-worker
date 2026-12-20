@@ -167,6 +167,20 @@ the deployment from one tenant consuming it.
 **Evidence:** a test that exhausts a cap and receives the reset time, a second that proves the
 counters reset, and a stored object observed disappearing at its retention boundary.
 
+**Landed 2026-12-20.** The weighted counters, the `429` that names its reset instant, the
+four-render concurrency gate and the `Backoff` handling came in M4's own slices before `main` was
+protected; object retention in #18, per-tenant pacing in #31. Each evidence item is held by a
+test: `apps/mcp/tests/gate.test.ts` exhausts the cap and reads back `resetAt` and `Retry-After`,
+`packages/core/tests/usage.test.ts` starts a new day at zero with the old row still readable, and
+`apps/mcp/tests/retention.test.ts` pins expiry to the millisecond either side of the boundary and
+shows an expired copy deleted and re-fetched.
+
+One honest limit on the third: the bucket's `copies-expire-7-days` lifecycle rule has never been
+observed firing. R2 expiry is asynchronous and measured in days, so the seven-day promise is
+enforced by the read path and the disconnect path with the rule as a backstop that only a real
+aged object can demonstrate. `apps/mcp/docs/08-object-retention.md` holds the command that
+inspects it; running that against the bucket is the check, not the test suite.
+
 ## M5 — Hardening, then the free beta
 
 **Week 7, ending 2027-02-09.**
