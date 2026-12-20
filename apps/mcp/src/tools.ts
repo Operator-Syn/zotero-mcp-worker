@@ -27,7 +27,9 @@ import {
   createItems,
   destroyCollection,
   destroyItems,
+  generateWriteToken,
   implicitLibrary,
+  isValidWriteToken,
   type LibraryInfo,
   type LibraryTarget,
   listLibraries,
@@ -319,6 +321,25 @@ async function resolveWriteTarget(
   const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
   assertWriteAllowed(credential, library);
   return library;
+}
+
+/** The rule a caller's `write_token` must satisfy, stated once for the refusal and the schema. */
+const WRITE_TOKEN_RULE = 'exactly 32 hexadecimal characters (16 bytes)';
+
+/**
+ * A create's idempotency token: the caller's, validated, or a fresh random one
+ * for this call. Generated per call rather than derived from the draft, so two
+ * intentional creates of identical fields do not collide.
+ */
+function createToken(args: Record<string, unknown>): string {
+  const value = args.write_token;
+  if (value === undefined) return generateWriteToken();
+  if (!isValidWriteToken(value)) {
+    throw new Error(
+      `"write_token" must be ${WRITE_TOKEN_RULE}. Send the same token when retrying this create, or omit it and the server generates one for this call.`,
+    );
+  }
+  return value;
 }
 
 const isEmptyValue = (value: unknown): boolean =>
@@ -1444,12 +1465,19 @@ const createItem: ToolDefinition<WriteToolAnnotations> = {
   annotations: writeHints('Create Zotero items', false, false),
   description:
     `Create 1-${MAX_WRITE_BATCH} items in one batched request. Each item is { itemType, ...Zotero fields, creators?, tags?, collections? } ` +
-    '(fields may sit at the top level or inside a "fields" object). Not idempotent: calling twice creates duplicates. ' +
-    'Every created item is read back before it is reported; the result lists one key per created item.',
+    '(fields may sit at the top level or inside a "fields" object). A retry is safe only when it carries the same `write_token`: Zotero rejects ' +
+    'the replay, nothing is created, and the result says the item already exists. Omit `write_token` and the server generates one for this call, ' +
+    'so a client retry without it still duplicates. Every created item is read back before it is reported; the result lists one key per created item.',
   inputSchema: {
     type: 'object',
     properties: {
       library: LIBRARY_SCHEMA,
+      write_token: {
+        type: 'string',
+        pattern: '^[0-9a-fA-F]{32}$',
+        description:
+          'Idempotency token: exactly 32 hex characters. Send the same value when retrying this call; a replay creates nothing and reports the item as already existing. Omit it and the server generates one for this call.',
+      },
       items: {
         type: 'array',
         minItems: 1,
@@ -1482,11 +1510,15 @@ const createItem: ToolDefinition<WriteToolAnnotations> = {
   async run(env, args, signal, access) {
     const credential = access ?? singleTenantAccess(env);
     assertWritesEnabled(env);
+    const writeToken = createToken(args);
     const drafts = requireObjectArray(args, 'items', MAX_WRITE_BATCH).map(parseDraft);
     const library = await resolveWriteTarget(env, credential, args, signal);
 
-    const outcome = await createItems(credential, library, drafts, signal);
+    const outcome = await createItems(credential, library, drafts, signal, { writeToken });
     const failures = outcome.failed.map((f) => `items[${f.index}]: ${f.message}`);
+    // A replayed token created nothing now and returned no key; saying otherwise
+    // would be a success claim the library cannot back up.
+    const alreadyApplied = outcome.alreadyApplied.map((a) => `items[${a.index}]: ${a.message}`);
     const draftOf = new Map(outcome.created.map((c) => [c.key, drafts[c.index] ?? {}]));
     const verified = await verifyWrites(
       credential,
@@ -1505,7 +1537,7 @@ const createItem: ToolDefinition<WriteToolAnnotations> = {
     return report(
       'Created',
       verified.ok.map((key) => `created ${key} (items[${indexOf.get(key)}])`),
-      [...failures, ...verified.failures],
+      [...failures, ...alreadyApplied, ...verified.failures],
     );
   },
 };
@@ -1700,11 +1732,18 @@ const createCollectionTool: ToolDefinition<WriteToolAnnotations> = {
   name: 'zotero_create_collection',
   title: 'Create a Zotero collection',
   annotations: writeHints('Create a Zotero collection', false, false),
-  description: 'Create a collection, optionally nested under parentCollection (a collection key). Returns the new key.',
+  description:
+    'Create a collection, optionally nested under parentCollection (a collection key). A retry is safe only with the same `write_token`: the replay creates nothing. Omit it and the server generates one for this call. Returns the new key.',
   inputSchema: {
     type: 'object',
     properties: {
       library: LIBRARY_SCHEMA,
+      write_token: {
+        type: 'string',
+        pattern: '^[0-9a-fA-F]{32}$',
+        description:
+          'Idempotency token: exactly 32 hex characters. Send the same value when retrying this call; a replay creates nothing. Omit it and the server generates one for this call.',
+      },
       name: { type: 'string', description: 'Collection name.' },
       parentCollection: {
         type: 'string',
@@ -1717,6 +1756,7 @@ const createCollectionTool: ToolDefinition<WriteToolAnnotations> = {
   async run(env, args, signal, access) {
     const credential = access ?? singleTenantAccess(env);
     assertWritesEnabled(env);
+    const writeToken = createToken(args);
     const name = requireString(args, 'name');
     const parentCollection = optionalString(args, 'parentCollection');
     const library = await resolveWriteTarget(env, credential, args, signal);
@@ -1726,6 +1766,7 @@ const createCollectionTool: ToolDefinition<WriteToolAnnotations> = {
       library,
       parentCollection ? { name, parentCollection } : { name },
       signal,
+      { writeToken },
     );
     const verified = await verifyWrites(
       credential,
