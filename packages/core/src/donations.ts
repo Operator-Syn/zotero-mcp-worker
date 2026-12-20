@@ -1,0 +1,167 @@
+/**
+ * D1 repository for donations (issue #64): the idempotency record for PayPal
+ * webhook deliveries, plus the invoice arithmetic that decides whether a paid
+ * event bought a full boost.
+ *
+ * Idempotency belongs to the schema, not to a read-then-write in this module:
+ * `event_id` is the primary key and `recordIfNew` is one `INSERT ... ON
+ * CONFLICT DO NOTHING`, so two deliveries of the same event cannot both see
+ * "not present yet". The caller inserts before the side effect and records the
+ * outcome after it.
+ *
+ * The invoice checks are pure and defensive. PayPal fires
+ * `INVOICING.INVOICE.PAID` for partial and pending payments too, and the money
+ * fields are decimal strings, so neither `status` alone nor `Number(value)` is
+ * allowed to decide a grant. `isFullyPaid` requires `status === 'PAID'`, a
+ * total, a paid amount, and paid >= total, compared as integers.
+ *
+ * Every statement is a constant with `?` placeholders and values arrive only
+ * through `bind()`. The clock, like everywhere else in this package, is the
+ * caller's argument.
+ */
+
+export interface DonationEventInput {
+  eventType: string;
+  /** The tenant the delivery names, or null when it names none this database knows. */
+  tenantId: string | null;
+  /** PayPal's money string as delivered, or null when the event carries none. */
+  amount: string | null;
+  /** Epoch milliseconds, supplied by the caller. */
+  receivedAt: number;
+}
+
+/** What the endpoint did with a first delivery. */
+export type DonationOutcome = 'granted' | `refused:${string}` | `ignored:${string}`;
+
+export const DONATION_SQL = {
+  insertEvent:
+    'INSERT INTO donation_events (event_id, event_type, tenant_id, amount, received_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING',
+  recordOutcome: 'UPDATE donation_events SET outcome = ? WHERE event_id = ?',
+} as const;
+
+export class DonationRepository {
+  constructor(private readonly db: D1Database) {}
+
+  /**
+   * Insert the delivery, returning true only when this call created the row.
+   * False is a replay: another delivery of the same event already owns it.
+   */
+  async recordIfNew(eventId: string, event: DonationEventInput): Promise<boolean> {
+    const result = await this.db
+      .prepare(DONATION_SQL.insertEvent)
+      .bind(eventId, event.eventType, event.tenantId, event.amount, event.receivedAt)
+      .run();
+    return result.meta.changes === 1;
+  }
+
+  async outcome(eventId: string, outcome: DonationOutcome): Promise<void> {
+    await this.db.prepare(DONATION_SQL.recordOutcome).bind(outcome, eventId).run();
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * A PayPal money value as an integer in millionths. The schema says a decimal
+ * string; anything else is absent rather than zero, because "unknown" and
+ * "nothing paid" must not grant the same boost.
+ */
+const MONEY = /^(\d+)(?:\.(\d+))?$/;
+
+function minorUnits(value: unknown): bigint | null {
+  if (typeof value !== 'string') return null;
+  const match = MONEY.exec(value.trim());
+  if (match?.[1] === undefined) return null;
+  const fraction = (match[2] ?? '').padEnd(6, '0').slice(0, 6);
+  return BigInt(match[1]) * 1_000_000n + BigInt(fraction);
+}
+
+function moneyMinor(value: unknown): bigint | null {
+  const money = asRecord(value);
+  return money === null ? null : minorUnits(money.value);
+}
+
+function moneyText(value: unknown): string | null {
+  const money = asRecord(value);
+  const text = money?.value;
+  return typeof text === 'string' && minorUnits(text) !== null ? text : null;
+}
+
+/** Format millionths without trailing zeroes, for a summed payment array. */
+function formatMinor(value: bigint): string {
+  const negative = value < 0n;
+  const absolute = negative ? -value : value;
+  const units = absolute / 1_000_000n;
+  const fraction = (absolute % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return `${negative ? '-' : ''}${units}${fraction === '' ? '' : `.${fraction}`}`;
+}
+
+/**
+ * The amount paid, in millionths. Invoicing v2 returns `payments` as an object
+ * with `paid_amount`; the webhook sample returns it as an array of payments,
+ * each with an amount. A missing or unparseable field is null, never zero.
+ */
+function paidMinor(resource: Record<string, unknown>): bigint | null {
+  const payments = resource.payments;
+  if (Array.isArray(payments)) {
+    let total = 0n;
+    for (const payment of payments) {
+      const amount = moneyMinor(asRecord(payment)?.amount);
+      if (amount === null) return null;
+      total += amount;
+    }
+    return total;
+  }
+  const paymentsRecord = asRecord(payments);
+  return paymentsRecord === null ? null : moneyMinor(paymentsRecord.paid_amount);
+}
+
+/** The invoice total, in millionths. `amount` is the summary; the effective total is the fallback. */
+function totalMinor(resource: Record<string, unknown>): bigint | null {
+  return moneyMinor(resource.amount) ?? moneyMinor(resource.effective_invoice_total);
+}
+
+/** Whether this invoice represents a completed payment, not merely a PAID-labelled partial one. */
+export function isFullyPaid(invoiceResource: unknown): boolean {
+  const resource = asRecord(invoiceResource);
+  if (resource === null || resource.status !== 'PAID') return false;
+  const total = totalMinor(resource);
+  const paid = paidMinor(resource);
+  return total !== null && paid !== null && total >= 0n && paid >= total;
+}
+
+/** The donation's amount as PayPal wrote it: what was paid when known, otherwise the invoice total. */
+export function invoiceAmount(invoiceResource: unknown): string | null {
+  const resource = asRecord(invoiceResource);
+  if (resource === null) return null;
+
+  const payments = resource.payments;
+  if (Array.isArray(payments)) {
+    if (payments.length === 1) {
+      const single = moneyText(asRecord(payments[0])?.amount);
+      if (single !== null) return single;
+    }
+    const paid = paidMinor(resource);
+    if (paid !== null && paid > 0n) return formatMinor(paid);
+  } else {
+    const paid = moneyText(asRecord(payments)?.paid_amount);
+    if (paid !== null) return paid;
+  }
+
+  return moneyText(resource.amount) ?? moneyText(resource.effective_invoice_total);
+}
+
+/** The tenant named by the invoice's `custom_id`, which the checkout set at creation. */
+export function invoiceTenantId(invoiceResource: unknown): string | null {
+  const resource = asRecord(invoiceResource);
+  if (resource === null) return null;
+
+  const direct = resource.custom_id;
+  if (typeof direct === 'string' && direct !== '') return direct;
+  const nested = asRecord(resource.detail)?.custom_id;
+  return typeof nested === 'string' && nested !== '' ? nested : null;
+}

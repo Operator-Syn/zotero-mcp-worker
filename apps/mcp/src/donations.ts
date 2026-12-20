@@ -1,0 +1,231 @@
+/**
+ * PayPal donations: `POST /paypal/webhook`, the only unauthenticated route
+ * that grants a paid benefit.
+ *
+ * The route verifies every delivery with PayPal's own postback before it looks
+ * at a single field of the event: the signature headers are required, the raw
+ * body is read once and parsed once, and that parsed object is what the
+ * `/v1/notifications/verify-webhook-signature` call receives. Only
+ * `verification_status === 'SUCCESS'` continues. Everything after that answers
+ * `200`, including ignored events and refusals, because PayPal retries a
+ * non-2xx delivery up to 25 times over three days; a `400` is reserved for a
+ * delivery that failed verification or is not a webhook event at all.
+ *
+ * Idempotency is the database's: `recordIfNew` inserts PayPal's event id before
+ * the boost is extended, and a replay returns immediately. The invoice's
+ * `custom_id` names the tenant, and a `PAID` event grants only when the invoice
+ * is actually fully paid — PayPal fires `PAID` for partial and pending
+ * payments too.
+ */
+
+import {
+  type AuditAction,
+  AuditRepository,
+  type DonationOutcome,
+  DonationRepository,
+  invoiceAmount,
+  invoiceTenantId,
+  isFullyPaid,
+  TenantsRepository,
+} from '@zmcp/core';
+
+const PAYPAL_PAID = 'INVOICING.INVOICE.PAID';
+const PAYPAL_REFUNDED = 'INVOICING.INVOICE.REFUNDED';
+
+const SIGNATURE_HEADERS = [
+  'paypal-transmission-id',
+  'paypal-transmission-time',
+  'paypal-transmission-sig',
+  'paypal-cert-url',
+  'paypal-auth-algo',
+] as const;
+
+interface SignatureHeaders {
+  transmissionId: string;
+  transmissionTime: string;
+  transmissionSig: string;
+  certUrl: string;
+  authAlgo: string;
+}
+
+function json(body: unknown, status = 200): Response {
+  return Response.json(body, { status });
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function signatureHeaders(request: Request): SignatureHeaders | null {
+  const values = SIGNATURE_HEADERS.map((name) => request.headers.get(name));
+  if (values.some((value) => value === null || value === '')) return null;
+  const [transmissionId, transmissionTime, transmissionSig, certUrl, authAlgo] = values as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  return { transmissionId, transmissionTime, transmissionSig, certUrl, authAlgo };
+}
+
+/**
+ * PayPal's OAuth2 client-credentials token. The credential is sent in the
+ * Authorization header, never in the URL or the body.
+ */
+async function paypalAccessToken(env: Env, base: string): Promise<string> {
+  const response = await fetch(`${base}/v1/oauth2/token`, {
+    method: 'POST',
+    headers: {
+      authorization: `Basic ${btoa(`${env.PAYPAL_CLIENT_ID}:${env.PAYPAL_CLIENT_SECRET}`)}`,
+      'content-type': 'application/x-www-form-urlencoded',
+    },
+    body: 'grant_type=client_credentials',
+  });
+  if (!response.ok) throw new Error(`paypal token request failed: ${response.status}`);
+  const body = asRecord(await response.json());
+  const token = body?.access_token;
+  if (typeof token !== 'string' || token === '') throw new Error('paypal token response carried no access_token');
+  return token;
+}
+
+async function verifyPaypalEvent(
+  env: Env,
+  headers: SignatureHeaders,
+  event: Record<string, unknown>,
+): Promise<boolean> {
+  const base = env.PAYPAL_API_BASE.replace(/\/+$/, '');
+  const token = await paypalAccessToken(env, base);
+  const response = await fetch(`${base}/v1/notifications/verify-webhook-signature`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      auth_algo: headers.authAlgo,
+      cert_url: headers.certUrl,
+      transmission_id: headers.transmissionId,
+      transmission_sig: headers.transmissionSig,
+      transmission_time: headers.transmissionTime,
+      webhook_id: env.PAYPAL_WEBHOOK_ID,
+      webhook_event: event,
+    }),
+  });
+  if (!response.ok) return false;
+  const body = asRecord(await response.json());
+  return body?.verification_status === 'SUCCESS';
+}
+
+async function recordOutcome(repo: DonationRepository, eventId: string, outcome: DonationOutcome): Promise<void> {
+  try {
+    await repo.outcome(eventId, outcome);
+  } catch (failure) {
+    console.error(`donations: could not record outcome ${outcome} for ${eventId}`, failure);
+  }
+}
+
+/**
+ * Record the tenant-level action. The boost is already extended, so a failed
+ * audit write is logged and the `200` stands; failing the response would not
+ * undo the grant and would invite a retry that grants nothing.
+ */
+async function auditDonation(
+  env: Env,
+  tenantId: string,
+  action: Extract<AuditAction, 'donation_received' | 'donation_refunded'>,
+  eventId: string,
+  amount: string | null,
+  at: number,
+): Promise<void> {
+  try {
+    await new AuditRepository(env.DB).record({
+      tenantId,
+      actorKind: 'system',
+      actorId: null,
+      action,
+      field: 'donation',
+      eventId,
+      amount,
+      at,
+    });
+  } catch (failure) {
+    console.error(`audit: could not record ${action}`, failure);
+  }
+}
+
+export async function handleDonationWebhook(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: { Allow: 'POST', 'Content-Type': 'application/json' },
+    });
+  }
+
+  const headers = signatureHeaders(request);
+  if (headers === null) return json({ error: 'missing_signature' }, 400);
+
+  let event: Record<string, unknown>;
+  try {
+    const parsed = asRecord(JSON.parse(await request.text()));
+    if (parsed === null) return json({ error: 'malformed_event' }, 400);
+    event = parsed;
+  } catch {
+    return json({ error: 'malformed_event' }, 400);
+  }
+
+  try {
+    if (!(await verifyPaypalEvent(env, headers, event))) return json({ error: 'unverified' }, 400);
+  } catch (failure) {
+    console.error('donations: could not verify a PayPal delivery', failure);
+    return json({ error: 'unverified' }, 400);
+  }
+
+  const eventId = event.id;
+  const eventType = event.event_type;
+  if (typeof eventId !== 'string' || eventId === '' || typeof eventType !== 'string') {
+    return json({ error: 'malformed_event' }, 400);
+  }
+
+  const resource = asRecord(event.resource);
+  const namedTenant = resource === null ? null : invoiceTenantId(resource);
+  const tenant = namedTenant === null ? null : await new TenantsRepository(env.DB).getTenant(namedTenant);
+  const amount = resource === null ? null : invoiceAmount(resource);
+  const receivedAt = Date.now();
+
+  const donations = new DonationRepository(env.DB);
+  const first = await donations.recordIfNew(eventId, {
+    eventType,
+    tenantId: tenant?.id ?? null,
+    amount,
+    receivedAt,
+  });
+  if (!first) return json({ received: true });
+
+  if (eventType === PAYPAL_PAID) {
+    if (namedTenant === null) {
+      await recordOutcome(donations, eventId, 'ignored:missing_custom_id');
+    } else if (tenant === null) {
+      await recordOutcome(donations, eventId, 'refused:unknown_tenant');
+    } else if (resource === null || !isFullyPaid(resource)) {
+      await recordOutcome(donations, eventId, 'refused:not_fully_paid');
+    } else {
+      await new TenantsRepository(env.DB).recordBoost(tenant.id, new Date(receivedAt));
+      await auditDonation(env, tenant.id, 'donation_received', eventId, amount, receivedAt);
+      await recordOutcome(donations, eventId, 'granted');
+    }
+    return json({ received: true });
+  }
+
+  if (eventType === PAYPAL_REFUNDED) {
+    if (tenant === null) {
+      await recordOutcome(donations, eventId, 'ignored:unknown_tenant');
+    } else {
+      await auditDonation(env, tenant.id, 'donation_refunded', eventId, amount, receivedAt);
+      await recordOutcome(donations, eventId, 'ignored:refund');
+    }
+    return json({ received: true });
+  }
+
+  await recordOutcome(donations, eventId, 'ignored:unsupported_event');
+  return json({ received: true });
+}

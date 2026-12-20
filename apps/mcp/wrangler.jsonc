@@ -8,6 +8,9 @@
  *   for a local TENANCY_MODE=off run, in .dev.vars)
  *   wrangler secret put RENDER_TOKEN      (the page renderer's shared secret)
  *   wrangler secret put ZOTERO_KEYRING    (JSON object: key version -> base64 32-byte secret)
+ *   wrangler secret put PAYPAL_CLIENT_ID
+ *   wrangler secret put PAYPAL_CLIENT_SECRET
+ *   wrangler secret put PAYPAL_WEBHOOK_ID (the webhook registered for /paypal/webhook)
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
@@ -108,12 +111,25 @@
     // per call. Rendering nothing is a working state — the tool says so and
     // points at zotero_download_pdf — but the URL must be right or every render
     // refuses for a reason that is not the caller's.
-    "RENDER_URL": "https://pdf-render.yashindo.syn-forge.com"
+    "RENDER_URL": "https://pdf-render.yashindo.syn-forge.com",
+    // PayPal's live API. `POST /paypal/webhook` verifies every delivery with
+    // `/v1/notifications/verify-webhook-signature` on this base; the sandbox
+    // base is `https://api-m.sandbox.paypal.com`, and a test overrides it.
+    "PAYPAL_API_BASE": "https://api-m.paypal.com"
   },
   "secrets": {
     // RENDER_TOKEN is the renderer's shared secret (`X-Render-Token`), issued by
     // the renderer's deployment. It is not a Zotero credential and is never
-    // logged or returned.
-    "required": ["ZOTERO_API_KEY", "RENDER_TOKEN", "ZOTERO_KEYRING"]
+    // logged or returned. The PayPal triple is the webhook's verification
+    // credential: client id/secret mint the OAuth2 token, webhook id binds the
+    // postback to this endpoint.
+    "required": [
+      "ZOTERO_API_KEY",
+      "RENDER_TOKEN",
+      "ZOTERO_KEYRING",
+      "PAYPAL_CLIENT_ID",
+      "PAYPAL_CLIENT_SECRET",
+      "PAYPAL_WEBHOOK_ID"
+    ]
   }
 }

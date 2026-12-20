@@ -4,13 +4,15 @@ import {
   AUDIT_FIELDS,
   AUDIT_SQL,
   type AuditAction,
+  type AuditField,
   AuditRepository,
   TenantsRepository,
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migrationSql from '../migrations/0001_tenants.sql?raw';
 import boostMigrationSql from '../migrations/0003_tenant_boost.sql?raw';
-import auditMigrationSql from '../migrations/0007_audit_events.sql?raw';
+import auditMigration0007Sql from '../migrations/0007_audit_events.sql?raw';
+import auditMigrationSql from '../migrations/0008_donations.sql?raw';
 
 /**
  * Issue #25: the audit of tenant-level actions. The vocabulary is enumerated in
@@ -22,6 +24,12 @@ import auditMigrationSql from '../migrations/0007_audit_events.sql?raw';
 const db = env.DB;
 const TENANT_A = 'tenant-a';
 const TENANT_B = 'tenant-b';
+const FIELD_BY_ACTION: Record<AuditAction, AuditField> = {
+  connect: 'credential',
+  disconnect: 'credential',
+  donation_received: 'donation',
+  donation_refunded: 'donation',
+};
 
 function migrationStatements(sql: string): string[] {
   return sql
@@ -44,6 +52,7 @@ async function applySchema(): Promise<void> {
   const statements = [
     ...migrationStatements(migrationSql),
     ...migrationStatements(boostMigrationSql),
+    ...migrationStatements(auditMigration0007Sql),
     ...migrationStatements(auditMigrationSql),
   ];
   await db.batch(statements.map((statement) => db.prepare(statement)));
@@ -51,6 +60,7 @@ async function applySchema(): Promise<void> {
 
 async function dropSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS donation_events'),
     db.prepare('DROP TABLE IF EXISTS audit_events'),
     db.prepare('DROP TABLE IF EXISTS usage_rate'),
     db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
@@ -85,17 +95,20 @@ describe('audit vocabulary', () => {
   it('refuses an action outside the vocabulary at the database', async () => {
     const insert = db
       .prepare(AUDIT_SQL.insertAuditEvent)
-      .bind(TENANT_A, 'account', '1', 'library_read', 'credential', 1);
+      .bind(TENANT_A, 'account', '1', 'library_read', 'credential', null, null, 1);
     await expect(insert.run()).rejects.toThrow();
     await expect(new AuditRepository(db).listForTenant(TENANT_A)).resolves.toEqual([]);
   });
 
   it('refuses a field outside the vocabulary and an account actor with no id', async () => {
     await expect(
-      db.prepare(AUDIT_SQL.insertAuditEvent).bind(TENANT_A, 'account', '1', 'connect', 'items', 1).run(),
+      db.prepare(AUDIT_SQL.insertAuditEvent).bind(TENANT_A, 'account', '1', 'connect', 'items', null, null, 1).run(),
     ).rejects.toThrow();
     await expect(
-      db.prepare(AUDIT_SQL.insertAuditEvent).bind(TENANT_A, 'account', null, 'connect', 'credential', 1).run(),
+      db
+        .prepare(AUDIT_SQL.insertAuditEvent)
+        .bind(TENANT_A, 'account', null, 'connect', 'credential', null, null, 1)
+        .run(),
     ).rejects.toThrow();
   });
 });
@@ -108,11 +121,20 @@ describe('audit repository', () => {
       actorKind: 'operator',
       actorId: 'op-1',
       action,
-      field: 'status',
+      field: FIELD_BY_ACTION[action],
       at: 1_700_000_000_123,
     });
     await expect(repo.listForTenant(TENANT_A)).resolves.toEqual([
-      { tenantId: TENANT_A, actorKind: 'operator', actorId: 'op-1', action, field: 'status', at: 1_700_000_000_123 },
+      {
+        tenantId: TENANT_A,
+        actorKind: 'operator',
+        actorId: 'op-1',
+        action,
+        field: FIELD_BY_ACTION[action],
+        eventId: null,
+        amount: null,
+        at: 1_700_000_000_123,
+      },
     ]);
   });
 
@@ -122,12 +144,19 @@ describe('audit repository', () => {
       tenantId: TENANT_A,
       actorKind: 'system',
       actorId: null,
-      action: 'suspended',
-      field: 'status',
+      action: 'donation_received',
+      field: 'donation',
+      eventId: 'WH-EVENT-1',
+      amount: '10.00',
       at: 5,
     });
     const [event] = await repo.listForTenant(TENANT_A);
-    expect(event).toMatchObject({ actorKind: 'system', actorId: null });
+    expect(event).toMatchObject({
+      actorKind: 'system',
+      actorId: null,
+      eventId: 'WH-EVENT-1',
+      amount: '10.00',
+    });
   });
 
   it('lists one tenant only, ordered by instant then insertion', async () => {
@@ -136,12 +165,12 @@ describe('audit repository', () => {
     await repo.record({ ...base, tenantId: TENANT_A, action: 'disconnect', at: 300 });
     await repo.record({ ...base, tenantId: TENANT_B, action: 'connect', at: 150 });
     await repo.record({ ...base, tenantId: TENANT_A, action: 'connect', at: 100 });
-    await repo.record({ ...base, tenantId: TENANT_A, action: 'key_rotation', at: 100 });
+    await repo.record({ ...base, field: 'donation', tenantId: TENANT_A, action: 'donation_refunded', at: 100 });
 
     const events = await repo.listForTenant(TENANT_A);
     expect(events.map((event) => [event.action, event.at])).toEqual([
       ['connect', 100],
-      ['key_rotation', 100],
+      ['donation_refunded', 100],
       ['disconnect', 300],
     ]);
     expect(events.every((event) => event.tenantId === TENANT_A)).toBe(true);

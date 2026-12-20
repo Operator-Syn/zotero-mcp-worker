@@ -71,12 +71,20 @@ The new boundary is the later of the existing boundary and `now`, plus thirty
 days. A live boost is extended from its end, so repeat donations **accumulate**
 and nobody loses what they already had; an absent or expired boost starts from
 now. It returns the new instant, and throws for an unknown tenant rather than
-recording nothing. Until a payment provider exists, the operator records a
-donation by calling `recordBoost`; there is no checkout, webhook or route.
+recording nothing.
+
+The caller is now `apps/mcp/src/donations.ts`: a verified
+`INVOICING.INVOICE.PAID` for a fully paid invoice resolves the tenant from the
+invoice's `custom_id` and calls `recordBoost`. The webhook's idempotency record
+(`donation_events`, migration `0008`) is inserted before this call, so a retry
+cannot extend the boost twice. A refund writes an audit row and deliberately
+does **not** shorten `boost_until`.
 
 ## Tests
 
 `packages/core/tests/usage.test.ts` "donation boost" covers the limits, the
 boundary, the doubled cap and bucket, and the three `recordBoost` cases;
 `apps/mcp/tests/gate.test.ts` "the donation boost at the gate" covers the `429
-daily_cap` at the doubled cap and the unboosted tenant at the base.
+daily_cap` at the doubled cap and the unboosted tenant at the base. The webhook
+and its record are `apps/mcp/tests/donations.test.ts` and
+`packages/core/tests/donations.test.ts`.
