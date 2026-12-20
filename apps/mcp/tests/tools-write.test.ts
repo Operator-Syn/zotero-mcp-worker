@@ -281,6 +281,54 @@ describe('create', () => {
     expect(message).toContain('1 succeeded, 1 failed');
     expect(message).toContain("items[1]: 'bogus' is not a valid item type");
   });
+
+  it('sends a fresh 32-hex write token on each create, so two identical calls do not collide', async () => {
+    let posts = 0;
+    stubFetch((call) => {
+      if (call.method === 'POST') {
+        posts += 1;
+        return Response.json({ success: { '0': `NEWKEY0${posts}` }, failed: {} });
+      }
+      return list(item(call.url.searchParams.get('itemKey') ?? '', { itemType: 'book', title: 'T' }));
+    });
+    await run('zotero_create_item', { items: [{ itemType: 'book', title: 'T' }] });
+    await run('zotero_create_item', { items: [{ itemType: 'book', title: 'T' }] });
+    const tokens = calls.filter((c) => c.method === 'POST').map((c) => c.headers.get('Zotero-Write-Token'));
+    expect(tokens).toHaveLength(2);
+    for (const token of tokens) expect(token).toMatch(/^[0-9a-f]{32}$/);
+    expect(tokens[0]).not.toBe(tokens[1]);
+  });
+
+  it('uses a caller-supplied write token verbatim', async () => {
+    stubFetch((call) =>
+      call.method === 'POST'
+        ? Response.json({ success: { '0': 'NEWKEY01' }, failed: {} })
+        : list(item('NEWKEY01', { itemType: 'book', title: 'T' })),
+    );
+    await run('zotero_create_item', {
+      items: [{ itemType: 'book', title: 'T' }],
+      write_token: '0123456789abcdef0123456789abcdef',
+    });
+    expect(calls.find((c) => c.method === 'POST')?.headers.get('Zotero-Write-Token')).toBe(
+      '0123456789abcdef0123456789abcdef',
+    );
+  });
+
+  it('reports a replayed write token as already applied, with no key and no read-back', async () => {
+    stubFetch(() => new Response('Write token already used', { status: 412 }));
+    const message = await rejection(
+      run('zotero_create_item', {
+        items: [{ itemType: 'book', title: 'T' }],
+        write_token: '0123456789abcdef0123456789abcdef',
+      }),
+    );
+    expect(message).toContain('0 succeeded, 1 failed');
+    expect(message).toContain('items[0]');
+    expect(message).toContain('already exists');
+    expect(message).toContain('search the library');
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(calls.filter((c) => isReadBack(c))).toHaveLength(0);
+  });
 });
 
 describe('update', () => {
@@ -456,6 +504,24 @@ describe('argument validation (no request is ever made)', () => {
     ['create: item not an object', 'zotero_create_item', { items: ['book'] }, 'must be an object'],
     ['create: missing itemType', 'zotero_create_item', { items: [{ title: 'x' }] }, 'itemType'],
     ['create: tags not an array', 'zotero_create_item', { items: [{ itemType: 'book', tags: 'x' }] }, 'tags'],
+    [
+      'create: write_token too short',
+      'zotero_create_item',
+      { items: [{ itemType: 'book' }], write_token: 'a'.repeat(31) },
+      '32 hexadecimal',
+    ],
+    [
+      'create: write_token not hex',
+      'zotero_create_item',
+      { items: [{ itemType: 'book' }], write_token: 'z'.repeat(32) },
+      '32 hexadecimal',
+    ],
+    [
+      'create collection: write_token malformed',
+      'zotero_create_collection',
+      { name: 'x', write_token: 'not-a-token' },
+      '32 hexadecimal',
+    ],
     [
       'update: 51 items',
       'zotero_update_item',

@@ -109,6 +109,28 @@ describe('zsend', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('does not retry a create whose write token Zotero answers with 412, and reports it as already applied', async () => {
+    stubFetch(() => text(412, 'Write token already used'));
+    const outcome = await createItems(env, lib, [{ itemType: 'book' }], undefined, {
+      writeToken: '0123456789abcdef0123456789abcdef',
+    });
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect(calls.filter((c) => c.method === 'GET')).toHaveLength(0);
+    expect(outcome.created).toEqual([]);
+    expect(outcome.failed).toEqual([]);
+    expect(outcome.alreadyApplied).toEqual([{ index: 0, message: expect.stringMatching(/already exists/) }]);
+    expect(outcome.alreadyApplied[0]?.message).toMatch(/search the library/);
+  });
+
+  it('never sends a write token beside If-Unmodified-Since-Version', async () => {
+    stubFetch(() => noContent());
+    await zsend(env, lib, 'PATCH', '/items/AAAA', { title: 'x' }, 7, undefined, {
+      writeToken: '0123456789abcdef0123456789abcdef',
+    });
+    expect(calls[0]?.headers.get('If-Unmodified-Since-Version')).toBe('7');
+    expect(calls[0]?.headers.get('Zotero-Write-Token')).toBeNull();
+  });
+
   it('surfaces a pinned-version 412 as a conflict instead of overwriting the other edit', async () => {
     stubFetch((call) => (call.method === 'GET' ? versionOf(9) : text(412, 'stale')));
     await expect(
@@ -199,6 +221,26 @@ describe('high-level operations', () => {
     expect(result.created).toHaveLength(100);
     expect(result.created.map((c) => c.index)).toEqual(Array.from({ length: 100 }, (_, i) => i));
     expect(result.failed).toEqual([]);
+  });
+
+  it('gives each POST of a multi-request create its own token, so the second is not rejected as a replay', async () => {
+    stubFetch((call) => {
+      const body = call.body as unknown[];
+      const success: Record<string, string> = {};
+      body.forEach((_, i) => {
+        success[String(i)] = `K${i}`;
+      });
+      return Response.json({ success, failed: {} });
+    });
+    const token = '0123456789abcdef0123456789abcdef';
+    const drafts = Array.from({ length: 100 }, () => ({ itemType: 'book' }));
+    const outcome = await createItems(env, lib, drafts, undefined, { writeToken: token });
+    const tokens = calls.map((c) => c.headers.get('Zotero-Write-Token'));
+    expect(tokens).toHaveLength(2);
+    expect(tokens[0]).toBe(token);
+    expect(tokens[1]).toMatch(/^[0-9a-f]{32}$/);
+    expect(tokens[1]).not.toBe(token);
+    expect(outcome.created).toHaveLength(100);
   });
 
   it('reports per-object create failures with global indexes', async () => {
