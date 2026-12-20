@@ -29,6 +29,7 @@ import {
   withDashboardCors,
 } from '@zmcp/core';
 import { parseKeyring } from './principal';
+import { deleteTenantCopies, tenantNamespace } from './retention';
 
 const ZOTERO_API = 'https://api.zotero.org';
 const ZOTERO_API_VERSION = '3';
@@ -486,6 +487,15 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
 
   const tenant = await tenantForAccount(env.DB, accountId);
   if (tenant !== null) {
+    // Copies first: if the bucket refuses, the credential survives so the
+    // customer still has a working account and can retry, rather than losing
+    // the pointer to objects that were never deleted.
+    try {
+      await deleteTenantCopies(env, tenantNamespace(tenant.id));
+    } catch (error) {
+      console.error('disconnect: could not delete stored copies', error);
+      return json({ error: 'Could not delete the stored copies. Nothing was disconnected; try again.' }, 502);
+    }
     await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenant.id).run();
   }
 
