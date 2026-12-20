@@ -205,8 +205,7 @@ export function SafetyDemo() {
               )}
             </div>
 
-            <div className="mt-4 flex items-center justify-between gap-4">
-              <p className="text-[0.72rem] uppercase tracking-[0.2em] text-ink-soft">Sample items, nothing is real</p>
+            <div className="mt-4 flex items-center justify-end gap-4">
               <button
                 type="button"
                 onClick={() => dispatch({ type: 'reset', items: SAFETY_ITEMS })}
