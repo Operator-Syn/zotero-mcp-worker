@@ -1,0 +1,12 @@
+# Copy to apps/auth/.dev.vars for `wrangler dev`. Never commit the real file.
+#
+# A Google OAuth 2.0 client (Web application). Create it at
+# https://console.cloud.google.com/apis/credentials and add the callback URI
+# http://127.0.0.1:8788/auth/google/callback for local development.
+GOOGLE_CLIENT_ID=replace-with-a-google-oauth-client-id
+GOOGLE_CLIENT_SECRET=replace-with-a-google-oauth-client-secret
+
+# The issuer this Worker advertises. The production var is
+# https://auth.syn-forge.com; a local worker names its own origin, which is also
+# the base of the redirect URI Google must have registered.
+ISSUER=http://127.0.0.1:8788

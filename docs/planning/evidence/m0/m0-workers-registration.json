@@ -1,0 +1,117 @@
+{
+  "measured_at": "2026-12-20T02:14:29Z",
+  "library": {
+    "name": "@cloudflare/workers-oauth-provider",
+    "version": "1.5.0",
+    "tarball_sha256": "5d52acbb06ec65b2996ed9668e872216a08f728afadb4d9ba18302981d50428c",
+    "installed_package_json_sha256": "5615cafa48dd36691eb196d8803122a678ef9eca160b1387091acb87dbfc06b6",
+    "resolved_with": "bun 1.5.0",
+    "runtime": "wrangler 4.176.0 local (workerd), node v26.15.1 host"
+  },
+  "dynamic_client_registration": {
+    "enabled_by": "clientRegistrationEndpoint: '/oauth/register'",
+    "request": {
+      "redirect_uris": [
+        "https://client.example.invalid/cb"
+      ],
+      "token_endpoint_auth_method": "none",
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "response_types": [
+        "code"
+      ],
+      "client_name": "m0-workers-spike",
+      "scope": "zotero.read"
+    },
+    "status": 201,
+    "response": {
+      "client_id": "L8AJZiqMXtujuBlh",
+      "redirect_uris": [
+        "https://client.example.invalid/cb"
+      ],
+      "client_name": "m0-workers-spike",
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "response_types": [
+        "code"
+      ],
+      "token_endpoint_auth_method": "none",
+      "client_id_issued_at": 1797732573
+    },
+    "observation": "public client, token_endpoint_auth_method none, no client_secret in the response; PKCE is therefore the only client authentication"
+  },
+  "dynamic_client_registration_disabled": {
+    "config": "OAuthAuthorizationServer without clientRegistrationEndpoint",
+    "discovery_has_registration_endpoint": false,
+    "post_registration_request": {
+      "status_line": "HTTP/1.1 404 Not Found",
+      "body": ""
+    },
+    "observation": "the endpoint is not advertised and not routed; nothing is rejected with an OAuth error because there is no endpoint to reject at"
+  },
+  "pre_registered_client": {
+    "enabled_by": "OAuthHelpers.createClient({ redirectUris, tokenEndpointAuthMethod, clientName, scope }) from application code",
+    "seed_response_keys": [
+      "clientId",
+      "redirectUris",
+      "clientName",
+      "grantTypes",
+      "responseTypes",
+      "registrationDate",
+      "tokenEndpointAuthMethod"
+    ],
+    "seed_status": 200,
+    "flow": "authorize + token completed (see m0-workers-token-exchange.json, step token:pre-registered)"
+  },
+  "client_id_metadata_document_disabled": {
+    "required_settings_absent": [
+      "clientIdMetadataDocumentEnabled: true",
+      "compatibility_flags: [\"global_fetch_strictly_public\"]"
+    ],
+    "discovery_field": {
+      "client_id_metadata_document_supported": false
+    },
+    "authorize_with_https_client_id": {
+      "step": "cimd-flag-off",
+      "client_id": "https://client.example.invalid/oauth/client.json",
+      "status": 400,
+      "body": "{\"error\":\"invalid_request\",\"error_description\":\"Invalid client_id\"}",
+      "location": null
+    },
+    "observation": "with the flag off an https client_id is just an unknown client: invalid_request \"Invalid client_id\", identical to any other unregistered client id"
+  },
+  "client_id_metadata_document_enabled": {
+    "required_settings": [
+      "clientIdMetadataDocumentEnabled: true",
+      "compatibility_flags: [\"global_fetch_strictly_public\"]",
+      "compatibility_date >= 2024-11-11"
+    ],
+    "discovery_fields": {
+      "client_id_metadata_document_supported": true,
+      "token_endpoint_auth_methods_supported": [
+        "client_secret_basic",
+        "client_secret_post",
+        "none",
+        "private_key_jwt"
+      ],
+      "token_endpoint_auth_signing_alg_values_supported": [
+        "RS256",
+        "ES256"
+      ]
+    },
+    "authorize_with_https_client_id": {
+      "status_line": "HTTP/1.1 500 ",
+      "body_first_lines": [
+        "",
+        "CimdFetchError: CIMD fetch failed for https://127.0.0.1:9/oauth/client.json: Network connection lost.",
+        "    at OAuthProviderImpl.getClient (file:///home/yashindo/.hermes/cache/scratch/m0-workers-provider/harness/node_modules/@cloudflare/workers-oauth-provider/dist/oauth-provider.js:5200:11)",
+        "    at async OAuthHelpersImpl.lookupClient (file:///home/yashindo/.hermes/cache/scratch/m0-workers-provider/harness/node_modules/@cloudflare/workers-oauth-provider/dist/oauth-provider.js:6101:18)"
+      ],
+      "observation": "the provider attempted the metadata fetch and raised CimdFetchError (https://127.0.0.1:9 is a closed loopback TLS port). A document hosted on a reachable https origin was not exercised: this run is loopback-only and nothing left the machine."
+    }
+  }
+}

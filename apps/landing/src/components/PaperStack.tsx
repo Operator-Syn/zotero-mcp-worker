@@ -4,7 +4,6 @@ import { environmentFrom, PENDING, readNavigatorHints, type StackView } from '~/
 import { whyNot3d } from '~/lib/stack';
 import type { SceneHandle } from '~/three/scene';
 
-const IDLE_TIMEOUT_MS = 2000;
 /** Fixed behind the page: the desk is painted by <html> (app.css), so z-index -1 sits above it and below the content. */
 const LIVE = 'pointer-events-none fixed inset-0 -z-10 h-lvh [&_canvas]:block';
 
@@ -14,24 +13,14 @@ async function loadScene(): Promise<typeof import('~/three/scene') | null> {
   return import('~/three/scene');
 }
 
-/** Cached: a probe context is made once, then released, so toggling motion never piles up contexts. */
-let webgl2: boolean | null = null;
-function hasWebGL2(): boolean {
-  if (webgl2 !== null) return webgl2;
-  const probe = document.createElement('canvas');
-  const context = probe.getContext('webgl2');
-  webgl2 = context !== null;
-  context?.getExtension('WEBGL_lose_context')?.loseContext();
-  return webgl2;
-}
-
-function whenIdle(run: () => void): () => void {
-  if (typeof window.requestIdleCallback === 'function') {
-    const id = window.requestIdleCallback(run, { timeout: IDLE_TIMEOUT_MS });
-    return () => window.cancelIdleCallback(id);
-  }
-  const id = window.setTimeout(run, 200);
-  return () => window.clearTimeout(id);
+/**
+ * Whether the browser has WebGL2 at all, without making a context. Creating one to find out blocks the main thread until
+ * the GPU process answers, and at hydration time that is a page that is busy painting: measured at about 1.2 s inside
+ * the hydration commit, which delayed the whole page, not just the stack. The renderer makes the one real context; if
+ * the GPU refuses it, `startScene` throws or returns null and the stack is withheld as `load-failed`.
+ */
+function hasWebGL2Api(): boolean {
+  return typeof WebGL2RenderingContext === 'function';
 }
 
 /**
@@ -40,21 +29,22 @@ function whenIdle(run: () => void): () => void {
  * `data-paper-stack` says where it is; with `withheld` there is no canvas and the page is the plain page.
  */
 export function PaperStack() {
-  const { reduced } = useMotion();
+  const { reduced, ready } = useMotion();
   const host = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<StackView>(PENDING);
 
   useEffect(() => {
+    // The hydrating render assumes motion is on, so that it matches the server: deciding on that would fetch the scene
+    // for a visitor who has turned motion off. Wait for the real values.
+    if (!ready) return;
     let handle: SceneHandle | null = null;
     let working = false;
     let dead = false;
     let ticket = 0;
-    let cancelIdle: (() => void) | null = null;
+    const wide = window.matchMedia(`(min-width: ${MIN_VIEWPORT_WIDTH}px)`);
 
     const stop = () => {
       ticket += 1;
-      cancelIdle?.();
-      cancelIdle = null;
       working = false;
       handle?.stop();
       handle = null;
@@ -70,32 +60,39 @@ export function PaperStack() {
       working = true;
       ticket += 1;
       const mine = ticket;
-      setView(PENDING);
-      cancelIdle = whenIdle(() => {
-        cancelIdle = null;
-        setView({ status: 'loading' });
-        loadScene().then(
-          (scene) => {
-            if (mine !== ticket || scene === null || host.current === null) return;
-            working = false;
-            const started = scene.startScene(host.current, {
+      // Ask for the chunk the moment the decision is made. Waiting for the browser to go idle looked tidy, but this page
+      // never goes idle (the note bobs, strokes draw, sections reveal), so the request sat behind a two second timeout
+      // and the stack arrived about a second after everything else.
+      setView({ status: 'loading' });
+      loadScene().then(
+        (scene) => {
+          if (mine !== ticket || scene === null || host.current === null) return;
+          working = false;
+          let started: SceneHandle | null = null;
+          try {
+            started = scene.startScene(host.current, {
               onRunning: () => setView({ status: 'running' }),
               onIdle: () => setView({ status: 'idle' }),
               onLost: () => fail('context-lost'),
             });
-            if (started === null) fail('load-failed');
-            else handle = started;
-          },
-          () => {
-            if (mine === ticket) fail('load-failed');
-          },
-        );
-      });
+          } catch {
+            // The renderer throws when the browser has WebGL2 but the GPU refuses a context; the page stays plain.
+            started = null;
+          }
+          if (started === null) fail('load-failed');
+          else handle = started;
+        },
+        () => {
+          if (mine === ticket) fail('load-failed');
+        },
+      );
     };
 
     const evaluate = () => {
       if (dead) return;
-      const reason = whyNot3d(environmentFrom(reduced, hasWebGL2(), readNavigatorHints(window.navigator)));
+      const reason = whyNot3d(
+        environmentFrom(reduced, window.innerWidth, hasWebGL2Api(), readNavigatorHints(window.navigator)),
+      );
       if (reason !== null) {
         stop();
         setView({ status: 'withheld', reason });
@@ -108,7 +105,7 @@ export function PaperStack() {
     return () => {
       stop();
     };
-  }, [reduced]);
+  }, [reduced, ready]);
 
   // Only a stack that is on its way gets a box. A static, empty element costs the page nothing, so a withheld stack
   // leaves the page rendering exactly as it did: even an empty fixed layer shifts how shadow edges are rasterised.

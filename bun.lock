@@ -8,6 +8,21 @@
         "@biomejs/biome": "^2.6.11",
       },
     },
+    "apps/auth": {
+      "name": "@zmcp/auth",
+      "version": "0.1.0",
+      "dependencies": {
+        "@cloudflare/workers-oauth-provider": "1.5.0",
+        "@zmcp/core": "workspace:*",
+      },
+      "devDependencies": {
+        "@cloudflare/vitest-plugin": "^1.13.0",
+        "@types/node": "^25.9.3",
+        "typescript": "^6.0.3",
+        "vitest": "^4.1.12",
+        "wrangler": "^4.100.0",
+      },
+    },
     "apps/dashboard": {
       "name": "@zmcp/dashboard",
       "version": "0.1.0",
@@ -42,6 +57,7 @@
       "name": "@zmcp/mcp",
       "version": "0.1.0",
       "dependencies": {
+        "@cloudflare/workers-oauth-provider": "1.5.0",
         "@zmcp/core": "workspace:*",
       },
       "devDependencies": {
@@ -137,6 +153,8 @@
     "@cloudflare/workerd-linux-arm64": ["@cloudflare/workerd-linux-arm64@1.20261216.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-WC00qx7cPPHfOqog1e0hKKCxUegZ6b8DAd053OO9K9o+kF+F+cqt/cR4SFRD4PLxY3lDWSgtfGDD5edlkC6lCA=="],
 
     "@cloudflare/workerd-windows-64": ["@cloudflare/workerd-windows-64@1.20261216.1", "", { "os": "win32", "cpu": "x64" }, "sha512-vMyI14LGhWcsybnwvDnljGclj0InGN9THPcDeFndl+f+RS2v7CivM9ytk+gZdEfYb0t2XW8FcdVq0oLSadpJzg=="],
+
+    "@cloudflare/workers-oauth-provider": ["@cloudflare/workers-oauth-provider@1.5.0", "", {}, "sha512-XkvUdpCCW0sOPw7r/G4K9b4A0/Sngutp6fAhBa6syfSkch6wczzIXDyHDEq6Mzm+6SQja2Qt/kThPvZ0bDkWRw=="],
 
     "@cloudflare/workers-types": ["@cloudflare/workers-types@5.20261217.1", "", {}, "sha512-0Mav2trcrOoKasQhMZ23WjvmwMMRGfM2obbKsn24dWEq6i/75pZHy/4qNLkqrPQZjNG1N02o3zZokwbw74Zdqg=="],
 
@@ -431,6 +449,8 @@
     "@vitest/spy": ["@vitest/spy@4.1.12", "", {}, "sha512-RGq9x4JNGNTZHEJxvN0oSiJjeSCExm0n2gZKKJZHY9cX5AVA6M7VJILBT3ZJ/tJ/0J9uWT7fETV9/btoi//vSg=="],
 
     "@vitest/utils": ["@vitest/utils@4.1.12", "", { "dependencies": { "@vitest/pretty-format": "4.1.12", "convert-source-map": "^2.0.0", "tinyrainbow": "^3.1.0" } }, "sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA=="],
+
+    "@zmcp/auth": ["@zmcp/auth@workspace:apps/auth"],
 
     "@zmcp/core": ["@zmcp/core@workspace:packages/core"],
 

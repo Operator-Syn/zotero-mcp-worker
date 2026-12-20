@@ -1,0 +1,174 @@
+{
+  "measured_at": "2026-12-20T02:14:29Z",
+  "library": {
+    "name": "@cloudflare/workers-oauth-provider",
+    "version": "1.5.0",
+    "tarball_sha256": "5d52acbb06ec65b2996ed9668e872216a08f728afadb4d9ba18302981d50428c",
+    "installed_package_json_sha256": "5615cafa48dd36691eb196d8803122a678ef9eca160b1387091acb87dbfc06b6",
+    "resolved_with": "bun 1.5.0",
+    "runtime": "wrangler 4.176.0 local (workerd), node v26.15.1 host"
+  },
+  "shape": "OAuthProvider (combined) at http://127.0.0.1:10215, one Worker, one origin, both roles",
+  "discovery": {
+    "issuer": "http://127.0.0.1:10215",
+    "authorization_endpoint": "http://127.0.0.1:10215/authorize",
+    "token_endpoint": "http://127.0.0.1:10215/oauth/token",
+    "protected_resources": [
+      "http://127.0.0.1:10215/mcp"
+    ],
+    "registration_endpoint": "http://127.0.0.1:10215/oauth/register",
+    "scopes_supported": [
+      "zotero.read",
+      "zotero.write",
+      "offline_access"
+    ],
+    "response_types_supported": [
+      "code"
+    ],
+    "response_modes_supported": [
+      "query"
+    ],
+    "grant_types_supported": [
+      "authorization_code",
+      "refresh_token"
+    ],
+    "token_endpoint_auth_methods_supported": [
+      "client_secret_basic",
+      "client_secret_post",
+      "none"
+    ],
+    "revocation_endpoint": "http://127.0.0.1:10215/oauth/token",
+    "code_challenge_methods_supported": [
+      "S256"
+    ],
+    "authorization_response_iss_parameter_supported": true,
+    "client_id_metadata_document_supported": false
+  },
+  "transcript": [
+    {
+      "step": "discovery",
+      "path": "/.well-known/oauth-authorization-server",
+      "status": 200,
+      "body": {
+        "issuer": "http://127.0.0.1:10215",
+        "authorization_endpoint": "http://127.0.0.1:10215/authorize",
+        "token_endpoint": "http://127.0.0.1:10215/oauth/token",
+        "protected_resources": [
+          "http://127.0.0.1:10215/mcp"
+        ],
+        "registration_endpoint": "http://127.0.0.1:10215/oauth/register",
+        "scopes_supported": [
+          "zotero.read",
+          "zotero.write",
+          "offline_access"
+        ],
+        "response_types_supported": [
+          "code"
+        ],
+        "response_modes_supported": [
+          "query"
+        ],
+        "grant_types_supported": [
+          "authorization_code",
+          "refresh_token"
+        ],
+        "token_endpoint_auth_methods_supported": [
+          "client_secret_basic",
+          "client_secret_post",
+          "none"
+        ],
+        "revocation_endpoint": "http://127.0.0.1:10215/oauth/token",
+        "code_challenge_methods_supported": [
+          "S256"
+        ],
+        "authorization_response_iss_parameter_supported": true,
+        "client_id_metadata_document_supported": false
+      }
+    },
+    {
+      "step": "discovery",
+      "path": "/.well-known/oauth-protected-resource/mcp",
+      "status": 200,
+      "body": {
+        "resource": "http://127.0.0.1:10215/mcp",
+        "authorization_servers": [
+          "http://127.0.0.1:10215"
+        ],
+        "scopes_supported": [
+          "zotero.read"
+        ],
+        "bearer_methods_supported": [
+          "header"
+        ]
+      }
+    },
+    {
+      "step": "discovery",
+      "path": "/.well-known/oauth-protected-resource",
+      "status": 404,
+      "body": ""
+    },
+    {
+      "step": "dcr",
+      "status": 201,
+      "client_id": "rj8-JHoU8ySMZGrM"
+    },
+    {
+      "step": "authorize",
+      "status": 302,
+      "location": "https://combined.example.invalid/cb?code=<AUTH_CODE>&state=c&iss=http%3A%2F%2F127.0.0.1%3A10215"
+    },
+    {
+      "step": "token",
+      "status": 200,
+      "request": {
+        "grant_type": "authorization_code",
+        "code": "<REDACTED_TOKEN>",
+        "redirect_uri": "https://combined.example.invalid/cb",
+        "client_id": "rj8-JHoU8ySMZGrM",
+        "code_verifier": "<PKCE_VERIFIER>",
+        "resource": "http://127.0.0.1:10215/mcp"
+      },
+      "response": {
+        "access_token": "<63 chars, sha256 MVW8TwC-d_RR4WwSj05ZeqX2aeDqA0zbZf_pJaUTDSA>",
+        "token_type": "bearer",
+        "expires_in": 3600,
+        "scope": "zotero.read",
+        "resource": "http://127.0.0.1:10215/mcp",
+        "refresh_token": "<REDACTED_TOKEN>"
+      }
+    },
+    {
+      "step": "call:no-token",
+      "status": 401,
+      "www_authenticate": "Bearer realm=\"OAuth\", resource_metadata=\"http://127.0.0.1:10215/.well-known/oauth-protected-resource/mcp\", scope=\"zotero.read\"",
+      "body": ""
+    },
+    {
+      "step": "call:valid",
+      "status": 200,
+      "www_authenticate": null,
+      "body": {
+        "ok": true,
+        "role": "same-worker",
+        "props": {
+          "userId": "combined-user"
+        },
+        "auth": {
+          "audience": "http://127.0.0.1:10215/mcp",
+          "scope": [
+            "zotero.read"
+          ],
+          "userId": "combined-user",
+          "clientId": "rj8-JHoU8ySMZGrM"
+        }
+      }
+    }
+  ],
+  "resource_omitted_single_resource": "HTTP/1.1 302 Found\nContent-Length: 0\nLocation: https://nocli.example.invalid/cb?code=<AUTH_CODE>&state=nores&iss=http%3A%2F%2F127.0.0.1%3A10215\n\n",
+  "conclusion": "the split in the README example is a convention, not a requirement. One Worker serves discovery, registration, the authorize route, the token endpoint, protected-resource metadata and the protected resource itself. Omitting resource then selects the sole registered resource instead of failing.",
+  "trade_offs": [
+    "combined: one deployment and no RPC, but the AS shares an origin and a failure domain with the MCP endpoint, and the AS cannot live on auth.<domain>",
+    "split: one extra Worker plus a Service Binding, and validateToken is never publicly reachable; the AS can live on auth.<domain> and be deployed independently"
+  ]
+}

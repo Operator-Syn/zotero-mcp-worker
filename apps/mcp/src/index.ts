@@ -12,11 +12,20 @@
  * `src/principal.ts`, and the deployment token authenticates nothing.
  */
 
+import {
+  type OAuthResourceContext,
+  OAuthResourceServer,
+  type OAuthResourceTokenValidation,
+} from '@cloudflare/workers-oauth-provider';
 import { handleMcpPost, methodNotAllowed } from './mcp';
 import {
   authorized,
+  authorizeOAuthRequest,
   authorizeTenantRequest,
   type GateOutcome,
+  isOAuthToken,
+  type OAuthProps,
+  presentedToken,
   type TenancyMode,
   tenancyMode,
   unauthorized,
@@ -32,6 +41,17 @@ import { toolCatalog } from './tools';
  */
 const CANONICAL_HOST = 'zotero-mcp.syn-forge.com';
 const PRODUCTION_WORKERS_HOST = 'zotero-mcp.johnronanbeira100404.workers.dev';
+const PROTECTED_RESOURCE_PREFIX = '/.well-known/oauth-protected-resource';
+
+/**
+ * The authorization server's RPC surface as the Service Binding exposes it.
+ * `wrangler types` describes a service binding as `Fetcher`; the authorization
+ * Worker is a `WorkerEntrypoint` whose `validateToken` is reachable over the
+ * same stub, so the cast names what the runtime provides.
+ */
+type AuthBinding = {
+  validateToken(resource: string, token: string): Promise<OAuthResourceTokenValidation<OAuthProps> | null>;
+};
 
 function serverError(failure: unknown): Response {
   const message = failure instanceof Error ? failure.message : String(failure);
@@ -39,6 +59,50 @@ function serverError(failure: unknown): Response {
     status: 500,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function notFound(): Response {
+  return new Response(JSON.stringify({ error: 'Not found. The MCP endpoint is /mcp' }), {
+    status: 404,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/**
+ * The protected resource, built per request because its identifier and issuer
+ * are deployment vars. The library publishes the RFC 9728 metadata, answers an
+ * unauthenticated request with the `401` challenge, validates the bearer over
+ * `AUTH`, enforces the returned audience and expiry, and routes only `/mcp` to
+ * the handler below.
+ */
+function resourceServer(env: Env): OAuthResourceServer<Env, OAuthProps> {
+  return new OAuthResourceServer<Env, OAuthProps>({
+    resourceMetadata: {
+      resource: env.MCP_RESOURCE,
+      authorization_servers: [env.AUTH_ISSUER],
+    },
+    // Advertised as `scopes_supported` and named in the `401`. Write scope is
+    // requested per operation with `insufficientScope`, not advertised here.
+    requiredScopes: ['zotero.read'],
+    validateToken: (boundEnv) => (resource, token) =>
+      (boundEnv.AUTH as unknown as AuthBinding).validateToken(resource, token),
+    handler: { fetch: oauthHandler },
+  });
+}
+
+/** The handler behind a validated OAuth token: scope first, then the tenant gate. */
+async function oauthHandler(request: Request, env: Env, ctx: OAuthResourceContext<OAuthProps>): Promise<Response> {
+  if (new URL(request.url).pathname !== '/mcp') return notFound();
+
+  let gate: GateOutcome;
+  try {
+    gate = await authorizeOAuthRequest(request, env, ctx.auth);
+  } catch (failure) {
+    return serverError(failure);
+  }
+  if (!gate.ok) return gate.response;
+  if (request.method === 'POST') return handleMcpPost(request, env, gate.access);
+  return methodNotAllowed();
 }
 
 export default {
@@ -87,11 +151,37 @@ export default {
       return Response.json(payload);
     }
 
-    if (url.pathname !== '/mcp') {
-      return new Response(JSON.stringify({ error: 'Not found. The MCP endpoint is /mcp' }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    // RFC 9728 discovery belongs to the resource server, including the bare
+    // well-known path, which it answers with 404. Nothing here hand-rolls the
+    // document or its location.
+    if (url.pathname === PROTECTED_RESOURCE_PREFIX || url.pathname.startsWith(`${PROTECTED_RESOURCE_PREFIX}/`)) {
+      return resourceServer(env).fetch(request, env, _ctx);
+    }
+
+    if (url.pathname !== '/mcp') return notFound();
+
+    // Two credentials, two routes. At the canonical resource origin, no bearer
+    // or a bearer in the issuer's opaque `user:grant:secret` shape is the
+    // resource server's: it publishes the challenge, validates over `AUTH` and
+    // dispatches to `oauthHandler`. Everything else — another origin, or a
+    // hand-provisioned tenant token (or the operator's shared token) — takes
+    // the path below unchanged and never asks `AUTH`.
+    const token = presentedToken(request);
+    const canonicalOrigin = url.origin === new URL(env.MCP_RESOURCE).origin;
+    // A request with no credential belongs to the resource server in every mode:
+    // that is where the 401 challenge and the metadata live, and a client cannot
+    // discover the issuer without them. A *presented* OAuth bearer belongs there
+    // only when tenancy is on, because it is validated into a tenant principal;
+    // with `TENANCY_MODE=off` there is no tenant to resolve, so routing it here
+    // would reach the tenant gate with no keyring loaded and answer 500.
+    const discovery = canonicalOrigin && (token === null || token === '');
+    const oauthBearer = canonicalOrigin && mode === 'on' && token !== null && token !== '' && isOAuthToken(token);
+    if (discovery || oauthBearer) {
+      if (mode === 'off' && !env.MCP_AUTH_TOKEN) {
+        // Fail closed and loudly: an unset token must never mean "open to the world".
+        return serverError(new Error('MCP_AUTH_TOKEN is not set'));
+      }
+      return resourceServer(env).fetch(request, env, _ctx);
     }
 
     if (mode === 'on') {
