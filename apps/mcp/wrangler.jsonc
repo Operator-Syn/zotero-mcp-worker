@@ -22,6 +22,12 @@
   "upload_source_maps": true,
   "workers_dev": true,
   "preview_urls": true,
+  // The authorization server's RPC surface. `validateToken(resource, token)`
+  // is called over this binding; the OAuth token is never validated here and
+  // this Worker holds no Google credential. Locally, run
+  // `bun run --cwd apps/auth dev` (port 8788) and `bun run dev` in another
+  // terminal; Wrangler's local service registry resolves the binding by name.
+  "services": [{ "binding": "AUTH", "service": "zotero-mcp-auth" }],
   // A custom domain on a zone in this account. Deploying this registers the
   // domain and issues a certificate, but it does NOT reliably create the zone's
   // DNS record: verify with `dig @<the zone's authoritative NS> <host> A` rather
@@ -46,6 +52,14 @@
     }
   ],
   "vars": {
+    // The one canonical identifier this Worker is a protected resource for. It
+    // is what `validateToken` is asked about, what the RFC 9728 metadata
+    // publishes, and what the `401`/`403` challenges name. An OAuth token
+    // minted for any other resource is refused.
+    "MCP_RESOURCE": "https://zotero-mcp.syn-forge.com/mcp",
+    // The issuer clients discover through the protected-resource metadata. The
+    // authorization server owns this value; this Worker only advertises it.
+    "AUTH_ISSUER": "https://auth.syn-forge.com",
     // The default library a tool call targets when its `library` argument is
     // omitted. Every tool can be pointed at another library per call; these two
     // only decide the fallback, and both must be absent (not half-set) to fall
