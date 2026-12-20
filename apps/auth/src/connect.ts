@@ -12,26 +12,23 @@
  * receives cannot be read, altered or forged into an account.
  */
 
-import { AccountsRepository, dashboardPreflight, dashboardReturnUrl, withDashboardCors } from '@zmcp/core';
+import {
+  AccountsRepository,
+  dashboardOrigins,
+  dashboardPreflight,
+  dashboardReturnUrl,
+  withDashboardCors,
+} from '@zmcp/core';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
 import {
   connectNonce,
   connectNonceCookie,
-  connectSessionAccountId,
-  connectSessionId,
   consumeConnectState,
   createConnectSession,
   createConnectState,
   sessionCookie,
   verifyConnectState,
 } from './session';
-
-function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-  });
-}
 
 function textResponse(status: number, message: string): Response {
   return new Response(message, {
@@ -63,12 +60,24 @@ function connectCallbackUri(env: Env): string {
   return new URL('/connect/callback', env.ISSUER).toString();
 }
 
+/**
+ * The dashboard's own Connect page: the only place a completed sign-in lands
+ * when no allow-listed return URL rode through the state. This Worker no longer
+ * serves a page, and `/connect` here is a 404, so the origin comes from the
+ * shared allow-list rather than a second literal.
+ */
+function dashboardConnectUrl(env: Env): string {
+  const origin = dashboardOrigins(env.ISSUER)[0];
+  if (origin === undefined) throw new Error('No dashboard origin is configured for this issuer');
+  return new URL('/connect', origin).toString();
+}
+
 async function handleSignIn(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET') return methodNotAllowed('GET');
 
   // `return` is followed only when it lies on an allowed dashboard origin; anything else is ignored, not
-  // rejected, so a stale or hostile link still signs the person in and lands them on `/connect`. Following an
-  // arbitrary URL here would make this route an open redirect behind a real Google sign-in.
+  // rejected, so a stale or hostile link still signs the person in and lands them on the dashboard's Connect
+  // page. Following an arbitrary URL here would make this route an open redirect behind a real Google sign-in.
   const returnTo = dashboardReturnUrl(new URL(request.url).searchParams.get('return'), env.ISSUER);
   const { state, nonce, browserNonce } = await createConnectState(env.OAUTH_KV, sessionSecret(env), returnTo);
   return redirect(
@@ -129,39 +138,31 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
   const sessionId = await createConnectSession(env.OAUTH_KV, account.id);
   // Checked again: the record was written after allow-listing, but it is the allow-list, not the signature,
   // that authorizes a redirect.
-  const destination = dashboardReturnUrl(consumed.returnTo, env.ISSUER) ?? new URL('/connect', env.ISSUER).toString();
+  const destination = dashboardReturnUrl(consumed.returnTo, env.ISSUER) ?? dashboardConnectUrl(env);
   return redirect(destination, {
     'set-cookie': sessionCookie(env.ISSUER, sessionId),
     'referrer-policy': 'no-referrer',
   });
 }
 
-/** The Connect page's own session check: no cookie, no page. */
-async function handleConnectRoot(request: Request, env: Env): Promise<Response> {
-  if (request.method !== 'GET') return methodNotAllowed('GET');
-
-  const sessionId = connectSessionId(request);
-  const accountId = sessionId === null ? null : await connectSessionAccountId(env.OAUTH_KV, sessionId);
-  if (accountId === null) return redirect('/connect/signin');
-
-  return json({ signedIn: true });
-}
-
 /**
- * The sign-in half of `/connect`. The key endpoints belong to the MCP Worker.
+ * The `/connect` routes. The key endpoints belong to the MCP Worker.
  *
- * `/connect` is the one JSON surface here, and the dashboard reads it from its own origin with the session
- * cookie, so it answers CORS for the dashboard origin and for nobody else (`@zmcp/core` decides which). The
- * sign-in and callback routes are browser navigations, never fetches, and carry no CORS headers.
+ * This Worker no longer renders a Connect page and `/connect` is not a route:
+ * the dashboard owns that page. A request for it is `404`. The answer still goes
+ * through `withDashboardCors` (and the dashboard origin's `OPTIONS` preflight is
+ * still answered) so a stale dashboard bundle reads the refusal instead of an
+ * opaque CORS failure; no other origin gets a CORS header. The sign-in and
+ * callback routes are browser navigations, never fetches, and carry none.
  */
 export async function handleConnect(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
   switch (pathname) {
-    case '/connect':
-      return (
-        dashboardPreflight(request, env.ISSUER, 'GET, OPTIONS') ??
-        withDashboardCors(request, await handleConnectRoot(request, env), env.ISSUER)
-      );
+    case '/connect': {
+      const preflight = dashboardPreflight(request, env.ISSUER, 'GET, OPTIONS');
+      if (preflight !== null) return preflight;
+      return withDashboardCors(request, textResponse(404, 'Not found'), env.ISSUER);
+    }
     case '/connect/signin':
       return handleSignIn(request, env);
     case '/connect/callback':
