@@ -57,8 +57,10 @@ when the value starts with `eisora-tenant:` - a reference written for another pu
 not a tenant. **PayPal's v2 invoice has no `custom_id` field.** The create call accepts
 one and silently discards it, so an invoice named that way arrives with nothing to
 identify the tenant: this was measured against a real sandbox invoice, which came back
-`ignored:missing_tenant_reference` with the money taken. A bare `custom_id` is still
-accepted when a resource carries one, and nothing writes one today.
+`ignored:missing_tenant_reference` with the money taken. The sending side is
+`scripts/donate.mjs`, which builds both fields through `donationInvoice` in
+`packages/core/src/donations.ts`; a bare `custom_id` is still accepted when a resource
+carries one, and nothing writes one.
 
 An unknown tenant, a reference naming no tenant, a partial or pending payment, and an
 unhandled event type are recorded in `donation_events` as `refused:<reason>` or
@@ -68,6 +70,48 @@ unhandled event type are recorded in `donation_events` as `refused:<reason>` or
 `tenants.boost_until` exactly as it was. A refund reverses money, not time the
 tenant already spent under the boost; shortening it would also race the
 expiry boundary the next admission reads.
+
+## Creating the invoice
+
+`apps/mcp/scripts/donate.mjs` is the sending side of the reference. It builds the
+payload with `donationInvoice`, creates a draft invoice, sends it to the donor, and
+prints what it did. Run it from the repository root, where `@zmcp/core` resolves to
+this workspace:
+
+```sh
+export PAYPAL_CLIENT_ID=...
+export PAYPAL_CLIENT_SECRET=...
+export PAYPAL_API_BASE=https://api-m.sandbox.paypal.com
+
+bun apps/mcp/scripts/donate.mjs \
+  --tenant tenant-a \
+  --email donor@example.com \
+  --amount 10.00
+```
+
+`--amount` is a plain decimal with at most two fractional digits, passed through as
+the exact string given: never a number, an exponent, a sign or a thousands
+separator. `--invoice-number` defaults to `EISORA-<epoch seconds>`. The script prints,
+in order, the base URL and whether it is **sandbox or live**, the tenant and the
+`eisora-tenant:<id>` reference, the invoice id, and the payer URL.
+
+The reference is the whole grant. Both `detail.reference` and `detail.memo` are set to
+`eisora-tenant:<tenant id>`; an invoice created without it is a donation that grants
+nothing - PayPal records the money, the webhook answers
+`ignored:missing_tenant_reference`, and the tenant's limits do not move. The invoice
+id is taken from the create response's `self` link (`links[].href`); PayPal sends no
+top-level `id`, so a reader expecting one finds nothing.
+
+`PAYPAL_API_BASE` decides which PayPal the script talks to, and the printed line says
+which. Live creates a real invoice that a real person pays: only run it against
+`https://api-m.paypal.com` when that is the intent. `--mark-paid` exists to drive a
+sandbox delivery through the webhook by recording an external `CASH` payment; it
+refuses to run unless the base is `https://api-m.sandbox.paypal.com`, so it can never
+mark a live invoice paid.
+
+The script mints its token with `POST /v1/oauth2/token`, a form-encoded
+`grant_type=client_credentials` body and the client id/secret in HTTP Basic; a JSON
+body is rejected `400 invalid_client`. Neither the secret nor the token is printed.
 
 ## Idempotency
 
@@ -102,5 +146,8 @@ missed stub fails on DNS rather than reaching the real API. It covers the
 grant, the replay, bad verification, a missing header, a partial payment, an
 unknown tenant and a missing tenant reference, a refund, the audit row's contents, an
 ignored event type, and that the postback carries the parsed event.
-`packages/core/tests/donations.test.ts` covers the repository and the invoice
-arithmetic, including both `payments` shapes PayPal returns.
+`packages/core/tests/donations.test.ts` covers the repository, the invoice
+arithmetic (including both `payments` shapes PayPal returns), and `donationInvoice`:
+the tenant round trip through `invoiceTenantId`, the amount kept as an exact string,
+the decimal validation, and that no payload value is a coerced number. The `.mjs`
+command is exercised by hand against the sandbox, not by a stubbed `fetch`.
