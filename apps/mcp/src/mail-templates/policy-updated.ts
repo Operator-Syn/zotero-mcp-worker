@@ -1,5 +1,5 @@
 /**
- * The mail a customer gets when the privacy policy or the terms change.
+ * The notice that Eisora's legal pages changed.
  *
  * It exists because a policy that changes silently is a policy nobody agreed to:
  * the pages carry the date they last changed, and this is the message that makes
@@ -7,45 +7,56 @@
  * the product owes, not a promotion — so it carries no unsubscribe link, no
  * footer and no invitation to reply.
  *
- * It takes two vars and neither is free text from a customer: `changedOn` is the
- * day the text changed, in the words the pages print, and `pages` names what
- * changed ("privacy policy", "terms of service", or both joined). The address of
- * the document is the `code` argument, so it lands on the slip in a monospaced
- * face instead of inside a sentence.
+ * **It names both pages every time, whichever one moved.** One message covers the
+ * privacy policy and the terms together, so a customer never has to work out which
+ * of two mails matters, and there is one place a reader looks. The body says the
+ * one that changed carries the date at its top, which is true whether one page
+ * moved or both did — so the message never has to guess and never states something
+ * false about the page that did not move.
  *
- * One rule for whoever edits this next: a change-notice that describes the change
- * describes what the code now does, in the same words the page uses. If the two
- * disagree, the page is the document and this mail is the lie.
+ * **It does not describe the change, on purpose.** A hand-written summary is a
+ * second copy of the policy, and a second copy drifts: the page gets corrected and
+ * the sentence in someone's inbox stays wrong forever. It names the day and the
+ * pages, and the pages are the text. That is also what keeps this a template — the
+ * same words serve every future change, and nothing is composed per version.
+ *
+ * One var: `changedOn`, the day the text changed, in the words the pages print.
+ * The two addresses are constants here because they are product facts, not caller
+ * data, and a test holds them to the landing routes.
+ *
+ * One rule for whoever edits this next: do not add a sentence saying what changed.
+ * If a change is big enough to need explaining, it needs a page of its own, and
+ * this message points at it.
  */
 
 import { compose, type RenderedMail } from './shared';
 
+/** Where the two legal pages live. Pinned to the landing routes by `mail.test.ts`. */
+export const POLICY_PAGES = ['https://eisora.syn-forge.com/privacy', 'https://eisora.syn-forge.com/terms'] as const;
+
 export type PolicyUpdatedVars = {
   /** The day the text changed, as the pages print it: "21 December 2026". */
   changedOn: string;
-  /** What changed, in the pages' own names: "privacy policy" or "terms of service". */
-  pages: string;
 };
 
 export const policyUpdated = {
   /** An obligation the product owes the customer. See `docs/15-email.md`. */
   class: 'service' as const,
   /** Every var the message reads. */
-  vars: ['changedOn', 'pages'] as const,
+  vars: ['changedOn'] as const,
 
   render(vars: PolicyUpdatedVars): RenderedMail {
     return compose(
-      `Eisora's ${vars.pages} says something new`,
+      'A change to Eisora’s privacy policy and terms of service',
       [
-        `Eisora's ${vars.pages} changed on ${vars.changedOn}. Nothing about how your library is reached has changed: the same key, the same tools, the same limits.`,
-        'What changed is what Eisora writes down when a request fails. It now records which part failed and what the other service answered, so that when you write to us we can look it up instead of guessing. That record holds the kind of failure and the answer it gave; it never holds your Zotero key.',
+        `Eisora’s privacy policy and terms of service are updated as of ${vars.changedOn}. Both are on the slips below, and the one that changed carries that date at the top of its page.`,
+        'This message does not summarise the change, on purpose: a summary is a second copy of the policy, and a second copy is the version that goes out of date. The pages are the text.',
         {
-          text: 'Nothing here needs doing. If you would rather not continue, disconnect your key in the dashboard, or write to us to have your account record deleted.',
+          text: 'Nothing here needs doing. If you would rather not carry on, disconnect your key in the dashboard, or write to us to have your account record deleted.',
           marked: true,
         },
-        'The full text is on the slip below, with the day it last changed at the top.',
       ],
-      'https://eisora.syn-forge.com/privacy',
+      POLICY_PAGES,
     );
   },
 };
