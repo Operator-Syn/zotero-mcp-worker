@@ -25,8 +25,12 @@ export const tokenRevoked = {
 
   render(_vars: TokenRevokedVars): RenderedMail {
     return compose('An Eisora access token was revoked', [
-      'An access token on your Eisora account was just revoked. It no longer works: anything still configured with it, such as an assistant or a script, will be refused.',
-      'Your Zotero key and your other access tokens are not affected. If you did not revoke it, sign in to the dashboard and check your tokens and your Zotero key.',
+      'An access token on your Eisora account was revoked. It no longer works: anything still configured with it, such as an assistant or a script, will be refused.',
+      'Your Zotero key and your other access tokens are not affected.',
+      {
+        text: 'If you did not revoke it, sign in to the dashboard and check your tokens and your Zotero key.',
+        marked: true,
+      },
       'To make another, sign in to the dashboard, give the new one a label under "access tokens" and choose "Make a token". An account can hold at most five.',
     ]);
   },
