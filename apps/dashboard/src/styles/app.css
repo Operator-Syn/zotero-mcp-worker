@@ -442,6 +442,47 @@
       cursor: pointer;
     }
   }
+  /*
+   * The donation's floating button and panel (issue #156), fixed to the bottom right of the window; the cabinet has the left
+   * gutter. It is portalled into <body> for the cabinet's reason (the sheet leans), and unlike the cabinet nothing withholds
+   * it: reduced motion, no WebGL and a small window are no reason to take away a way to donate. It sits above the cabinet
+   * (z-index 20) and clear of the safe-area inset. The panel opens upward, is never wider than the window less a margin,
+   * and scrolls inside itself when it is taller than the space above the button. Nothing here animates.
+   */
+  .donate-fab {
+    position: fixed;
+    z-index: 30;
+    right: max(1rem, env(safe-area-inset-right));
+    bottom: max(1rem, env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 1rem;
+    max-width: calc(100vw - 2rem);
+  }
+  .donate-fab-button {
+    background-color: var(--color-paper);
+  }
+  .donate-panel {
+    width: min(24rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 7rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1.25rem 1.25rem 1rem;
+    border: 2px solid var(--color-ink);
+    background-color: var(--color-paper-old);
+    box-shadow: 4px 4px 0 var(--color-ink);
+  }
+  .donate-panel:focus-visible {
+    outline: 3px solid var(--color-blue-pen);
+    outline-offset: 2px;
+  }
+  /* The control keeps the separator it had as the last block of a drawer; at the head of its own panel there is nothing above it. */
+  .donate-panel > div:last-child {
+    margin-top: 0;
+    border-top: 0;
+    padding-top: 0;
+  }
   /* A cabinet drawer under the pointer marks its real tab, so it is plain which one it stands for. */
   .drawer[data-cabinet-hover] > .drawer-tab {
     outline: 2px dashed var(--color-blue-pen);
