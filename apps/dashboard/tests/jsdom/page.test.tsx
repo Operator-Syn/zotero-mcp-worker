@@ -19,6 +19,7 @@ const PERMISSIONS = {
   groups: { all: { library: true, write: false } },
 };
 const CONNECTED = {
+  account: { email: 'reader@example.com' },
   connected: true,
   zoteroUserId: '12345',
   permissions: PERMISSIONS,
@@ -37,6 +38,27 @@ const WRITABLE_CONNECTED = {
   },
 };
 const SIGNED_OUT = () => Response.json({ error: 'Sign in to continue.' }, { status: 401 });
+
+/**
+ * The page says whose account it is showing (owner, 2026-12-22: "In the dash you
+ * cannot see what account is signed in"). Several people share a browser, and a
+ * page that shows a library without saying whose is a page where you can act on the
+ * wrong account without noticing.
+ */
+describe('whose account this is', () => {
+  it('names the signed-in address in the masthead', async () => {
+    render(stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) }).view());
+    const line = await screen.findByText(/signed in as/i);
+    expect(line.textContent).toContain('reader@example.com');
+  });
+
+  it('says nothing about an account it was not told, rather than guessing', async () => {
+    const { account: _dropped, ...withoutAccount } = CONNECTED;
+    render(stubApi({ 'GET /connect/state': () => Response.json(withoutAccount) }).view());
+    await screen.findByText(/Your Zotero key is connected/);
+    expect(screen.queryByText(/signed in as/i)).toBeNull();
+  });
+});
 const NO_KEY = () => Response.json({ connected: false, permissions: null, libraries: [] });
 /** The meter in the connected view asks for this; the tests below are about everything else on the page. */
 const USAGE = () =>
