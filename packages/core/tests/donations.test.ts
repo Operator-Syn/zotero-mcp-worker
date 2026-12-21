@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test';
 import {
   DONATION_CURRENCY,
+  DONATION_INVOICE_TTL_MS,
   DonationInvoiceRepository,
   DonationRepository,
   donationInvoice,
@@ -18,6 +19,7 @@ import migration0008 from '../migrations/0008_donations.sql?raw';
 import migration0011 from '../migrations/0011_donation_invoices.sql?raw';
 import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 import migration0018 from '../migrations/0018_donation_invoices_currency_and_state.sql?raw';
+import migration0019 from '../migrations/0019_donation_invoice_expiry.sql?raw';
 
 /**
  * Issue #64: the donation idempotency record and the invoice arithmetic. The
@@ -95,7 +97,16 @@ const PAID_OBJECT = {
 
 beforeEach(async () => {
   await dropSchema();
-  await apply(migration0001, migration0003, migration0007, migration0008, migration0011, migration0017, migration0018);
+  await apply(
+    migration0001,
+    migration0003,
+    migration0007,
+    migration0008,
+    migration0011,
+    migration0017,
+    migration0018,
+    migration0019,
+  );
   await seedTenant(TENANT);
 });
 
@@ -185,10 +196,10 @@ describe('DonationInvoiceRepository.markPaid', () => {
   it('does not hand a paid invoice back to the resume lookup', async () => {
     const repo = new DonationInvoiceRepository(db);
     await send(repo, 'INV2-C');
-    await expect(repo.pendingFor(TENANT, '2.00', NOW)).resolves.toMatchObject({ invoiceId: 'INV2-C' });
+    await expect(repo.pendingFor(TENANT, '2.00', NOW, NOW)).resolves.toMatchObject({ invoiceId: 'INV2-C' });
 
     await repo.markPaid('INV2-C', PAID_AT);
-    await expect(repo.pendingFor(TENANT, '2.00', NOW)).resolves.toBeNull();
+    await expect(repo.pendingFor(TENANT, '2.00', NOW, NOW)).resolves.toBeNull();
   });
 });
 
@@ -467,5 +478,128 @@ describe('0008 audit rebuild', () => {
 
     const rows = await db.prepare('SELECT action FROM audit_events').all<{ action: string }>();
     await expect(rows.results).toEqual([{ action: 'suspended' }]);
+  });
+});
+
+describe('invoice expiry (#182)', () => {
+  const repo = () => new DonationInvoiceRepository(db);
+  const LATER = NOW + DONATION_INVOICE_TTL_MS;
+
+  async function send(invoiceId: string, createdAt = NOW): Promise<void> {
+    await repo().record({ invoiceId, tenantId: TENANT, amount: '2.00', createdAt });
+  }
+
+  async function row(invoiceId: string): Promise<{ status: string; expires_at: number | null } | null> {
+    return db.prepare('SELECT status, expires_at FROM donation_invoices WHERE invoice_id = ?').bind(invoiceId).first();
+  }
+
+  it('the TTL is 24 hours and every new invoice stores created_at plus it', async () => {
+    expect(DONATION_INVOICE_TTL_MS).toBe(86_400_000);
+    await send('E-1');
+    await expect(row('E-1')).resolves.toEqual({ status: 'pending', expires_at: NOW + 86_400_000 });
+  });
+
+  it('the resume lookup refuses an expired invoice even inside the resume window', async () => {
+    await send('E-2');
+    await expect(repo().pendingFor(TENANT, '2.00', 0, LATER - 1)).resolves.toMatchObject({ invoiceId: 'E-2' });
+    await expect(repo().pendingFor(TENANT, '2.00', 0, LATER)).resolves.toBeNull();
+    await expect(repo().pendingFor(TENANT, '2.00', 0, LATER + 1)).resolves.toBeNull();
+  });
+
+  it('expired() returns only pending rows past their expiry, oldest first, capped', async () => {
+    await send('OLD-1', NOW);
+    await send('OLD-2', NOW + 1000);
+    await send('LIVE', NOW + 5000);
+    await send('PAID', NOW);
+    await send('REV', NOW);
+    await send('CAN', NOW);
+    await repo().markPaid('PAID', NOW);
+    await repo().markPaid('REV', NOW);
+    await repo().markReversed('REV');
+    await db.prepare("UPDATE donation_invoices SET status = 'cancelled' WHERE invoice_id = 'CAN'").run();
+
+    const at = LATER + 1000;
+    await expect(repo().expired(at, 10)).resolves.toEqual([{ invoiceId: 'OLD-1' }, { invoiceId: 'OLD-2' }]);
+    await expect(repo().expired(at, 1)).resolves.toEqual([{ invoiceId: 'OLD-1' }]);
+    await expect(repo().expired(NOW + 1, 10)).resolves.toEqual([]);
+  });
+
+  it('markCancelled moves an expired pending row once, and never a live, paid or reversed one', async () => {
+    await send('M-OLD');
+    await send('M-LIVE', NOW + 60_000);
+    await send('M-PAID');
+    await send('M-REV');
+    await repo().markPaid('M-PAID', NOW);
+    await repo().markPaid('M-REV', NOW);
+    await repo().markReversed('M-REV');
+
+    await expect(repo().markCancelled('M-LIVE', LATER)).resolves.toBe(false);
+    await expect(repo().markCancelled('M-PAID', LATER + 1)).resolves.toBe(false);
+    await expect(repo().markCancelled('M-REV', LATER + 1)).resolves.toBe(false);
+    await expect(repo().markCancelled('M-NOPE', LATER + 1)).resolves.toBe(false);
+    await expect(repo().markCancelled('M-OLD', LATER - 1)).resolves.toBe(false);
+    await expect(repo().markCancelled('M-OLD', LATER)).resolves.toBe(true);
+    await expect(repo().markCancelled('M-OLD', LATER)).resolves.toBe(false);
+
+    await expect(row('M-OLD')).resolves.toMatchObject({ status: 'cancelled' });
+    await expect(row('M-LIVE')).resolves.toMatchObject({ status: 'pending' });
+    await expect(row('M-PAID')).resolves.toMatchObject({ status: 'paid' });
+    await expect(row('M-REV')).resolves.toMatchObject({ status: 'reversed' });
+  });
+
+  it('the payload carries the deadline as a UTC due date, and is due on receipt without one', () => {
+    const base = { tenantId: TENANT, amount: '2.00', email: 'a@example.com', invoiceNumber: 'N-1' };
+    const withDate = donationInvoice({ ...base, expiresAt: Date.UTC(2026, 11, 22, 23, 30) });
+    expect((withDate.detail as Record<string, unknown>).payment_term).toEqual({
+      term_type: 'DUE_ON_DATE_SPECIFIED',
+      due_date: '2026-12-22',
+    });
+    expect((donationInvoice(base).detail as Record<string, unknown>).payment_term).toEqual({
+      term_type: 'DUE_ON_RECEIPT',
+    });
+  });
+});
+
+describe('0019 expiry column', () => {
+  it('backfills pending rows with created_at plus 24 hours and leaves every other row NULL', async () => {
+    await dropSchema();
+    await apply(
+      migration0001,
+      migration0003,
+      migration0007,
+      migration0008,
+      migration0011,
+      migration0017,
+      migration0018,
+    );
+    await seedTenant(TENANT);
+    const insert = (id: string, createdAt: number, status: string) =>
+      db
+        .prepare(
+          "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at, status) VALUES (?, ?, '1.25', ?, ?)",
+        )
+        .bind(id, TENANT, createdAt, status);
+    await db.batch([
+      insert('P', 1000, 'pending'),
+      insert('D', 2000, 'paid'),
+      insert('R', 3000, 'reversed'),
+      insert('C', 4000, 'cancelled'),
+    ]);
+
+    await apply(migration0019);
+
+    const rows = await db
+      .prepare('SELECT invoice_id, status, expires_at FROM donation_invoices ORDER BY invoice_id')
+      .all();
+    expect(rows.results).toEqual([
+      { invoice_id: 'C', status: 'cancelled', expires_at: null },
+      { invoice_id: 'D', status: 'paid', expires_at: null },
+      { invoice_id: 'P', status: 'pending', expires_at: 1000 + 86_400_000 },
+      { invoice_id: 'R', status: 'reversed', expires_at: null },
+    ]);
+    const indexes = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'donation_invoices_tenant'")
+      .all();
+    expect(indexes.results).toHaveLength(1);
   });
 });

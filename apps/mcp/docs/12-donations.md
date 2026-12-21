@@ -216,6 +216,55 @@ The boost is untouched by a reversal, so a `reversed` row still carries the thir
 Apply `0018` to the remote database by hand (`packages/core/docs/01-schema-and-migrations.md`); the
 deployed Worker must not run ahead of it, because its insert names the new column.
 
+## How an unpaid invoice ends (#182, migration `0019`)
+
+Nothing used to end an unpaid invoice: `pending` moved only when a delivery arrived, and no
+payment means no delivery, so an abandoned attempt read "Waiting at PayPal" for ever. An invoice
+here is a checkout link, not a bill, and the email PayPal sends is a courtesy copy of the same link.
+So it expires.
+
+**The lifecycle, and who writes each move:**
+
+```text
+created ──send confirmed──▶ pending ──paid delivery──────▶ paid ──refund delivery──▶ reversed
+                              │
+                              └──expired and PayPal cancelled it──▶ cancelled
+```
+
+| Move                    | Writer                                                         | Guard                                      |
+| ----------------------- | -------------------------------------------------------------- | ------------------------------------------ |
+| created → `pending`     | `POST /connect/donate`, after PayPal confirms the send         | duplicate id is a conflict                 |
+| `pending` → `paid`      | `POST /paypal/webhook`, batched with the grant                 | `status = 'pending'`                       |
+| `paid` → `reversed`     | `POST /paypal/webhook`, `INVOICING.INVOICE.REFUNDED`           | `status = 'paid'`                          |
+| `pending` → `cancelled` | the 15-minute sweep (`scheduled`), only after PayPal cancelled | `status = 'pending' AND expires_at <= now` |
+
+`paid`, `reversed` and `cancelled` are final. `cancelled` means one thing: **expired unpaid**. It
+bought no days, and the statement says "Expired unpaid." with `days: 0`.
+
+- **`expires_at`** is `created_at + DONATION_INVOICE_TTL_MS` (24 hours), written with the row. Rows
+  that were `pending` when `0019` ran were backfilled with the same sum; every other row is `NULL`,
+  because an expiry only means something for an unpaid invoice. `0019` is an `ALTER TABLE ... ADD
+  COLUMN`, not `0018`'s rebuild: the column is nullable and no CHECK changes.
+- **The resume refuses an expired invoice at once.** `DONATION_INVOICE_SQL.pending` carries
+  `AND expires_at > now`, so a stale link is never handed back in the quarter hour before the sweep.
+  The 15-minute resume window is still a separate, shorter rule.
+- **PayPal shows the deadline too.** The invoice is created with `payment_term`
+  `DUE_ON_DATE_SPECIFIED` and `due_date` the UTC date of `expires_at` (PayPal takes a date, not an
+  instant, so the page says the day and the sweep owns the exact hour). If PayPal refuses the term
+  (400/422) the route logs it and creates the invoice with `DUE_ON_RECEIPT`; a missing due date must
+  not stop a donation, and the sweep closes the invoice at 24 hours either way.
+- **The sweep** (`src/donation-expiry.ts`, called by `scheduled` in `src/index.ts`, cron
+  `*/15 * * * *` in `wrangler.jsonc`) takes at most 50 expired `pending` rows, oldest first, and for
+  each asks PayPal to cancel (`POST /v2/invoicing/invoices/{id}/cancel`, no notification) and only then marks
+  the row. A failure on one row is logged and the batch goes on. A PayPal refusal leaves the row
+  `pending` for the next pass. A 404 or 422 is ambiguous (already cancelled, or already paid with the
+  webhook late), so the sweep reads the invoice back and marks the row only if PayPal says `CANCELLED`.
+  A payment that lands between the cancel and the write wins: the guarded `UPDATE` moves nothing.
+  A paid or reversed row is never selected.
+
+Apply `0019` to the remote database by hand **before** the Worker that inserts `expires_at` is
+deployed (`packages/core/docs/01-schema-and-migrations.md`): the insert names the new column.
+
 ## Reading the history: `GET /connect/payments` (#168)
 
 The customer's own list of donations, for the statement page. Same session as every Connect

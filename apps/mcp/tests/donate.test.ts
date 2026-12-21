@@ -1,5 +1,6 @@
 import {
   AdmissionRepository,
+  DONATION_INVOICE_TTL_MS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
   DONATION_RESUME_WINDOW_MS,
@@ -38,6 +39,8 @@ interface PayPalStub {
   createStatus: number;
   sendStatus: number;
   readStatus: number;
+  /** Refuse any create whose payload carries a due date, answering 422. */
+  refuseDueDate: boolean;
   calls: PayPalCall[];
   /** How many invoices the create endpoint has minted, so each id is distinct. */
   created: number;
@@ -46,7 +49,7 @@ interface PayPalStub {
 let paypal: PayPalStub;
 
 function defaultPayPal(): PayPalStub {
-  return { createStatus: 201, sendStatus: 204, readStatus: 200, calls: [], created: 0 };
+  return { createStatus: 201, sendStatus: 204, readStatus: 200, refuseDueDate: false, calls: [], created: 0 };
 }
 
 function invoiceId(call: PayPalCall): string {
@@ -69,6 +72,12 @@ function stubPayPal(): void {
       if (call.path === '/v1/oauth2/token') return Response.json({ access_token: 'test-access-token' });
 
       if (call.path === '/v2/invoicing/invoices' && call.method === 'POST') {
+        const term = (call.body?.detail as Record<string, unknown> | undefined)?.payment_term as
+          | Record<string, unknown>
+          | undefined;
+        if (paypal.refuseDueDate && term?.due_date !== undefined) {
+          return Response.json({ name: 'INVALID_REQUEST', debug_id: 'debug-term-1' }, { status: 422 });
+        }
         if (paypal.createStatus !== 201) {
           return Response.json(
             { name: 'INVALID_REQUEST', debug_id: 'debug-create-1' },
@@ -406,4 +415,63 @@ it('accepts the dashboard origin', async () => {
   const response = await donate(LIVE_SESSION, { amount: '25.00' }, envFor({ accountId }), { origin: DASHBOARD });
   expect(response.status).toBe(200);
   expect(response.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+});
+
+function paymentTerm(call: PayPalCall | undefined): unknown {
+  return (call?.body?.detail as Record<string, unknown> | undefined)?.payment_term;
+}
+
+describe('invoice expiry on the donate route (#182)', () => {
+  it('stores a 24-hour expiry and sends the same deadline to PayPal as a due date', async () => {
+    const accountId = await account();
+    const before = Date.now();
+    const response = await donate(LIVE_SESSION, { amount: '4.00' }, envFor({ accountId }));
+    expect(response.status).toBe(200);
+
+    const row = await db()
+      .prepare('SELECT created_at, expires_at FROM donation_invoices')
+      .first<{ created_at: number; expires_at: number }>();
+    expect(row?.expires_at).toBe((row?.created_at ?? 0) + DONATION_INVOICE_TTL_MS);
+    expect(row?.created_at).toBeGreaterThanOrEqual(before);
+
+    const term = paymentTerm(createCalls()[0]);
+    expect(term).toEqual({
+      term_type: 'DUE_ON_DATE_SPECIFIED',
+      due_date: new Date(row?.expires_at ?? 0).toISOString().slice(0, 10),
+    });
+  });
+
+  it('a pending invoice past its expiry is not resumed, even inside the resume window', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    await donate(LIVE_SESSION, { amount: '4.00' }, env);
+    await db()
+      .prepare('UPDATE donation_invoices SET expires_at = ?')
+      .bind(Date.now() - 1)
+      .run();
+
+    const again = (await (await donate(LIVE_SESSION, { amount: '4.00' }, env)).json()) as Record<string, unknown>;
+
+    expect(again).toMatchObject({ invoiceId: 'INV2-TEST-2', reused: false });
+    expect(createCalls()).toHaveLength(2);
+  });
+
+  it('PayPal refusing the due date is logged and the invoice is still created and sent', async () => {
+    paypal.refuseDueDate = true;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const accountId = await account();
+
+    const response = await donate(LIVE_SESSION, { amount: '4.00' }, envFor({ accountId }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: false });
+    expect(createCalls()).toHaveLength(2);
+    expect(paymentTerm(createCalls()[1])).toEqual({
+      term_type: 'DUE_ON_RECEIPT',
+    });
+    expect(paypal.calls.some((call) => call.path.endsWith('/send'))).toBe(true);
+    expect(await invoiceRows()).toHaveLength(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('refused the due date'), 422, 'debug-term-1');
+    log.mockRestore();
+  });
 });

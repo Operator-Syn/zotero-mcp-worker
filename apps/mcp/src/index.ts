@@ -20,6 +20,7 @@ import {
 } from '@cloudflare/workers-oauth-provider';
 import { boostNotice, usageDay, usageNotice } from '@zmcp/core';
 import { handleConnect } from './connect';
+import { sweepExpiredInvoices } from './donation-expiry';
 import { handleDonationWebhook } from './donations';
 import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
 import { handleMcpPost, methodNotAllowed } from './mcp';
@@ -347,5 +348,14 @@ export default {
     }
 
     return methodNotAllowed();
+  },
+
+  /**
+   * The Worker's one Cron Trigger (every fifteen minutes, declared in `wrangler.jsonc`): cancel the donation invoices that
+   * outlived their 24 hours and mark them `cancelled` (#182). It does its work and returns; the sweep
+   * isolates every row and logs rather than throws, so one bad invoice cannot lose the batch.
+   */
+  async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+    await sweepExpiredInvoices(env);
   },
 } satisfies ExportedHandler<Env>;

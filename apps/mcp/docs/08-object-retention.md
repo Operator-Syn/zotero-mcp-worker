@@ -60,6 +60,8 @@ bunx wrangler r2 bucket lifecycle add zotero-mcp-pdfs copies-expire-7-days --exp
 omitted prefix means all objects, which is what `--force` confirms non-interactively.
 
 If `RETENTION_DAYS` changes, the lifecycle rule changes in the same commit: the code and the
-backstop must agree on one number. There is deliberately no cron trigger and no `scheduled()`
-handler; the read path and the lifecycle rule already cover every copy, and a timer that only
-duplicates them is machinery nobody maintains.
+backstop must agree on one number. Retention deliberately has no timer of its
+own; the read path and the lifecycle rule already cover every copy, and a timer that only
+duplicates them is machinery nobody maintains. The Worker's one `scheduled()` handler is not
+this: it closes expired donation invoices (`docs/12-donations.md`, issue #182) and never reads
+the bucket.
