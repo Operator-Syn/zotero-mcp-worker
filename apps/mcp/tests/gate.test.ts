@@ -7,6 +7,7 @@ import {
   type TenantStatus,
   TenantsRepository,
   USAGE_DAILY_CAP,
+  USAGE_RENDER_WEIGHT,
 } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
@@ -16,6 +17,7 @@ import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql
 import migration0010 from '../../../packages/core/migrations/0010_access_tokens.sql?raw';
 import migration0013 from '../../../packages/core/migrations/0013_admissions.sql?raw';
 import worker from '../src/index';
+import { MAX_BATCH } from '../src/mcp';
 import { authorizeTenantRequest } from '../src/principal';
 import { clearLibraryCache } from '../src/zotero';
 
@@ -674,6 +676,134 @@ describe('rate limits', () => {
 
     expect(response.status).toBe(200);
     expect(await resultText(response)).toContain('No items matched');
+  });
+});
+
+/**
+ * Issue #215: the gate charges per `tools/call` in the request, not per request. A batch of N calls does N
+ * executions, so it must cost N weights on the daily counter and N draws on the rate bucket.
+ */
+describe('a batch is charged per tool call', () => {
+  function batch(names: string[], token: string | null = TOKEN_A): Request {
+    return new Request('https://example.com/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify(
+        names.map((name, index) => ({
+          jsonrpc: '2.0',
+          id: index + 1,
+          method: 'tools/call',
+          params: { name, arguments: name === 'zotero_pdf_pages' ? { attachmentKey: 'AAAA' } : {} },
+        })),
+      ),
+    });
+  }
+
+  function clockAtNoon(): Date {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date('2026-12-20T00:00:00.000Z');
+    vi.setSystemTime(now);
+    return now;
+  }
+
+  /** A store that answers the gate's metadata and every search; a render attempt fails inside the tool, after its charge. */
+  function stubStore(): void {
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json([]);
+      if (call.url.pathname === `/users/${OWN}/items/top`) {
+        return Response.json([], { headers: { 'Total-Results': '0' } });
+      }
+      return new Response('unavailable', { status: 503 });
+    });
+  }
+
+  it('charges a batch of renders one render weight each', async () => {
+    await seedTenant({ credential: 'plain', writesOptIn: true });
+    const now = clockAtNoon();
+    const repo = new TenantsRepository(db);
+    stubStore();
+
+    await run(batch(['zotero_pdf_pages', 'zotero_pdf_pages', 'zotero_pdf_pages']));
+
+    // Three renders at 20 each. Charged once per request this would read 20.
+    expect(await repo.getUsage(TENANT_A, now, 'render')).toBe(3 * USAGE_RENDER_WEIGHT);
+    expect(await repo.getUsage(TENANT_A, now, 'read')).toBe(0);
+  });
+
+  it('charges a mixed batch each call at its own kind', async () => {
+    await seedTenant({ credential: 'plain', writesOptIn: true });
+    const now = clockAtNoon();
+    const repo = new TenantsRepository(db);
+    stubStore();
+
+    await run(batch(['zotero_search', 'zotero_pdf_pages', 'zotero_search', 'zotero_pdf_pages']));
+
+    expect(await repo.getUsage(TENANT_A, now, 'render')).toBe(2 * USAGE_RENDER_WEIGHT);
+    expect(await repo.getUsage(TENANT_A, now, 'read')).toBe(2);
+  });
+
+  it('charges a batch of reads one read each', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubStore();
+
+    const response = await run(batch(Array.from({ length: 5 }, () => 'zotero_search')));
+
+    expect(response.status).toBe(200);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(5);
+  });
+
+  it('paces a batch by its total weight, and spends no daily budget when the bucket refuses it', async () => {
+    await seedTenant({ credential: 'plain', writesOptIn: true });
+    const now = clockAtNoon();
+    stubFetch(() => {
+      throw new Error('a paced batch must not reach Zotero or the renderer');
+    });
+
+    // The burst is 120 read-equivalents: six renders fit, the seventh does not.
+    const response = await run(batch(Array.from({ length: 7 }, () => 'zotero_pdf_pages')));
+
+    expect(response.status).toBe(429);
+    expect(((await response.json()) as { code?: string }).code).toBe('rate_limit');
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'render')).toBe(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a batch the daily cap cannot cover, before any tool runs', async () => {
+    await seedTenant({ credential: 'plain', writesOptIn: true });
+    const now = clockAtNoon();
+    const repo = new TenantsRepository(db);
+    // Room for exactly one more render.
+    await repo.incrementUsage(TENANT_A, USAGE_DAILY_CAP - USAGE_RENDER_WEIGHT, now, 'render');
+    stubFetch(() => {
+      throw new Error('a capped batch must not reach Zotero or the renderer');
+    });
+
+    const response = await run(batch(['zotero_pdf_pages', 'zotero_pdf_pages']));
+
+    expect(response.status).toBe(429);
+    expect(((await response.json()) as { code?: string }).code).toBe('daily_cap');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a batch over the bound before any tool runs, and charges nothing for it', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubFetch(() => {
+      throw new Error('an over-long batch must not reach Zotero');
+    });
+
+    const response = await run(batch(Array.from({ length: MAX_BATCH + 1 }, () => 'zotero_search')));
+
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as { error: { code: number } };
+    expect(body.error.code).toBe(-32600);
+    expect(calls).toHaveLength(0);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(0);
   });
 });
 

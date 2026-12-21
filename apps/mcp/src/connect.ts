@@ -23,6 +23,8 @@ import {
   AuditRepository,
   allowedDashboardOrigin,
   BOOST_DURATION_DAYS,
+  consumeRate,
+  DONATION_CURRENCY,
   DONATION_INVOICE_TTL_MS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
@@ -683,17 +685,23 @@ async function handlePayments(request: Request, env: Env): Promise<Response> {
   // One more than asked for: its presence is the only way to know a next page exists.
   const rows = await new DonationInvoiceRepository(env.DB).listForTenant(tenant.id, before, limit + 1);
   const page = rows.slice(0, limit);
+  // A reservation holds the place of an invoice PayPal has not named yet
+  // (`POST /connect/donate`, #206): it is not something the person can pay or
+  // receipt, so it is not history. Only the answer is filtered — the cursor is
+  // still the last row read, or a page boundary could repeat or skip one.
   const last = page.at(-1);
   return json({
-    payments: page.map((row) => ({
-      invoiceId: row.invoiceId,
-      amount: row.amount,
-      currency: row.currency,
-      status: row.status,
-      createdAt: row.createdAt,
-      paidAt: row.paidAt,
-      days: daysBought(row.status),
-    })),
+    payments: page
+      .filter((row) => !row.invoiceId.startsWith(DONATION_RESERVATION_PREFIX))
+      .map((row) => ({
+        invoiceId: row.invoiceId,
+        amount: row.amount,
+        currency: row.currency,
+        status: row.status,
+        createdAt: row.createdAt,
+        paidAt: row.paidAt,
+        days: daysBought(row.status),
+      })),
     nextCursor: rows.length > limit && last !== undefined ? String(last.createdAt) : null,
   });
 }
@@ -878,6 +886,68 @@ async function handleTokenRevoke(request: Request, env: Env): Promise<Response> 
 }
 
 /**
+ * How many unpaid invoices one tenant may hold at once (issue #206).
+ *
+ * Five: a person deciding what to give may leave a link or two open, and
+ * `DONATION_RESUME_WINDOW_MS` already absorbs a double-click on one of them, so
+ * a handful is intent. Past that the requests are a loop, and every miss costs a
+ * PayPal token, a create, a send, a read and an email to the account's own
+ * address. A place frees when its invoice is paid or lapses, so the count is the
+ * tenant's outstanding intent, not a permanent allowance.
+ */
+export const DONATION_PENDING_LIMIT = 5;
+
+/**
+ * A place in the pending set, taken by one statement so two requests cannot both
+ * take the last one: the row is inserted only while this tenant holds fewer than
+ * `?7` pending invoices whose expiry is still ahead. `createAccessToken` reserves
+ * its token's place the same way.
+ *
+ * The id inserted here is a reservation, not an invoice: PayPal assigns the real
+ * one, so the row is renamed once the send is confirmed (`DONATION_FINALIZE`).
+ * The prefix carries a colon, which `INVOICE_ID` refuses, so the receipt route
+ * cannot read a row that does not name an invoice yet.
+ */
+const DONATION_RESERVE = `
+  INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6
+  WHERE (
+    SELECT COUNT(*) FROM donation_invoices
+    WHERE tenant_id = ?2 AND status = 'pending' AND expires_at > ?5
+  ) < ?7
+  RETURNING invoice_id
+`;
+
+/**
+ * The reserved row becomes the invoice's own row, in place. Renaming rather than
+ * deleting and inserting is what keeps the pending count from dipping between
+ * the two: a concurrent request could otherwise take the place this one holds.
+ */
+const DONATION_FINALIZE = `
+  UPDATE donation_invoices SET invoice_id = ?1 WHERE invoice_id = ?2 AND status = 'pending'
+`;
+
+/** Gives back a place taken for an invoice that was never recorded. */
+const DONATION_RELEASE = "DELETE FROM donation_invoices WHERE invoice_id = ? AND status = 'pending'";
+
+/**
+ * When the oldest live pending invoice lapses. A refused tenant is told that
+ * wait, which is the soonest a place must free of its own accord — paying one
+ * frees it sooner, and the sentence says so.
+ */
+const DONATION_NEXT_FREE = `
+  SELECT MIN(expires_at) AS next FROM donation_invoices
+  WHERE tenant_id = ? AND status = 'pending' AND expires_at > ?
+`;
+
+const DONATION_RESERVATION_PREFIX = 'reserve:';
+
+/** A reservation id: the prefix and random hex, a shape PayPal never issues. */
+function donationReservationId(): string {
+  return `${DONATION_RESERVATION_PREFIX}${hex(crypto.getRandomValues(new Uint8Array(16)))}`;
+}
+
+/**
  * `POST /connect/donate`: turn one signed-in click into one PayPal invoice
  * naming the caller's own tenant, and answer the URL they pay at.
  *
@@ -886,7 +956,14 @@ async function handleTokenRevoke(request: Request, env: Env): Promise<Response> 
  * uses, the email from `accounts.email` — so a request carrying either is
  * ignored rather than honoured. A double-click inside `DONATION_RESUME_WINDOW_MS`
  * reads the pending invoice back and answers `reused: true`; PayPal sees one
- * create.
+ * create, and the bucket is charged nothing for that resume.
+ *
+ * A new invoice costs one charge from the tenant's own rate bucket and one place
+ * in its pending set, both taken before PayPal is called: the charge paces the
+ * route, and the place — at most `DONATION_PENDING_LIMIT` live at once — is what
+ * stops the amount being cycled into an unbounded number of invoices and emails
+ * (issue #206). A refusal is `429` with `Retry-After` and reaches neither PayPal
+ * nor the tenant's address.
  *
  * This route grants nothing. The boost still comes only from
  * `POST /paypal/webhook`, which reads the `eisora-tenant:` reference off the
@@ -928,12 +1005,24 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
 
   const invoices = new DonationInvoiceRepository(env.DB);
   const now = Date.now();
+  const clock = new Date(now);
 
   try {
-    // Resume before create: the invoice already sent is the one intent. Its row
-    // is only ever written after a confirmed send, so it is safe to hand back.
+    // Resume before create: the invoice already sent is the one intent. A row
+    // that names an invoice was only ever written after a confirmed send, so it
+    // is safe to hand back; the one row that does not name one yet is the
+    // reservation answered below.
     const pending = await invoices.pendingFor(tenant.id, amount, now - DONATION_RESUME_WINDOW_MS, now);
     if (pending !== null) {
+      // A reservation is an invoice being created right now, not one to read
+      // back: PayPal does not know the id yet, so reading it would report a
+      // failure that is not one. The second click is answered with the wait
+      // instead — and, like any resume, it charges the bucket nothing.
+      if (pending.invoiceId.startsWith(DONATION_RESERVATION_PREFIX)) {
+        const creating = json({ error: 'This invoice is still being created. Try again in a moment.' }, 429);
+        creating.headers.set('retry-after', '2');
+        return creating;
+      }
       const payUrl = recipientViewUrl(await readInvoice(env, pending.invoiceId));
       if (payUrl === null) {
         console.error(`donate: PayPal returned no payer URL for ${pending.invoiceId}`);
@@ -942,45 +1031,98 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
       return json({ invoiceId: pending.invoiceId, amount, payUrl, reused: true });
     }
 
-    const token = await accessToken(env);
-    const invoiceNumber = `EISORA-${now.toString(36)}-${hex(crypto.getRandomValues(new Uint8Array(4)))}`;
-    const invoice = { tenantId: tenant.id, amount, email, invoiceNumber };
-    let invoiceId: string;
-    try {
-      invoiceId = await createInvoice(
-        env,
-        donationInvoice({ ...invoice, expiresAt: now + DONATION_INVOICE_TTL_MS }),
-        token,
+    // One charge, for a new invoice only, before PayPal is called: this is the
+    // only thing that paces four upstream calls and an email. It is the tenant's
+    // own bucket — the one its MCP calls spend — so a boost widens it too.
+    const limits = effectiveLimits(tenant.boostUntil, clock);
+    const pace = await consumeRate(env.DB, tenant.id, 'read', clock, limits.rateBurst, limits.rateRefillPerSecond);
+    if (!pace.allowed) {
+      const paced = json({ error: 'Too many donation invoices just now. Try again shortly.' }, 429);
+      paced.headers.set('retry-after', String(pace.retryAfterSeconds));
+      return paced;
+    }
+
+    // The place is taken before PayPal is called, so a tenant already holding
+    // the limit mints no further invoice (and sends no further email) even under
+    // a burst: the count and the insert are one statement, as an access token's
+    // place is.
+    const reserved = donationReservationId();
+    const placed = await env.DB.prepare(DONATION_RESERVE)
+      .bind(reserved, tenant.id, amount, DONATION_CURRENCY, now, now + DONATION_INVOICE_TTL_MS, DONATION_PENDING_LIMIT)
+      .first<{ invoice_id: string }>();
+    if (placed === null) {
+      const next = await env.DB.prepare(DONATION_NEXT_FREE).bind(tenant.id, now).first<{ next: number | null }>();
+      const freeAt = next?.next ?? now + DONATION_INVOICE_TTL_MS;
+      const capped = json(
+        {
+          error: `You already have ${DONATION_PENDING_LIMIT} unpaid donation invoices. Pay one, or wait for it to expire, before starting another.`,
+        },
+        429,
       );
+      capped.headers.set('retry-after', String(Math.max(1, Math.ceil((freeAt - now) / 1000))));
+      return capped;
+    }
+
+    let recorded = false;
+    try {
+      const token = await accessToken(env);
+      const invoiceNumber = `EISORA-${now.toString(36)}-${hex(crypto.getRandomValues(new Uint8Array(4)))}`;
+      const invoice = { tenantId: tenant.id, amount, email, invoiceNumber };
+      let invoiceId: string;
+      try {
+        invoiceId = await createInvoice(
+          env,
+          donationInvoice({ ...invoice, expiresAt: now + DONATION_INVOICE_TTL_MS }),
+          token,
+        );
+      } catch (error) {
+        // The due date is a courtesy to the payer, and our own expiry still closes the invoice, so a refusal of
+        // it must not stop a donation: log it and create the invoice without the date.
+        if (!(error instanceof PayPalError) || (error.status !== 400 && error.status !== 422)) throw error;
+        console.error(
+          'donate: PayPal refused the due date, creating the invoice without it',
+          error.status,
+          error.debugId,
+        );
+        invoiceId = await createInvoice(env, donationInvoice(invoice), token);
+      }
+      await sendInvoice(env, invoiceId, token);
+
+      // The invoice is sent before its row names it: a crash between the two
+      // leaves an invoice the payer received and a row that is still only a
+      // reservation, never a row PayPal never made. The reservation is renamed
+      // rather than replaced, so the pending count does not dip in between.
+      try {
+        const renamed = await env.DB.prepare(DONATION_FINALIZE).bind(invoiceId, reserved).run();
+        recorded = (renamed.meta.changes ?? 0) > 0;
+        if (!recorded) console.error(`donate: the place reserved for ${invoiceId} was gone when the invoice was sent`);
+      } catch (failure) {
+        // The payer's invoice exists and works; failing the answer would only
+        // invite a retry that mails a second one.
+        console.error('donate: could not record the sent invoice', failure);
+      }
+
+      const payUrl = recipientViewUrl(await readInvoice(env, invoiceId, token));
+      if (payUrl === null) {
+        console.error(`donate: PayPal returned no payer URL for ${invoiceId}`);
+        return json({ error: 'paypal_unavailable' }, 502);
+      }
+      return json({ invoiceId, amount, payUrl, reused: false });
     } catch (error) {
-      // The due date is a courtesy to the payer, and our own expiry still closes the invoice, so a refusal of
-      // it must not stop a donation: log it and create the invoice without the date.
-      if (!(error instanceof PayPalError) || (error.status !== 400 && error.status !== 422)) throw error;
-      console.error(
-        'donate: PayPal refused the due date, creating the invoice without it',
-        error.status,
-        error.debugId,
-      );
-      invoiceId = await createInvoice(env, donationInvoice(invoice), token);
-    }
-    await sendInvoice(env, invoiceId, token);
-
-    // The invoice is sent before it is recorded: a crash between the two leaves
-    // an invoice the payer received and no row, never a row PayPal never made.
-    try {
-      await invoices.record({ invoiceId, tenantId: tenant.id, amount, createdAt: now });
-    } catch (failure) {
-      // The payer's invoice exists and works; failing the answer would only
-      // invite a retry that mails a second one.
-      console.error('donate: could not record the sent invoice', failure);
-    }
-
-    const payUrl = recipientViewUrl(await readInvoice(env, invoiceId, token));
-    if (payUrl === null) {
-      console.error(`donate: PayPal returned no payer URL for ${invoiceId}`);
+      // A row that never became the invoice's own row gives its place back, so a
+      // failed attempt does not hold a slot for the whole invoice lifetime. A
+      // recorded one keeps it: the payer's invoice exists.
+      if (!recorded) {
+        try {
+          await env.DB.prepare(DONATION_RELEASE).bind(reserved).run();
+        } catch (failure) {
+          console.error('donate: could not give back the reserved place', failure);
+        }
+      }
+      if (!(error instanceof PayPalError)) throw error;
+      console.error('donate: paypal unavailable', error.status, error.debugId);
       return json({ error: 'paypal_unavailable' }, 502);
     }
-    return json({ invoiceId, amount, payUrl, reused: false });
   } catch (error) {
     if (!(error instanceof PayPalError)) throw error;
     console.error('donate: paypal unavailable', error.status, error.debugId);
@@ -1056,6 +1198,13 @@ async function handleSignOut(request: Request, env: Env): Promise<Response> {
   return response;
 }
 
+/**
+ * `/connect/payments/<id>`: matched by `route()`'s default branch, and the one
+ * path that is a route without being a key of `ROUTE_METHODS`. One pattern for
+ * both, so a dispatch and its preflight cannot disagree.
+ */
+const RECEIPT_PATH = /^\/connect\/payments\/([^/]+)$/;
+
 const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
   '/connect/key': 'POST',
   '/connect/state': 'GET',
@@ -1093,7 +1242,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     case '/connect/payments':
       return handlePayments(request, env);
     default: {
-      const receipt = /^\/connect\/payments\/([^/]+)$/.exec(pathname);
+      const receipt = RECEIPT_PATH.exec(pathname);
       if (receipt !== null) {
         let invoiceId = '';
         try {
@@ -1147,7 +1296,11 @@ export async function handleConnect(request: Request, env: Env): Promise<Respons
     );
   }
 
-  const method = ROUTE_METHODS[new URL(request.url).pathname];
+  // The receipt route is a pattern rather than a key of `ROUTE_METHODS`, so it is
+  // answered here by name: without that, its preflight skipped `dashboardPreflight`
+  // and landed in `handlePayment`, which answered `405` (issue #209).
+  const pathname = new URL(request.url).pathname;
+  const method = ROUTE_METHODS[pathname] ?? (RECEIPT_PATH.test(pathname) ? 'GET' : undefined);
   if (method !== undefined) {
     const preflight = dashboardPreflight(request, issuer, `${method}, OPTIONS`);
     if (preflight !== null) return preflight;

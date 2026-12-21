@@ -74,11 +74,15 @@ now. It returns the new instant, and throws for an unknown tenant rather than
 recording nothing.
 
 The caller is now `apps/mcp/src/donations.ts`: a verified
-`INVOICING.INVOICE.PAID` for a fully paid invoice resolves the tenant from the
-invoice's `custom_id` and calls `recordBoost`. The webhook's idempotency record
-(`donation_events`, migration `0008`) is inserted before this call, so a retry
-cannot extend the boost twice. A refund writes an audit row and deliberately
-does **not** shorten `boost_until`.
+`INVOICING.INVOICE.PAID` for a fully paid invoice resolves the tenant from
+`detail.reference`, or its private twin `detail.memo`, behind `eisora-tenant:`,
+and calls `recordBoost`. A bare `custom_id` names nobody (#208): this service
+never writes one, so a value there was written outside the Worker. "Fully paid"
+means a positive total covered by money paid in `DONATION_CURRENCY` (#210), so a
+zero-total invoice and a payment in another currency are refused. The webhook's
+idempotency record (`donation_events`, migration `0008`) is inserted before this
+call, so a retry cannot extend the boost twice. A refund writes an audit row and
+deliberately does **not** shorten `boost_until`.
 
 ## Tests
 
