@@ -4,11 +4,17 @@ import { fileURLToPath } from 'node:url';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NO_RECEIPT_SENTENCE, NOT_A_TAX_DOCUMENT, NOT_REFUNDABLE, ReceiptPage } from '~/components/ReceiptPage';
+import {
+  NO_RECEIPT_SENTENCE,
+  ReceiptPage,
+  THANKS_HOPE,
+  THANKS_LINE,
+  thanksNote,
+} from '~/components/ReceiptPage';
 import { CONTACT_EMAIL } from '~/content/site';
 import { createConnectApi } from '~/lib/api';
 import { PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
-import { paymentDate } from '~/lib/payments';
+
 
 /**
  * Issue #170: the receipt against a stubbed `GET /connect/payments/{invoiceId}`. A receipt is for a settled transaction;
@@ -45,7 +51,7 @@ afterEach(() => {
 });
 
 describe('the receipt document', () => {
-  it('states every fact of a paid transaction, and its two limits', async () => {
+  it('states every fact of a paid transaction, and thanks the donor', async () => {
     const { api, stub } = receipt(Response.json(body()));
     const { container } = render(<ReceiptPage api={api} invoiceId="INV-2026-0042" signInHref={SIGN_IN} />);
 
@@ -53,13 +59,16 @@ describe('the receipt document', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('Eisora');
     expect(text).toContain(CONTACT_EMAIL);
-    expect(text).toContain('12.50');
-    expect(text).toContain('USD');
-    expect(text).toContain(paymentDate(CLEARED));
-    expect(text).toContain('INV-2026-0042');
+    expect(container.querySelector('.receipt-amount')?.textContent).toBe('12.50');
+    expect(container.querySelector('.receipt-currency')?.textContent).toBe('USD');
+    expect(text).toContain('20 December 2026');
+    expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}/u);
+    expect(container.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-20');
+    expect(container.querySelector('.receipt-invoice')?.textContent).toBe('INV-2026-0042');
     expect(text).toContain('30 days');
-    expect(text).toContain(NOT_A_TAX_DOCUMENT);
-    expect(text).toContain(NOT_REFUNDABLE);
+    expect(text).toContain(THANKS_LINE);
+    expect(text).toContain(thanksNote(30));
+    expect(text).toContain(THANKS_HOPE);
     expect(text).toContain('print dialog');
     // The one request is the path segment, and it carries no query string.
     expect(stub.mock.calls.map(([url]) => String(url))).toEqual([`${MCP}/connect/payments/INV-2026-0042`]);
@@ -84,8 +93,7 @@ describe('the receipt document', () => {
       'USD',
       'INV-2026-0042',
       CONTACT_EMAIL,
-      NOT_A_TAX_DOCUMENT,
-      NOT_REFUNDABLE,
+      THANKS_LINE,
       'Cleared',
     ]) {
       expect(text, fact).not.toContain(fact);
@@ -118,6 +126,25 @@ describe('the receipt document', () => {
     expect(text).not.toContain('!');
     expect(text).not.toContain(' \u00b7 ');
     expect(text).not.toMatch(/total|balance|boost ends|until/i);
+  });
+});
+
+describe('the closing note', () => {
+  it('reads as the first person thanking a donor, with the days from the receipt and no limits', async () => {
+    const { api } = receipt(Response.json(body({ days: 30 })));
+    const { container } = render(<ReceiptPage api={api} invoiceId="INV-2026-0042" signInHref={SIGN_IN} />);
+    await screen.findByRole('heading', { name: 'Receipt' });
+    const text = container.textContent ?? '';
+    expect(text).toContain('a doubled allowance for the next 30 days.');
+    expect(text).not.toMatch(/refund|tax|deduct|not a /i);
+  });
+
+  it('says what a row bought, not a typed number', () => {
+    expect(thanksNote(1)).toContain('a doubled allowance for one day.');
+    expect(thanksNote(1)).not.toContain('days');
+    expect(thanksNote(7)).toContain('for the next 7 days.');
+    expect(thanksNote(0)).not.toMatch(/allowance|buys/);
+    expect(thanksNote(0).endsWith('the hours between.')).toBe(true);
   });
 });
 
