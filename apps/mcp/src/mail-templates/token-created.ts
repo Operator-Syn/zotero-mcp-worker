@@ -26,8 +26,10 @@
  *   Desktop" or "work laptop, Cursor" and short enough that no label can turn
  *   one sentence into a wall of text. Control characters are dropped.
  *
- * The instant is the time of rendering: the send is awaited straight after the
- * insert, so it is the creation to within the request, and it needs no var.
+ * The instant is deliberately absent. The message is sent inside the request that
+ * created the token, so the mail's own `Date` header is the record, and a template
+ * that formatted a clock would be printing a log line at a customer — to say
+ * nothing of the clock read, which a template does not get to take.
  *
  * The button word is the dashboard's own
  * (`apps/dashboard/src/components/AccessTokens.tsx`: "Revoke"), so there is one phrasing to keep true.
@@ -63,9 +65,12 @@ export const tokenCreated = {
   render(vars: TokenCreatedVars): RenderedMail {
     if (typeof vars.label !== 'string') throw new Error('token-created: label must be a string');
     return compose('An Eisora access token was created', [
-      `An access token labelled "${shownLabel(vars.label)}" was just created on your Eisora account, at ${new Date().toISOString()} (UTC).`,
+      `An access token labelled "${shownLabel(vars.label)}" was just created on your Eisora account.`,
       'An account can hold at most five access tokens at a time. The token itself was shown once, when it was created, and cannot be shown again: Eisora keeps only a fingerprint of it.',
-      'If this was not you, open the dashboard and revoke the token. A revoked token stops working at once.',
+      {
+        text: 'If this was not you, open the dashboard and revoke the token. A revoked token stops working at once.',
+        marked: true,
+      },
     ]);
   },
 };
