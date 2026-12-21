@@ -28,3 +28,17 @@ export function paymentDate(instant: number): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
+
+/**
+ * Whether a payment has a receipt. A receipt is for a transaction that happened: a `paid` row, and a `reversed` one
+ * (it did happen, and the receipt says it was reversed). `pending` and `cancelled` never cleared, so there is nothing
+ * to receipt, and neither does a status this page has never seen.
+ */
+export function hasReceipt(status: string): boolean {
+  return status === 'paid' || status === 'reversed';
+}
+
+/** Where a payment's receipt lives. The id is the one PayPal assigned, escaped as one path segment. */
+export function receiptPath(invoiceId: string): string {
+  return `/connect/payments/${encodeURIComponent(invoiceId)}`;
+}
