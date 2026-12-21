@@ -6,8 +6,10 @@ import {
   crossedBoostThresholds,
   crossedUsageThresholds,
   effectiveLimits,
+  type SpokenNotice,
   TenantsRepository,
   USAGE_DAILY_CAP,
+  USAGE_NOTICE_SPENT,
   usageDay,
   usageNotice,
 } from '@zmcp/core';
@@ -43,6 +45,11 @@ const repo = () => new TenantsRepository(db);
 
 /** Charge one read at `now` and return the sentence the gate would append, if any. */
 async function readAt(now: Date, boostUntil: number | null = null): Promise<string | null> {
+  return (await spokenAt(now, boostUntil))?.text ?? null;
+}
+
+/** The same call, keeping the whole answer: the threshold and cycle as well as the sentence. */
+async function spokenAt(now: Date, boostUntil: number | null = null): Promise<SpokenNotice | null> {
   const decision = await consumeUsage(db, TENANT, 'read', now, effectiveLimits(boostUntil, now));
   if (!decision.allowed) throw new Error('the charge was refused');
   return usageNotice(db, {
@@ -188,8 +195,10 @@ describe('boost notices', () => {
   const DAY = 86_400_000;
 
   /** Ask for the boost sentence at `now`, with `boostUntil` defaulting to ENDS. */
-  const at = (now: Date, boostUntil: number | null = ENDS): Promise<string | null> =>
+  const spoken = (now: Date, boostUntil: number | null = ENDS): Promise<SpokenNotice | null> =>
     boostNotice(db, { tenantId: TENANT, boostUntil, now });
+  const at = async (now: Date, boostUntil: number | null = ENDS): Promise<string | null> =>
+    (await spoken(now, boostUntil))?.text ?? null;
 
   it('says nothing, and writes nothing, for a tenant that never donated', async () => {
     expect(await at(DAY_ONE, null)).toBeNull();
@@ -242,7 +251,7 @@ describe('boost notices', () => {
     // week window is crossed again — a different cycle, so it speaks again.
     const extended = ENDS + 2 * DAY;
 
-    const again = await boostNotice(db, { tenantId: TENANT, boostUntil: extended, now: fiveDays });
+    const again = (await boostNotice(db, { tenantId: TENANT, boostUntil: extended, now: fiveDays }))?.text;
     expect(again).toBe('Your donor boost ends on 2026-12-28. Limits return to the base rate after that.');
   });
 
@@ -271,5 +280,58 @@ describe('boost notices', () => {
       .bind(TENANT)
       .all<{ kind: string }>();
     expect(kinds.results.map((row) => row.kind)).toEqual(['boost', 'usage']);
+  });
+});
+
+/**
+ * The notice names the threshold and cycle it spoke (#138), so a caller that
+ * mails a wall or a deadline keys the mail on the same identity the row carries.
+ */
+describe('which threshold spoke', () => {
+  const ENDS = Date.parse('2026-12-26T12:00:00.000Z');
+  const DAY = 86_400_000;
+
+  it('names the highest fresh percentage and the allowance day', async () => {
+    await repo().incrementUsage(TENANT, 9_199, DAY_ONE);
+
+    const spoken = await spokenAt(DAY_ONE);
+
+    expect(spoken).toMatchObject({ kind: 'usage', threshold: 90, cycleKey: usageDay(DAY_ONE) });
+    expect(await rows()).toEqual([50, 75, 90]);
+  });
+
+  it('names the spent threshold when the pool is empty, even if lesser ones are fresh in the same call', async () => {
+    await repo().incrementUsage(TENANT, 9_999, DAY_ONE);
+
+    const spoken = await spokenAt(DAY_ONE);
+
+    expect(spoken).toMatchObject({ kind: 'usage', threshold: USAGE_NOTICE_SPENT, cycleKey: usageDay(DAY_ONE) });
+    expect(spoken?.text).toMatch(/^That used the last of today's allowance\./u);
+  });
+
+  it('moves the cycle with the allowance day', async () => {
+    await repo().incrementUsage(TENANT, 9_999, DAY_ONE);
+    await spokenAt(DAY_ONE);
+    await repo().incrementUsage(TENANT, 9_999, DAY_TWO);
+
+    expect(await spokenAt(DAY_TWO)).toMatchObject({ threshold: USAGE_NOTICE_SPENT, cycleKey: usageDay(DAY_TWO) });
+  });
+
+  it('names the smallest fresh boost window and the end instant as the cycle', async () => {
+    const lastDay = BOOST_NOTICE_WINDOWS[2];
+    const hoursLeft = new Date(ENDS - 2 * 3_600_000);
+
+    const spoken = await boostNotice(db, { tenantId: TENANT, boostUntil: ENDS, now: hoursLeft });
+
+    expect(spoken).toMatchObject({ kind: 'boost', threshold: lastDay, cycleKey: String(ENDS) });
+    expect(lastDay).toBe(DAY);
+  });
+
+  it('names the week window when only the week has been reached, and the smaller one later', async () => {
+    const week = await boostNotice(db, { tenantId: TENANT, boostUntil: ENDS, now: new Date(ENDS - 5 * DAY) });
+    const last = await boostNotice(db, { tenantId: TENANT, boostUntil: ENDS, now: new Date(ENDS - 3_600_000) });
+
+    expect(week?.threshold).toBe(BOOST_NOTICE_WINDOWS[0]);
+    expect(last?.threshold).toBe(BOOST_NOTICE_WINDOWS[2]);
   });
 });
