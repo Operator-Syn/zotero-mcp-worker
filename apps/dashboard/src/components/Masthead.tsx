@@ -26,11 +26,16 @@ export function Masthead({ email = null }: { readonly email?: string | null }) {
           </svg>
           {PRODUCT_NAME}
         </a>
-        <div className="text-right">
+        <div className="flex min-w-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-1">
           <p className="font-pen text-[1.6rem] leading-none text-blue-pen">your Zotero connection</p>
           {email !== null && (
-            <p className="mt-1 font-pen text-[1.1rem] leading-tight text-ink-soft">
-              signed in as <span className="break-all">{email}</span>
+            // One row, and two faces on purpose: the phrase is ours and stays in the
+            // hand, while the address is the visitor's data and someone has to read it
+            // letter by letter, so it is set in the serif at a size that survives a
+            // glance. Under the label it was neither.
+            <p className="min-w-0 border-l border-ink/25 pl-3 leading-none">
+              <span className="font-pen text-[1.2rem] text-ink-soft">signed in as</span>{' '}
+              <span className="break-all font-serif text-[1rem] text-ink">{email}</span>
             </p>
           )}
         </div>

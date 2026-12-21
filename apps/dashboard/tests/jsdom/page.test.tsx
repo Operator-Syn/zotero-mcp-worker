@@ -48,8 +48,35 @@ const SIGNED_OUT = () => Response.json({ error: 'Sign in to continue.' }, { stat
 describe('whose account this is', () => {
   it('names the signed-in address in the masthead', async () => {
     render(stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) }).view());
-    const line = await screen.findByText(/signed in as/i);
-    expect(line.textContent).toContain('reader@example.com');
+    const phrase = await screen.findByText('signed in as');
+    expect(phrase.parentElement?.textContent).toContain('reader@example.com');
+  });
+
+  /**
+   * The label and the address share one row, and the address is set in the serif
+   * (owner, 2026-12-22: "I think they could fit in the same row", after the stacked
+   * version came back unreadable). The phrase is the page's own words and stays in the
+   * hand; the address is the visitor's data, is read letter by letter, and a
+   * handwriting face at caption size on a tinted bar is the one place it cannot be.
+   */
+  it('keeps the label and the address on one baseline, with the address in the serif', async () => {
+    render(stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) }).view());
+
+    const label = await screen.findByText('your Zotero connection');
+    const phrase = await screen.findByText('signed in as');
+    const line = phrase.parentElement as HTMLElement;
+    const address = await screen.findByText('reader@example.com');
+
+    // One row: the label and the identity are siblings in the same baseline-aligned box.
+    expect(label.parentElement).toBe(line.parentElement);
+    expect(label.parentElement?.className).toContain('items-baseline');
+
+    expect(address.className).toContain('font-serif');
+    expect(address.className).not.toContain('font-pen');
+
+    // The address is not a second line under the label: nothing between them stacks.
+    expect(line.className).not.toContain('text-right');
+    expect(line.className).not.toContain('mt-1');
   });
 
   it('names the account before a key is pasted too, which is when the wrong one is easiest to miss', async () => {
@@ -65,14 +92,15 @@ describe('whose account this is', () => {
       }).view(),
     );
     await screen.findByLabelText('Zotero API key');
-    expect(screen.getByText(/signed in as/i).textContent).toContain('reader@example.com');
+    expect(screen.getByText('signed in as').parentElement?.textContent).toContain('reader@example.com');
   });
 
   it('says nothing about an account it was not told, rather than guessing', async () => {
     const { account: _dropped, ...withoutAccount } = CONNECTED;
     render(stubApi({ 'GET /connect/state': () => Response.json(withoutAccount) }).view());
     await screen.findByText(/Your Zotero key is connected/);
-    expect(screen.queryByText(/signed in as/i)).toBeNull();
+    expect(screen.queryByText('signed in as')).toBeNull();
+    expect(screen.queryByText('reader@example.com')).toBeNull();
   });
 });
 const NO_KEY = () => Response.json({ connected: false, permissions: null, libraries: [] });
