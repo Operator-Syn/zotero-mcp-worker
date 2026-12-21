@@ -204,13 +204,22 @@ that disagree, and the weaker one would keep blocking people.
 intent in any status, and the answer comes from the stored row, never from the request: `amount` is
 the row's, so a retried intent carrying another amount is still the same invoice.
 
-| Stored row                  | Answer                                                                                              |
-| --------------------------- | --------------------------------------------------------------------------------------------------- |
-| `pending`                   | `{ invoiceId, amount, payUrl, status: "pending", reused: true }`, the URL read back from PayPal     |
-| `paid`, `reversed`          | `{ invoiceId, amount, status, reused: true }`, no `payUrl`: the money already moved, nothing to pay |
-| `cancelled`                 | `{ invoiceId, amount, status: "cancelled", reused: true }`, no `payUrl`: the invoice is closed      |
-| a `reserve:` row, `pending` | `429`, `Retry-After: 2`: an invoice still being created, not one to read back                       |
-| a `reserve:` row, otherwise | `409`: a creation that never finished and lapsed; the person starts again with a new key            |
+| Stored row                   | Answer                                                                                              |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| `pending`, still live        | `{ invoiceId, amount, payUrl, status: "pending", reused: true }`, the URL read back from PayPal     |
+| `pending`, past `expires_at` | `{ invoiceId, amount, status: "cancelled", reused: true }`, no `payUrl`: the route closes it (#243) |
+| `paid`, `reversed`           | `{ invoiceId, amount, status, reused: true }`, no `payUrl`: the money already moved, nothing to pay |
+| `cancelled`                  | `{ invoiceId, amount, status: "cancelled", reused: true }`, no `payUrl`: the invoice is closed      |
+| a `reserve:` row, `pending`  | `429`, `Retry-After: 2`: an invoice still being created, not one to read back                       |
+| a `reserve:` row, otherwise  | `409`: a creation that never finished and lapsed; the person starts again with a new key            |
+
+The status is not the whole answer. A `pending` row is payable only while its `expires_at` is in the
+future, so the route reads that column too, and when it has passed it closes the row with the sweep's
+own statement (`status = 'pending' AND expires_at <= now`) before answering `cancelled` (#243). Leaving
+that to the sweep is not enough: the sweep runs on its cron, and a retry arriving in the window before
+the next run would otherwise receive a `payUrl` for an invoice PayPal has already lapsed — a link that
+takes no money, which is the worst answer this route can give. `cancelled` is also what the dashboard
+already renders as "that link expired before it was paid", and the next press mints a fresh key.
 
 A retry of a paid intent is told it went through, which is the answer #164 made possible and could
 not reach while the route guessed. A resume takes no place in the pending set and charges the
