@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BoostThanks } from '~/components/BoostThanks';
 import { ConnectPage } from '~/components/ConnectPage';
 import { boostLine, countdown, UsagePanel } from '~/components/UsagePanel';
+import { ALLOWANCE_WARNINGS } from '~/lib/allowance';
 import { createConnectApi } from '~/lib/api';
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
@@ -555,5 +556,92 @@ describe('the donation boost line', () => {
     await advance(2_000);
     expect(screen.getByText('Boost ended on 2026-12-20. Limits are back to the base rate.')).toBeTruthy();
     expect(calls).toHaveLength(before);
+  });
+});
+
+describe('the allowance warning line', () => {
+  const LINES = [
+    "You are halfway through today's allowance.",
+    "Three quarters of today's allowance is used.",
+    "Most of today's allowance is used.",
+    "Today's allowance is spent. Calls are refused until it resets.",
+  ];
+  const WARNING = /allowance (is|is used|is spent)|halfway through/;
+
+  async function shown(overrides: Record<string, unknown>) {
+    const { api } = stubUsage(() => Response.json(usageBody(overrides)));
+    const view = render(<UsagePanel api={api} />);
+    await settle();
+    return view;
+  }
+
+  function lines(container: HTMLElement): string[] {
+    return Array.from(container.querySelectorAll('p'))
+      .map((p) => p.textContent ?? '')
+      .filter((text) => LINES.includes(text));
+  }
+
+  it('says nothing at 49 percent', async () => {
+    const { container } = await shown({ used: 9800, remaining: 10200 });
+    expect(screen.getByText('49%')).toBeTruthy();
+    expect(lines(container)).toEqual([]);
+    expect(container.textContent).not.toMatch(WARNING);
+  });
+
+  it.each([
+    [10000, LINES[0]],
+    [15000, LINES[1]],
+    [18000, LINES[2]],
+  ])('says exactly one matching line at %i of 20000 used', async (used, line) => {
+    const { container } = await shown({ used, remaining: 20000 - used });
+    expect(lines(container)).toEqual([line]);
+  });
+
+  it('announces the crossing instead of only drawing it, because the line appears on its own', async () => {
+    // The panel polls, so the line can arrive while a person is on the page. Drawn but not announced, a
+    // screen-reader user never hears the one thing this slice exists to say.
+    const { container } = await shown({ used: 18000, remaining: 2000 });
+    expect(lines(container)).toEqual([LINES[2]]);
+    expect(screen.getByRole('status').textContent).toBe(LINES[2]);
+    const silent = await shown({ used: 9800, remaining: 10200 });
+    expect(silent.container.textContent).not.toMatch(WARNING);
+  });
+
+  it('keeps the lower line until the threshold itself is reached', async () => {
+    const { container } = await shown({ used: 14999, remaining: 5001 });
+    expect(lines(container)).toEqual([LINES[0]]);
+  });
+
+  it('says the allowance is spent when remaining is 0, with the bar full', async () => {
+    const { container } = await shown({ used: 20000, remaining: 0, pagesRemaining: 0 });
+    expect(lines(container)).toEqual([LINES[3]]);
+    const bar = screen.getByRole('progressbar');
+    expect(bar.getAttribute('value')).toBe(bar.getAttribute('max'));
+  });
+
+  it('does not call 19 units left spent', async () => {
+    const { container } = await shown({ limit: 10000, used: 9981, remaining: 19, pagesRemaining: 0 });
+    expect(lines(container)).toEqual([LINES[2]]);
+  });
+
+  it('mirrors the thresholds the Worker notices at', () => {
+    const source = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../../../packages/core/src/notices.ts'),
+      'utf8',
+    );
+    const list = /export const USAGE_NOTICE_PERCENTS = \[([\d,\s]+)\] as const;/.exec(source)?.[1];
+    const core = (list ?? '').split(',').map((n) => Number(n.trim()));
+    expect(core.length).toBeGreaterThan(0);
+    expect([...ALLOWANCE_WARNINGS]).toEqual(core);
+  });
+
+  it('shows the no-data state, not NaN, when an older deployment omits remaining', async () => {
+    const older = Object.fromEntries(Object.entries(usageBody()).filter(([key]) => key !== 'remaining'));
+    const { api } = stubUsage(() => Response.json(older));
+    const { container } = render(<UsagePanel api={api} />);
+    await settle();
+    expect(screen.getByRole('alert').textContent).toBe('The server answered, but not in a shape this page can read.');
+    expect(container.textContent).not.toContain('NaN');
+    expect(lines(container)).toEqual([]);
   });
 });
