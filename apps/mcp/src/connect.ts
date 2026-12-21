@@ -940,7 +940,7 @@ const DONATION_NEXT_FREE = `
   WHERE tenant_id = ? AND status = 'pending' AND expires_at > ?
 `;
 
-const DONATION_RESERVATION_PREFIX = 'reserve:';
+export const DONATION_RESERVATION_PREFIX = 'reserve:';
 
 /** A reservation id: the prefix and random hex, a shape PayPal never issues. */
 function donationReservationId(): string {
