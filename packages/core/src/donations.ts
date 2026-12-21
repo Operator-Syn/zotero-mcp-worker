@@ -266,6 +266,12 @@ export function donationInvoice(input: {
   amount: string;
   email: string;
   invoiceNumber: string;
+  /**
+   * When the checkout link stops being offered, epoch milliseconds. Given, the invoice carries the same
+   * deadline to PayPal as a due date (UTC, a date and not an instant: that is all `payment_term` takes), so
+   * a payer opening the email after it lapsed is told so. Omitted, the invoice is due on receipt.
+   */
+  expiresAt?: number;
 }): Record<string, unknown> {
   const amount = donationAmount(input.amount);
   const reference = `${TENANT_REFERENCE_PREFIX}${input.tenantId}`;
@@ -275,7 +281,10 @@ export function donationInvoice(input: {
       memo: reference,
       currency_code: DONATION_CURRENCY,
       invoice_number: input.invoiceNumber,
-      payment_term: { term_type: 'DUE_ON_RECEIPT' },
+      payment_term:
+        input.expiresAt === undefined
+          ? { term_type: 'DUE_ON_RECEIPT' }
+          : { term_type: 'DUE_ON_DATE_SPECIFIED', due_date: new Date(input.expiresAt).toISOString().slice(0, 10) },
     },
     items: [
       {
@@ -311,6 +320,15 @@ export const DONATION_MAX_AMOUNT = '500.00';
 export const DONATION_RESUME_WINDOW_MS = 15 * 60 * 1000;
 
 /**
+ * How long an unpaid invoice lives before the sweep cancels it (#182). An invoice here is a checkout
+ * link, not a bill: the person who asked to donate is in the browser, and the email PayPal sends is a
+ * courtesy copy of the same link. Twenty-four hours honours a same-day intent and that email, and is
+ * short enough that an abandoned attempt does not read "waiting" for ever. It is the one number: the row's
+ * `expires_at`, the resume lookup, the sweep and PayPal's due date all come from it.
+ */
+export const DONATION_INVOICE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
  * The amount a signed-in donation may use, or null when it is not one.
  *
  * The invoice's own rule first (a plain decimal, at most two fractional digits,
@@ -336,11 +354,23 @@ export function donationAmountAccepted(amount: unknown): string | null {
 export const DONATION_CURRENCY = 'USD';
 
 export const DONATION_INVOICE_SQL = {
-  insert: 'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at) VALUES (?, ?, ?, ?, ?)',
-  /** The newest pending invoice this tenant sent for this amount at or after `since`. */
+  insert:
+    'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+  /**
+   * The newest pending invoice this tenant sent for this amount at or after `since` (`?3`) and not yet
+   * expired at `?4`. The expiry is checked here and not only by the sweep, so a lapsed link is never
+   * handed back in the quarter hour before the sweep runs.
+   */
   pending: `SELECT invoice_id, amount, created_at FROM donation_invoices
-     WHERE tenant_id = ? AND status = 'pending' AND amount = ? AND created_at >= ?
+     WHERE tenant_id = ? AND status = 'pending' AND amount = ? AND created_at >= ? AND expires_at > ?
      ORDER BY created_at DESC LIMIT 1`,
+  /** Pending invoices whose expiry is at or before `?1`, oldest first, at most `?2`. */
+  expired: `SELECT invoice_id FROM donation_invoices
+     WHERE status = 'pending' AND expires_at <= ?1
+     ORDER BY expires_at ASC, invoice_id ASC LIMIT ?2`,
+  /** `?1` the invoice, `?2` now. Moves a still-pending, already-expired row to `cancelled`, and nothing else. */
+  markCancelled:
+    "UPDATE donation_invoices SET status = 'cancelled' WHERE invoice_id = ? AND status = 'pending' AND expires_at <= ?",
   /**
    * One tenant's own invoices, newest first. `?2` is the exclusive upper bound on `created_at` (the
    * cursor; a number above any real instant starts at the top) and `?3` the row count. The tenant is
@@ -398,7 +428,14 @@ export class DonationInvoiceRepository {
   async record(invoice: DonationInvoiceInput): Promise<void> {
     await this.db
       .prepare(DONATION_INVOICE_SQL.insert)
-      .bind(invoice.invoiceId, invoice.tenantId, invoice.amount, DONATION_CURRENCY, invoice.createdAt)
+      .bind(
+        invoice.invoiceId,
+        invoice.tenantId,
+        invoice.amount,
+        DONATION_CURRENCY,
+        invoice.createdAt,
+        invoice.createdAt + DONATION_INVOICE_TTL_MS,
+      )
       .run();
   }
 
@@ -461,10 +498,38 @@ export class DonationInvoiceRepository {
     }));
   }
 
-  async pendingFor(tenantId: string, amount: string, since: number): Promise<PendingDonationInvoice | null> {
+  /**
+   * Pending invoices past their expiry at `now`, oldest first, at most `limit`. Only `pending` rows are
+   * returned: a paid, reversed or cancelled row is never a candidate for the sweep.
+   */
+  async expired(now: number, limit: number): Promise<{ invoiceId: string }[]> {
+    const result = await this.db
+      .prepare(DONATION_INVOICE_SQL.expired)
+      .bind(now, limit)
+      .all<{ invoice_id: string }>();
+    return result.results.map((row) => ({ invoiceId: row.invoice_id }));
+  }
+
+  /**
+   * Mark one expired invoice `cancelled`. True when a row moved. It matches only `pending` with
+   * `expires_at <= now`, so a paid or reversed row, a live invoice and an unknown id change nothing, and
+   * a second call is free. The only writer of `cancelled`: the sweep, after PayPal agreed.
+   */
+  async markCancelled(invoiceId: string, now: number): Promise<boolean> {
+    const result = await this.db.prepare(DONATION_INVOICE_SQL.markCancelled).bind(invoiceId, now).run();
+    return (result.meta.changes ?? 0) > 0;
+  }
+
+  /** The resume lookup: pending, same amount, created at or after `since`, and not expired at `now`. */
+  async pendingFor(
+    tenantId: string,
+    amount: string,
+    since: number,
+    now: number,
+  ): Promise<PendingDonationInvoice | null> {
     const row = await this.db
       .prepare(DONATION_INVOICE_SQL.pending)
-      .bind(tenantId, amount, since)
+      .bind(tenantId, amount, since, now)
       .first<{ invoice_id: string; amount: string; created_at: number }>();
     return row === null ? null : { invoiceId: row.invoice_id, amount: row.amount, createdAt: row.created_at };
   }
