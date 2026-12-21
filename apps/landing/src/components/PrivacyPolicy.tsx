@@ -26,9 +26,10 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           decide who you are.
         </Item>
         <Item title="Mail we send you">
-          Messages about your account go through Mailjet, which receives your email address to deliver them and nothing
-          else. We keep a record of each message we send: which message, which address, what Mailjet answered and when,
-          so the same message can never be sent twice.
+          We send one message when you first connect a Zotero key, saying what the assistant can now do, what is stored
+          and how to disconnect. Messages about your account go through Mailjet, which receives your email address to
+          deliver them and nothing else. We keep a record of each message we send: which message, which address, what
+          Mailjet answered and when, so the same message can never be sent twice.
         </Item>
         <Item title="Your Zotero key">
           You paste in a Zotero API key so the service can reach your library, and we keep it encrypted with

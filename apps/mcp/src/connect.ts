@@ -47,6 +47,7 @@ import {
   usageToday,
   withDashboardCors,
 } from '@zmcp/core';
+import { sendMail } from './mail';
 import { accessToken, createInvoice, PayPalError, readInvoice, recipientViewUrl, sendInvoice } from './paypal';
 import { admitIfNeeded, parseKeyring, sha256Hex } from './principal';
 import { deleteTenantCopies, tenantNamespace } from './retention';
@@ -442,6 +443,22 @@ async function audit(env: Env, tenantId: string, accountId: number, action: Audi
   }
 }
 
+/**
+ * The address on the signed-in account: `accounts.email`, read by the account id the
+ * session named, never anything the request body carried. A failed read or an account
+ * without an address yields '' and the mailer refuses it as a bad recipient and logs
+ * that, so neither can turn a stored key into an error response.
+ */
+async function accountEmail(env: Env, accountId: number): Promise<string> {
+  try {
+    const account = await env.DB.prepare(ACCOUNT_EMAIL).bind(accountId).first<{ email: string | null }>();
+    return account?.email?.trim() ?? '';
+  } catch (error) {
+    console.error('connect: could not read the account email for the welcome', error);
+    return '';
+  }
+}
+
 async function handleKey(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
 
@@ -499,6 +516,27 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
   // account, so a key Zotero rejects creates neither a tenant row nor a row in
   // `tenant_admissions`, and the two still appear together or not at all.
   await admitIfNeeded(env, tenant.id);
+
+  // The welcome. Ordering, as found above: every refusal (session, body, key shape,
+  // Zotero's answer, personal-library access, keyring) returned before `ensureTenant`;
+  // `replaceCredential` has stored the key and `audit` has recorded the connection, so
+  // this line is reached only on a path that actually stored a credential.
+  //
+  // Awaited inline, not `ctx.waitUntil` (handlers do not receive `ctx`): `sendMail`
+  // never throws, so awaiting cannot fail the request, and awaiting keeps the log row
+  // settled before the response. Worst case is the mailer's 10 s timeout on a slow
+  // provider. The result is deliberately not read: a failed send was already logged by
+  // the mailer and must never change what the customer is told.
+  //
+  // `idempotencyKey: 'welcome'` is a literal: `email_log` is unique on (tenant,
+  // template, key), so a tenant gets one welcome ever and a rotation answers duplicate.
+  await sendMail(env.DB, env, {
+    tenantId: tenant.id,
+    to: await accountEmail(env, accountId),
+    template: 'welcome',
+    vars: { endpoint: env.MCP_RESOURCE },
+    idempotencyKey: 'welcome',
+  });
 
   return json({
     connected: true,
