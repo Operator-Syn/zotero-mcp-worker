@@ -13,10 +13,10 @@ import migration0010 from '../../../../packages/core/migrations/0010_access_toke
 // Two files share the 0011 prefix: a concurrent merge applied both to remote D1, and renaming
 // either would make wrangler replay it against a table that already exists.
 import migration0011Donation from '../../../../packages/core/migrations/0011_donation_invoices.sql?raw';
-import migration0011FileLinks from '../../../../packages/core/migrations/0011_file_links.sql?raw';
 import migration0012 from '../../../../packages/core/migrations/0012_audit_credential_rotated.sql?raw';
 import migration0013 from '../../../../packages/core/migrations/0013_admissions.sql?raw';
 import migration0014 from '../../../../packages/core/migrations/0014_usage_notices.sql?raw';
+import migration0015FileLinks from '../../../../packages/core/migrations/0015_file_links.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -163,7 +163,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0007),
     ...statements(migration0008),
     ...statements(migration0011Donation),
-    ...statements(migration0011FileLinks),
+    ...statements(migration0015FileLinks),
     ...statements(migration0012),
     ...statements(migration0013),
     ...statements(migration0014),

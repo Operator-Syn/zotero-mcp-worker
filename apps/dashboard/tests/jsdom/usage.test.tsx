@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectPage } from '~/components/ConnectPage';
-import { countdown, UsagePanel } from '~/components/UsagePanel';
+import { boostLine, countdown, UsagePanel } from '~/components/UsagePanel';
 import { createConnectApi } from '~/lib/api';
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
@@ -253,7 +253,8 @@ describe('the usage panel', () => {
       const { api } = stubUsage(() => Response.json(body));
       const { unmount } = render(<UsagePanel api={api} />);
       await settle();
-      const line = `${body.readCalls.toLocaleString()} request${body.readCalls === 1 ? '' : 's'} · ${body.pages} scanned page${body.pages === 1 ? '' : 's'}`;
+      const line = `${body.readCalls.toLocaleString()} request${body.readCalls === 1 ? '' : 's'}, ${body.pages} scanned page${body.pages === 1 ? '' : 's'}`;
+      expect(line).not.toMatch(/\u00b7/);
       expect(screen.getByText(line)).toBeTruthy();
       unmount();
     }
@@ -280,24 +281,23 @@ describe('the usage panel', () => {
     expect(screen.queryByText(/About/)).toBeNull();
   });
 
-  it('says the donation doubled the allowance only while the boost is live', async () => {
-    const line = 'Your donation has doubled today’s allowance.';
-    const live = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() + 86_400_000 })));
+  it('says something about the boost only while it is live, and says when it ended after that', async () => {
+    const live = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000 })));
     const first = render(<UsagePanel api={live.api} />);
     await settle();
-    expect(screen.getByText(line)).toBeTruthy();
+    expect(screen.getByText(/^Donor boost until \d{4}-\d{2}-\d{2} — 6 days left\.$/)).toBeTruthy();
     first.unmount();
 
-    const past = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() - 1 })));
+    const past = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() - 86_400_000 })));
     const second = render(<UsagePanel api={past.api} />);
     await settle();
-    expect(screen.queryByText(line)).toBeNull();
+    expect(screen.getByText(/^Boost ended on \d{4}-\d{2}-\d{2}\. Limits are back to the base rate\.$/)).toBeTruthy();
     second.unmount();
 
     const never = stubUsage(() => Response.json(usageBody({ boostUntil: null })));
     render(<UsagePanel api={never.api} />);
     await settle();
-    expect(screen.queryByText(line)).toBeNull();
+    expect(screen.queryByText(/boost/i)).toBeNull();
   });
 
   it('counts down to the reset and says nothing about how old the figures are', async () => {
@@ -363,5 +363,88 @@ describe('where the panel appears', () => {
     await settle();
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(stub.mock.calls.some(([input]) => new URL(String(input)).pathname === '/connect/usage')).toBe(false);
+  });
+});
+
+describe('boostLine', () => {
+  const T = new Date(2026, 11, 20, 12, 0, 0, 0).getTime();
+
+  it('says it has ended at the exact instant it ends, not a second later', () => {
+    expect(boostLine(T, T)).toBe('Boost ended on 2026-12-20. Limits are back to the base rate.');
+    expect(boostLine(T, T - 1)).toBe('Donor boost ends today.');
+  });
+
+  it('counts calendar days, so the number matches the date beside it', () => {
+    expect(boostLine(T + 5.2 * 86_400_000, T)).toBe('Donor boost until 2026-12-25 — 5 days left.');
+    expect(boostLine(T + 1 * 86_400_000, T)).toBe('Donor boost until 2026-12-21 — 1 day left.');
+    // Seven days apart, though a daylight-saving change makes it 167 or 169 hours: the date rules, not the hours.
+    expect(boostLine(T + 7 * 86_400_000 + 3_600_000, T)).toBe('Donor boost until 2026-12-27 — 7 days left.');
+  });
+
+  it('says nothing for a tenant that was never boosted', () => {
+    expect(boostLine(null, T)).toBeNull();
+  });
+
+  // Only meaningful where the visitor's zone differs from UTC: a UTC runner cannot tell the two apart, and the
+  // first version of this suite could not either.
+  it.runIf(new Date(2026, 11, 26, 12, 0, 0, 0).getTimezoneOffset() !== 0)(
+    'names the visitor’s own day, not the UTC one',
+    () => {
+      const justAfterLocalMidnight = new Date(2026, 11, 26, 0, 15, 0, 0).getTime();
+      expect(boostLine(justAfterLocalMidnight, justAfterLocalMidnight)).toBe(
+        'Boost ended on 2026-12-26. Limits are back to the base rate.',
+      );
+    },
+  );
+});
+
+describe('the donation boost line', () => {
+  /** Local noon on a chosen day, so "today" and a calendar date mean the same in every time zone the suite runs in. */
+  function localNoon(year: number, month: number, day: number): number {
+    const noon = new Date(2000, 0, 1, 12, 0, 0, 0);
+    noon.setFullYear(year, month, day);
+    return noon.getTime();
+  }
+
+  const NOON = localNoon(2026, 11, 20);
+
+  async function renderWithBoost(boostUntil: number | null) {
+    vi.setSystemTime(NOON);
+    const { api, calls } = stubUsage(() => Response.json(usageBody({ boostUntil })));
+    render(<UsagePanel api={api} />);
+    await settle();
+    return { calls };
+  }
+
+  it('says when it ends and how long is left while it is live', async () => {
+    await renderWithBoost(NOON + 6 * 86_400_000);
+    expect(screen.getByText('Donor boost until 2026-12-26 — 6 days left.')).toBeTruthy();
+  });
+
+  it('says it ends today on the last day, not a date and a count', async () => {
+    await renderWithBoost(NOON + 3 * 3_600_000);
+    expect(screen.getByText('Donor boost ends today.')).toBeTruthy();
+    expect(screen.queryByText(/days left/)).toBeNull();
+  });
+
+  it('says when it ended, and that the limits are back', async () => {
+    await renderWithBoost(localNoon(2026, 11, 19));
+    expect(screen.getByText('Boost ended on 2026-12-19. Limits are back to the base rate.')).toBeTruthy();
+  });
+
+  it('says nothing at all for a tenant that was never boosted', async () => {
+    await renderWithBoost(null);
+    expect(screen.queryByText(/boost/i)).toBeNull();
+  });
+
+  it('turns the sentence over when the boost ends, without asking the server again', async () => {
+    // A second and a half of boost left, then two seconds of the panel's own clock: no poll has run yet.
+    const { calls } = await renderWithBoost(NOON + 1_500);
+    expect(screen.getByText('Donor boost ends today.')).toBeTruthy();
+    const before = calls.length;
+
+    await advance(2_000);
+    expect(screen.getByText('Boost ended on 2026-12-20. Limits are back to the base rate.')).toBeTruthy();
+    expect(calls).toHaveLength(before);
   });
 });

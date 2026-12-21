@@ -68,7 +68,7 @@ function Meter({ api }: UsagePanelProps) {
     ? 'Could not read it'
     : query.data === undefined
       ? 'Reading…'
-      : `${percentUsed(query.data)}% used · ${resetLine(query.data.resetAt, now).toLowerCase()}`;
+      : `${percentUsed(query.data)}% used, ${resetLine(query.data.resetAt, now).toLowerCase()}`;
 
   return (
     <Drawer
@@ -110,7 +110,7 @@ interface FiguresProps {
 /** What the person can act on: the share used, the two kinds of spend apart, and how many scanned pages are left. */
 function Figures({ usage, now }: FiguresProps) {
   const percent = percentUsed(usage);
-  const boosted = usage.boostUntil !== null && usage.boostUntil > now;
+  const boost = boostLine(usage.boostUntil, now);
   return (
     <>
       <p className="text-[1.05rem] text-ink">
@@ -123,7 +123,7 @@ function Figures({ usage, now }: FiguresProps) {
         value={Math.min(usage.used, usage.limit)}
       />
       <p className="mt-2 text-[1.05rem] text-ink">
-        {plural(usage.readCalls, 'request')} &middot; {plural(usage.pages, 'scanned page')}
+        {plural(usage.readCalls, 'request')}, {plural(usage.pages, 'scanned page')}
       </p>
       <p className="mt-2 text-[1.05rem] text-ink">
         {usage.pagesRemaining > 0
@@ -134,9 +134,7 @@ function Figures({ usage, now }: FiguresProps) {
       <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
         One request is one question to your assistant. Looking at a scanned page counts as 20 requests.
       </p>
-      {boosted ? (
-        <p className="mt-2 text-[0.95rem] text-ink">Your donation has doubled today&rsquo;s allowance.</p>
-      ) : null}
+      {boost === null ? null : <p className="mt-2 text-[0.95rem] text-ink">{boost}</p>}
     </>
   );
 }
@@ -149,4 +147,54 @@ function resetLine(resetAt: string, now: number): string {
   const reset = Date.parse(resetAt);
   const left = countdown(reset - now);
   return left === null ? `Resets at ${clockTime(reset)}` : `Resets in ${left}`;
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * The calendar date of an instant, `YYYY-MM-DD`, in the visitor's own zone.
+ *
+ * Built from local parts rather than `toLocaleDateString`, so the day a boost ends is the day the visitor's own
+ * calendar shows and the sentence cannot change shape with the machine's locale. `clockTime` still owns times.
+ */
+function calendarDate(instant: number): string {
+  const date = new Date(instant);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** Whether two instants fall on the same day of the visitor's calendar. */
+function sameDay(a: number, b: number): boolean {
+  return calendarDate(a) === calendarDate(b);
+}
+
+/**
+ * Whole days between two instants' local midnights.
+ *
+ * Counted on the calendar rather than as elapsed time divided by 24 hours: a boost that crosses a daylight-saving
+ * change is seven calendar days apart but 167 or 169 hours, and dividing would print eight or six while the date
+ * beside it said otherwise. The round absorbs the hour.
+ */
+function calendarDays(from: number, to: number): number {
+  const start = new Date(from);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(to);
+  end.setHours(0, 0, 0, 0);
+  return Math.round((end.getTime() - start.getTime()) / DAY_MS);
+}
+
+/**
+ * What to say about a donation boost, from the clock the panel already runs.
+ *
+ * Null is a tenant that was never boosted, which is why it says nothing; a boost in the past is a different fact
+ * and says when it ended, because the limits silently dropped back and the person should be able to see that it
+ * was not their mistake. Recomputed every second from `now`, so the sentence turns from "ends today" to "ended"
+ * while the tab is open, without asking the server again.
+ */
+export function boostLine(boostUntil: number | null, now: number): string | null {
+  if (boostUntil === null) return null;
+  if (boostUntil <= now) return `Boost ended on ${calendarDate(boostUntil)}. Limits are back to the base rate.`;
+  if (sameDay(boostUntil, now)) return 'Donor boost ends today.';
+  const days = calendarDays(now, boostUntil);
+  return `Donor boost until ${calendarDate(boostUntil)} — ${plural(days, 'day')} left.`;
 }

@@ -197,6 +197,13 @@ export function fitDistance(
 /* ---------- when it is drawn ---------- */
 
 /**
+ * How long after a drawer is opened the page has certainly finished growing, in milliseconds: the drawer opens over
+ * `--dur-base` (420ms) and this leaves a margin of two hundred. A click on the cabinet scrolls again then if the drawer's own
+ * transition has not already said so, because a scroll worked out before the page grew stops short for a drawer near the foot.
+ */
+export const OPEN_SETTLE_MS = 640;
+
+/**
  * The gutter the cabinet stands in must be this wide, in CSS pixels of window width: the sheet's 44rem column is centred,
  * and the cabinet needs about 11rem on its side of it. `app.css` shows the box from the same width (held by a test).
  */
