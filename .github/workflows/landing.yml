@@ -104,3 +104,17 @@ jobs:
           grep --quiet 'property="og:image" content="https://eisora.syn-forge.com/og.png"' page.html
           curl --fail --silent --show-error --location --max-time 20 \
             --output og.png --write-out '%{content_type}\n' https://eisora.syn-forge.com/og.png | grep --quiet '^image/png$'
+      # The pages are live, so the people the agreement binds are told — by the deploy that published them,
+      # not by somebody remembering. The notice is keyed on the day the pages state (`policy:<day>`), so this
+      # runs on every landing deploy and mails only when that day is new: a copy fix or a dependency bump
+      # sends nothing. That idempotency is what lets the trigger stay this dumb. It comes after the smoke
+      # test because a failed notice must not keep the site unpublished, and a red run is the page someone
+      # reads. Needs MAILJET_API_KEY and MAILJET_SECRET_KEY on this environment, and a token that can write
+      # D1. See scripts/notify-policy-change.ts.
+      - name: Tell customers the legal pages changed
+        run: bun scripts/notify-policy-change.ts --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MAILJET_API_KEY: ${{ secrets.MAILJET_API_KEY }}
+          MAILJET_SECRET_KEY: ${{ secrets.MAILJET_SECRET_KEY }}

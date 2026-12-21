@@ -2,11 +2,21 @@
 /**
  * Mail every connected customer once when the privacy policy or the terms change.
  *
- *   bun scripts/notify-policy-change.ts --version 2026-12-21
- *   bun scripts/notify-policy-change.ts --version 2026-12-21 --dry-run
- *   bun scripts/notify-policy-change.ts --version 2026-12-21 --remote
+ *   bun scripts/notify-policy-change.ts            # the day the pages state
+ *   bun scripts/notify-policy-change.ts --dry-run
+ *   bun scripts/notify-policy-change.ts --remote
  *
- * `--version` is the day the text changed, and it is the idempotency key: the
+ * It runs from the landing deploy (`.github/workflows/landing.yml`), so changing
+ * the pages is the whole act: nobody has to remember a second step, and a deploy
+ * that did not move the day mails nobody because the key has not changed. That is
+ * what makes the trigger safe to be this dumb.
+ *
+ * The version is `LAST_UPDATED` in `apps/landing/src/content/legal.ts` — the same
+ * constant the pages themselves print — so the notice cannot name a day the page
+ * does not state. `--version` still exists for backfilling a day that has already
+ * been published, and is the only way to disagree with the page.
+ *
+ * The version is the day the text changed, and it is the idempotency key: the
  * message is claimed in `email_log` as `policy-updated` / `policy:<version>`, so
  * running this twice mails nobody twice and running it next month with a new
  * version mails everybody again. That is the whole reason it exists as a script
@@ -43,6 +53,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { LAST_UPDATED } from '../apps/landing/src/content/legal';
 
 const ROOT = join(import.meta.dir, '..');
 const WRANGLER_CWD = join(ROOT, 'apps', 'mcp');
@@ -87,7 +98,19 @@ function wrangler(args: string[]): string {
   });
   if (r.error) fail(`could not run bunx wrangler: ${r.error.message}`);
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
-  if (r.status !== 0) fail(`wrangler ${args.join(' ')} exited ${r.status}\n${output}`);
+  if (r.status !== 0) {
+    // The one failure worth naming rather than quoting: a local database nobody
+    // migrated looks like a broken script, and the answer is to migrate it or to
+    // stop pretending this is a local run.
+    if (output.includes('no such table')) {
+      fail(
+        `wrangler ${args.join(' ')} exited ${r.status}\n${output}\n` +
+          'The database it reached has no schema. Apply the migrations to the local database, ' +
+          'or pass --remote to run against the deployed one.',
+      );
+    }
+    fail(`wrangler ${args.join(' ')} exited ${r.status}\n${output}`);
+  }
   return output;
 }
 
@@ -135,11 +158,12 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      'usage: bun scripts/notify-policy-change.ts --version YYYY-MM-DD [--only <email>] [--dry-run] [--remote]',
+      'usage: bun scripts/notify-policy-change.ts [--version YYYY-MM-DD] [--only <email>] [--dry-run] [--remote]',
     );
     return;
   }
-  if (!args.version) fail('--version is required: the day the text changed, as YYYY-MM-DD.');
+  // The pages' own constant, so the mail and the page cannot name different days.
+  if (!args.version) args.version = LAST_UPDATED;
 
   const changedOn = longDate(args.version);
   const key = `policy:${args.version}`;
@@ -264,9 +288,13 @@ async function send(
   }
   const first = body.Messages?.[0];
   if (first?.Status !== 'success') return { ok: false, error: `Mailjet said ${first?.Status ?? 'nothing'}` };
-  // Read as text and never as a number: a JSON number loses the low digits of a
-  // 64-bit id, which is the trap `mail.ts` documents.
-  const messageId = String(first.To?.[0]?.MessageID ?? '');
+  // Read the id out of the raw text: `JSON.parse` turns a 64-bit id into a double
+  // and drops its low digits (`288230419745182900` for a real `...182905`), which
+  // is the trap `mail.ts` documents. The parse above is for `Status`; the id must
+  // never go through it. A mail that was accepted and cannot be named is a failure
+  // to record, not a success with an empty id.
+  const messageId = /"MessageID"\s*:\s*"?([0-9]+)"?/.exec(raw)?.[1] ?? '';
+  if (!messageId) return { ok: false, error: 'accepted without a MessageID' };
   return { ok: true, messageId };
 }
 
