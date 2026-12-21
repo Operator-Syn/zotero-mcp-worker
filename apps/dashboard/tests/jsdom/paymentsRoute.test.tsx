@@ -81,14 +81,14 @@ describe('the payments routes', () => {
     expect(stub.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/connect/payments/INV2-TEST-1']);
   });
 
-  it('gives the receipt tab the product name and nothing else', async () => {
+  it('gives the receipt tab no text at all', async () => {
     stubFetch();
     await visit('/connect/payments/INV2-TEST-1');
 
     await screen.findByRole('heading', { name: 'Receipt' });
-    // The owner removed the "Receipt | " prefix from the tab: the page's own heading already says what it is,
-    // and a tab title that repeats it is noise. A title of nothing at all would leave the browser showing the URL.
-    expect(document.title).toBe('Eisora');
-    expect(document.title).not.toContain('Receipt');
+    // The owner removed "Receipt | Eisora" and then the product name with it: this tab carries nothing, and the
+    // browser shows the URL in its place. An omitted meta would fall back to the root's title, so the empty
+    // string must be present rather than absent.
+    expect(document.title.trim()).toBe('');
   });
 });
