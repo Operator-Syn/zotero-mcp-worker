@@ -229,38 +229,48 @@ describe('the cabinet answers the pointer', () => {
     expect(scrollIntoView.mock.contexts[0]).toBe(drawer('grants'));
   });
 
-  it('never shuts a drawer: a second click leaves it open and takes the person back to it', async () => {
+  it('toggles: a second click shuts the drawer and moves nothing, and a third opens it again', async () => {
     mount();
     await ready();
 
     scene.handle.pick.mockImplementation(() => 3);
     await userEvent.click(strip());
+    expect(drawer('grants').open).toBe(true);
     scrollIntoView.mockClear();
+
+    await userEvent.click(strip());
+    expect(drawer('grants').open).toBe(false);
+    // A person shutting a drawer is looking at it; there is nothing to bring into view.
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
     await userEvent.click(strip());
     expect(drawer('grants').open).toBe(true);
-    // Already open, so nothing is growing and one scroll is enough.
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
-    // Shutting is the real tab's job.
-    await userEvent.click(tab('grants'));
-    expect(drawer('grants').open).toBe(false);
   });
 
-  it('scrolls to a drawer that was already open from the start once, and never schedules a second scroll', async () => {
+  it('shuts a drawer that was open from the start on one click, without scrolling', async () => {
     mount();
     await ready();
     expect(drawer('usage').open).toBe(true);
 
     scene.handle.pick.mockImplementation(() => 0);
+    await userEvent.click(strip());
+    expect(drawer('usage').open).toBe(false);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('does not schedule a second scroll when the only thing it did was shut a drawer', async () => {
+    mount();
+    await ready();
+    scene.handle.pick.mockImplementation(() => 0);
     vi.useFakeTimers();
     try {
       fireEvent.click(strip());
-      expect(drawer('usage').open).toBe(true);
-      expect(scrollIntoView).toHaveBeenCalledTimes(1);
-      // Nothing is growing, so there is nothing to wait for: not after the settle time, and not on a transition either.
+      expect(drawer('usage').open).toBe(false);
       await act(async () => {
         vi.advanceTimersByTime(OPEN_SETTLE_MS * 3);
       });
-      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
