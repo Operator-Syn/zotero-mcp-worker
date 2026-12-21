@@ -11,6 +11,7 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 - `src/audit.ts` — the D1 repository for the audit of tenant-level actions and its enumerated vocabulary.
 - `src/admissions.ts` — the record of who is in the beta: prepared statements for `tenant_admissions`, no clock, no `env` (issue #30, opened to everyone 2026-12-21).
 - `src/donations.ts` — the D1 idempotency record for PayPal deliveries and the invoice arithmetic that decides a fully paid grant.
+- `src/email-log.ts` — the send log: `EmailLogRepository.claim` is the one `ON CONFLICT DO NOTHING` insert that decides which attempt may send, and a row holds identifiers and an outcome, never a message (issue #134).
 - `src/accounts.ts` — the sign-in upsert: one account per `(issuer, subject)`, email refreshed on each sign-in.
 - `src/reach.ts` — selector → library resolution against a key's reachable set.
 - `src/dashboard.ts` — the one allow-list of dashboard origins: which `return` URL sign-in may follow and which origin the Connect JSON answers CORS for. Exact strings keyed on the issuer, never a pattern or a wildcard; both Workers call it so the decision cannot drift.
