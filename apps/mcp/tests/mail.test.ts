@@ -3,7 +3,8 @@ import { EmailLogRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
 import { isMailAddress, MAIL_FROM, type MailEnv, type SendMailInput, sendMail } from '../src/mail';
-import { welcome } from '../src/mail-templates/welcome';
+import { keyAdded } from '../src/mail-templates/key-added';
+import { keyRemoved } from '../src/mail-templates/key-removed';
 import { RETENTION_DAYS } from '../src/retention';
 
 /**
@@ -30,11 +31,11 @@ function statements(sql: string): string[] {
     .filter((statement) => statement.length > 0);
 }
 
-function input(overrides: Partial<SendMailInput<'welcome'>> = {}): SendMailInput<'welcome'> {
+function input(overrides: Partial<SendMailInput<'key-added'>> = {}): SendMailInput<'key-added'> {
   return {
     tenantId: TENANT,
     to: 'person@example.com',
-    template: 'welcome',
+    template: 'key-added',
     vars: { endpoint: ENDPOINT },
     idempotencyKey: KEY,
     ...overrides,
@@ -136,7 +137,7 @@ describe('what counts as sent', () => {
       provider_message_id: '1152921512345678901',
       error: null,
       tenant_id: TENANT,
-      template: 'welcome',
+      template: 'key-added',
       recipient: 'person@example.com',
     });
     expect(row.settled_at).not.toBeNull();
@@ -280,7 +281,7 @@ describe('refused before any fetch', () => {
   });
 
   it('an unknown template is a failed result, not an exception', async () => {
-    const result = await sendMail(db, SECRETS, input({ template: 'nope' as 'welcome' }));
+    const result = await sendMail(db, SECRETS, input({ template: 'nope' as 'key-added' }));
     expect(result).toMatchObject({ status: 'failed', reason: 'config' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -324,7 +325,7 @@ describe('the mutex', () => {
   });
 });
 
-describe('the welcome', () => {
+describe('the key-added and key-removed copy', () => {
   it('states the retention number and the endpoint it was given, and neither secret nor tenant id', async () => {
     await sendMail(db, SECRETS, input());
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -345,17 +346,38 @@ describe('the welcome', () => {
   });
 
   it('is a service message in plain words: no exclamation mark, no remote asset, no unsubscribe link', () => {
-    const rendered = welcome.render({ endpoint: ENDPOINT });
-    expect(welcome.class).toBe('service');
+    const rendered = keyAdded.render({ endpoint: ENDPOINT });
+    expect(keyAdded.class).toBe('service');
     for (const part of [rendered.subject, rendered.text, rendered.html.replace('<!doctype html>', '')]) {
       expect(part).not.toContain('!');
       expect(part).not.toMatch(/<img|<link|<script|url\(|unsubscribe/i);
     }
   });
 
+  it('key-removed says what is deleted and what remains, takes no vars and names the dashboard label', async () => {
+    const rendered = keyRemoved.render({});
+    expect(keyRemoved.class).toBe('service');
+    expect(keyRemoved.vars).toEqual([]);
+    for (const part of [rendered.text, rendered.html]) {
+      expect(part).toContain('every stored copy of your files');
+      expect(part).toContain('payment history remain');
+      expect(part).toContain('Connect this key');
+    }
+    expect(rendered.text).not.toMatch(/unsubscribe|!/i);
+    await expect(
+      sendMail(db, SECRETS, {
+        tenantId: TENANT,
+        to: 'person@example.com',
+        template: 'key-removed',
+        vars: {},
+        idempotencyKey: 'key-removed:1',
+      }),
+    ).resolves.toMatchObject({ status: 'sent' });
+  });
+
   it('escapes the endpoint in the HTML part and refuses a non-address endpoint', () => {
-    expect(() => welcome.render({ endpoint: 'javascript:alert(1)' })).toThrow();
-    expect(welcome.render({ endpoint: 'https://x.test/a?b=1&c=<2>' }).html).toContain('b=1&amp;c=&lt;2&gt;');
+    expect(() => keyAdded.render({ endpoint: 'javascript:alert(1)' })).toThrow();
+    expect(keyAdded.render({ endpoint: 'https://x.test/a?b=1&c=<2>' }).html).toContain('b=1&amp;c=&lt;2&gt;');
   });
 });
 
@@ -378,7 +400,7 @@ describe('what the log row holds', () => {
         'tenant_id',
       ].sort(),
     );
-    const rendered = welcome.render({ endpoint: ENDPOINT });
+    const rendered = keyAdded.render({ endpoint: ENDPOINT });
     const stored = JSON.stringify(row);
     expect(stored).not.toContain(rendered.subject);
     expect(stored).not.toContain(ENDPOINT);
@@ -388,7 +410,7 @@ describe('what the log row holds', () => {
 
   it('reads back through the repository as the same row', async () => {
     await sendMail(db, SECRETS, input());
-    const row = await new EmailLogRepository(db).byKey(TENANT, 'welcome', KEY);
+    const row = await new EmailLogRepository(db).byKey(TENANT, 'key-added', KEY);
     expect(row).toMatchObject({ status: 'sent', providerMessageId: '1152921512345678901' });
   });
 
