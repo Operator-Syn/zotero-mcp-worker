@@ -3,7 +3,7 @@ import {
   DONATION_INVOICE_TTL_MS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
-  DONATION_RESUME_WINDOW_MS,
+  DonationInvoiceRepository,
   RATE_BURST,
   TenantsRepository,
 } from '@zmcp/core';
@@ -14,10 +14,10 @@ import { db, resetSchema, TEST_ENV } from './helpers/isolation';
 
 /**
  * Issue #72: `POST /connect/donate`. The invoice names the session's tenant and
- * is mailed to the session's address, never to what the body says; a second
- * click inside the resume window reads the pending invoice back instead of
- * creating another; and this route grants nothing, because the boost still
- * comes only from the webhook.
+ * is mailed to the session's address, never to what the body says; a request
+ * carrying an idempotency key that already has a row is answered from that row
+ * instead of creating another (#165); and this route grants nothing, because
+ * the boost still comes only from the webhook.
  *
  * PayPal is stubbed at global `fetch`. The configured base is `api-m.paypal.test`,
  * so a call the stub does not expect fails on DNS instead of reaching the real
@@ -208,13 +208,31 @@ async function pendingCount(tenantId: string): Promise<number> {
   return row?.held ?? 0;
 }
 
+/**
+ * One press. A body that names no `idempotencyKey` gets a fresh one, which is what a real press
+ * does (the dashboard mints one per press); a test that is about a retry passes its own key, and
+ * a test about a malformed key passes whatever it likes, including `undefined`.
+ */
 async function donate(
   cookie: string | null,
   body: unknown,
   env: Env,
   headers?: Record<string, string>,
 ): Promise<Response> {
-  return worker.fetch(donateRequest(cookie, body, headers), env, CTX);
+  const keyed =
+    typeof body === 'object' && body !== null && !('idempotencyKey' in body)
+      ? { ...body, idempotencyKey: crypto.randomUUID() }
+      : body;
+  return worker.fetch(donateRequest(cookie, keyed, headers), env, CTX);
+}
+
+/** A stored idempotency key for the tenant, by invoice id. */
+async function keyOf(invoiceId: string): Promise<string | null> {
+  const row = await db()
+    .prepare('SELECT idempotency_key FROM donation_invoices WHERE invoice_id = ?')
+    .bind(invoiceId)
+    .first<{ idempotency_key: string | null }>();
+  return row?.idempotency_key ?? null;
 }
 
 beforeEach(async () => {
@@ -290,7 +308,7 @@ describe('POST /connect/donate', () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
 
-    expect(body).toMatchObject({ invoiceId: 'INV2-TEST-1', amount: '25.00', reused: false });
+    expect(body).toMatchObject({ invoiceId: 'INV2-TEST-1', amount: '25.00', status: 'pending', reused: false });
     expect(body.payUrl).toBe(`${PAY_URL_PREFIX}INV2-TEST-1`);
 
     const tenantId = await tenantOf(accountId);
@@ -367,32 +385,313 @@ describe('POST /connect/donate', () => {
     }
   });
 
-  it('5: two identical requests inside the window create one invoice; outside it a new one', async () => {
+  it('5: the same key twice is one row, one create and one payUrl, and the second says reused', async () => {
     const accountId = await account();
     const env = envFor({ accountId });
+    const idempotencyKey = crypto.randomUUID();
 
-    const first = await donate(LIVE_SESSION, { amount: '25.00' }, env);
-    const second = await donate(LIVE_SESSION, { amount: '25.00' }, env);
+    const first = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+    const callsAfterFirst = paypal.calls.length;
+    const second = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     expect(createCalls()).toHaveLength(1);
+    // The resume reads the invoice back and nothing else: no token for a create, no second send.
+    expect(
+      paypal.calls.slice(callsAfterFirst).every((call) => call.method === 'GET' || call.path === '/v1/oauth2/token'),
+    ).toBe(true);
+    expect(paypal.calls.filter((call) => call.path.endsWith('/send'))).toHaveLength(1);
 
     const firstBody = (await first.json()) as Record<string, unknown>;
     const secondBody = (await second.json()) as Record<string, unknown>;
-    expect(firstBody).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: false });
-    expect(secondBody).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: true });
-    expect(secondBody.payUrl).toBe(`${PAY_URL_PREFIX}INV2-TEST-1`);
+    expect(firstBody).toEqual({
+      invoiceId: 'INV2-TEST-1',
+      amount: '25.00',
+      payUrl: `${PAY_URL_PREFIX}INV2-TEST-1`,
+      status: 'pending',
+      reused: false,
+    });
+    expect(secondBody).toEqual({ ...firstBody, reused: true });
     expect(await invoiceRows()).toHaveLength(1);
+    expect(await keyOf('INV2-TEST-1')).toBe(idempotencyKey);
+  });
 
-    // The window is a boundary, not a label: an older pending row is not resumed.
-    await db()
-      .prepare('UPDATE donation_invoices SET created_at = ?')
-      .bind(Date.now() - DONATION_RESUME_WINDOW_MS - 1)
-      .run();
-    const third = await donate(LIVE_SESSION, { amount: '25.00' }, env);
-    expect(third.status).toBe(200);
-    expect(((await third.json()) as Record<string, unknown>).reused).toBe(false);
+  it('5b: a retried intent that carries another amount is still the stored invoice, at the stored amount', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const idempotencyKey = crypto.randomUUID();
+    await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+
+    const retry = (await (await donate(LIVE_SESSION, { amount: '40.00', idempotencyKey }, env)).json()) as Record<
+      string,
+      unknown
+    >;
+
+    expect(retry).toMatchObject({ invoiceId: 'INV2-TEST-1', amount: '25.00', status: 'pending', reused: true });
+    expect(createCalls()).toHaveLength(1);
+    expect(await invoiceRows()).toHaveLength(1);
+  });
+
+  it('5c: two different keys are two rows and two invoices', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+
+    const first = (await (
+      await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey: crypto.randomUUID() }, env)
+    ).json()) as Record<string, unknown>;
+    const second = (await (
+      await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey: crypto.randomUUID() }, env)
+    ).json()) as Record<string, unknown>;
+
+    expect(first.invoiceId).toBe('INV2-TEST-1');
+    expect(second.invoiceId).toBe('INV2-TEST-2');
+    expect(second.reused).toBe(false);
     expect(createCalls()).toHaveLength(2);
+    expect(await invoiceRows()).toHaveLength(2);
+  });
+
+  it('5d: a second deliberate donation of the same amount, at once, with a fresh key, is never suppressed (#165)', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+
+    const first = (await (await donate(LIVE_SESSION, { amount: '10.00' }, env)).json()) as Record<string, unknown>;
+    const second = await donate(LIVE_SESSION, { amount: '10.00' }, env);
+
+    expect(second.status).toBe(200);
+    const body = (await second.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({ invoiceId: 'INV2-TEST-2', amount: '10.00', status: 'pending', reused: false });
+    expect(body.payUrl).not.toBe(first.payUrl);
+    expect(await invoiceRows()).toHaveLength(2);
+  });
+
+  it('5e: a key that names a PAID invoice answers it paid and reused, with no payUrl and no PayPal read', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const idempotencyKey = crypto.randomUUID();
+    await donate(LIVE_SESSION, { amount: '2.00', idempotencyKey }, env);
+    await payInvoice('INV2-TEST-1', await tenantOf(accountId), '2.00');
+    const calls = paypal.calls.length;
+
+    const retry = await donate(LIVE_SESSION, { amount: '2.00', idempotencyKey }, env);
+
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ invoiceId: 'INV2-TEST-1', amount: '2.00', status: 'paid', reused: true });
+    expect(paypal.calls.length).toBe(calls);
+    expect(await invoiceRows()).toHaveLength(1);
+  });
+
+  it('5f: a reversed and a cancelled intent answer their status with no payUrl', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const keys = [crypto.randomUUID(), crypto.randomUUID()];
+    await donate(LIVE_SESSION, { amount: '2.00', idempotencyKey: keys[0] }, env);
+    await donate(LIVE_SESSION, { amount: '3.00', idempotencyKey: keys[1] }, env);
+    await db()
+      .prepare("UPDATE donation_invoices SET status = 'reversed', paid_at = 1 WHERE invoice_id = 'INV2-TEST-1'")
+      .run();
+    await db().prepare("UPDATE donation_invoices SET status = 'cancelled' WHERE invoice_id = 'INV2-TEST-2'").run();
+
+    const reversed = await donate(LIVE_SESSION, { amount: '9.00', idempotencyKey: keys[0] }, env);
+    const cancelled = await donate(LIVE_SESSION, { amount: '9.00', idempotencyKey: keys[1] }, env);
+
+    expect(await reversed.json()).toEqual({
+      invoiceId: 'INV2-TEST-1',
+      amount: '2.00',
+      status: 'reversed',
+      reused: true,
+    });
+    expect(await cancelled.json()).toEqual({
+      invoiceId: 'INV2-TEST-2',
+      amount: '3.00',
+      status: 'cancelled',
+      reused: true,
+    });
+  });
+
+  it('5g: the same key from another tenant is another intent', async () => {
+    const idempotencyKey = crypto.randomUUID();
+    const first = await account();
+    const second = await account();
+
+    await donate(LIVE_SESSION, { amount: '5.00', idempotencyKey }, envFor({ accountId: first }));
+    const other = (await (
+      await donate(LIVE_SESSION, { amount: '5.00', idempotencyKey }, envFor({ accountId: second }))
+    ).json()) as Record<string, unknown>;
+
+    expect(other).toMatchObject({ invoiceId: 'INV2-TEST-2', reused: false });
+    expect(await invoiceRows()).toHaveLength(2);
+  });
+
+  it('5h: a malformed or missing key is 422 naming the field, stores nothing and never reaches PayPal', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const upper = crypto.randomUUID().toUpperCase();
+
+    for (const idempotencyKey of [undefined, null, '', 'not-a-uuid', upper, `${crypto.randomUUID()}0`, 7, {}]) {
+      const response = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+      const label = JSON.stringify(idempotencyKey) ?? 'undefined';
+      expect(response.status, label).toBe(422);
+      const text = await response.text();
+      expect(text, label).toContain('idempotencyKey');
+      if (typeof idempotencyKey === 'string' && idempotencyKey !== '')
+        expect(text, label).not.toContain(idempotencyKey);
+    }
+    // A body with no key at all, not even an undefined one.
+    const bare = await worker.fetch(donateRequest(LIVE_SESSION, { amount: '25.00' }), env, CTX);
+    expect(bare.status).toBe(422);
+
+    expect(await invoiceRows()).toEqual([]);
+    expect(paypal.calls).toEqual([]);
+  });
+
+  it('5i: the key is never logged and never in a response body', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const idempotencyKey = crypto.randomUUID();
+    paypal.readStatus = 500;
+
+    const failed = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+    paypal.readStatus = 200;
+    const resumed = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+
+    expect(await failed.text()).not.toContain(idempotencyKey);
+    expect(await resumed.text()).not.toContain(idempotencyKey);
+    expect(JSON.stringify([...log.mock.calls, ...info.mock.calls])).not.toContain(idempotencyKey);
+    log.mockRestore();
+    info.mockRestore();
+  });
+
+  it('5j: two simultaneous requests with one key are one row and one create, and never a 500', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const idempotencyKey = crypto.randomUUID();
+
+    const [a, b] = await Promise.all([
+      donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env),
+      donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env),
+    ]);
+
+    expect([a.status, b.status].every((status) => status === 200 || status === 429)).toBe(true);
+    expect([a.status, b.status]).toContain(200);
+    for (const response of [a, b]) {
+      if (response.status === 429) expect(response.headers.get('retry-after')).toBe('2');
+    }
+    expect(createCalls()).toHaveLength(1);
+    expect(await invoiceRows()).toHaveLength(1);
+  });
+
+  it('5k: a loser of the race answers the winner’s invoice, found by the one read after an empty insert', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const tenantId = await tenantFor(accountId);
+    const idempotencyKey = crypto.randomUUID();
+    const now = Date.now();
+    // The winner: a finalized row for this intent, written after the loser's own fast-path read.
+    await db()
+      .prepare(
+        "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at, idempotency_key) VALUES ('INV2-WINNER', ?, '25.00', 'USD', ?, ?, ?)",
+      )
+      .bind(tenantId, now, now + DONATION_INVOICE_TTL_MS, idempotencyKey)
+      .run();
+    const real = DonationInvoiceRepository.prototype.forIntent;
+    let reads = 0;
+    const spy = vi.spyOn(DonationInvoiceRepository.prototype, 'forIntent').mockImplementation(function (
+      this: DonationInvoiceRepository,
+      ...args
+    ) {
+      reads += 1;
+      // The fast-path read misses (the race: the winner had not written yet); every later read is real.
+      return reads === 1 ? Promise.resolve(null) : real.apply(this, args);
+    });
+
+    const response = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+    spy.mockRestore();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      invoiceId: 'INV2-WINNER',
+      amount: '25.00',
+      payUrl: `${PAY_URL_PREFIX}INV2-WINNER`,
+      status: 'pending',
+      reused: true,
+    });
+    expect(createCalls()).toHaveLength(0);
+    expect(await invoiceRows()).toHaveLength(1);
+  });
+
+  it('5l: at the cap, a FRESH key is the cap refusal with its Retry-After, never a reused invoice', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const tenantId = await tenantFor(accountId);
+    const keys: string[] = [];
+    for (const amount of ['2.00', '3.00', '4.00', '5.00', '6.00']) {
+      const idempotencyKey = crypto.randomUUID();
+      keys.push(idempotencyKey);
+      expect((await donate(LIVE_SESSION, { amount, idempotencyKey }, env)).status, amount).toBe(200);
+    }
+    expect(await pendingCount(tenantId)).toBe(DONATION_PENDING_LIMIT);
+    const calls = paypal.calls.length;
+
+    const refused = await donate(LIVE_SESSION, { amount: '7.00', idempotencyKey: crypto.randomUUID() }, env);
+
+    expect(refused.status).toBe(429);
+    const body = (await refused.json()) as Record<string, unknown>;
+    expect(body.error).toEqual(expect.stringContaining('unpaid donation invoices'));
+    expect(body).not.toHaveProperty('reused');
+    expect(body).not.toHaveProperty('invoiceId');
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(2);
+    expect(paypal.calls).toHaveLength(calls);
+    expect(await invoiceRows()).toHaveLength(DONATION_PENDING_LIMIT);
+
+    // The existing intents still resume at the cap: a resume takes no place.
+    const resumed = (await (
+      await donate(LIVE_SESSION, { amount: '2.00', idempotencyKey: keys[0] }, env)
+    ).json()) as Record<string, unknown>;
+    expect(resumed).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: true });
+  });
+
+  it('5m: a resume takes no place: with the pending set full but one, resuming then creating a new intent still succeeds', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const tenantId = await tenantFor(accountId);
+    const keys: string[] = [];
+    for (const amount of ['2.00', '3.00', '4.00', '5.00']) {
+      const idempotencyKey = crypto.randomUUID();
+      keys.push(idempotencyKey);
+      await donate(LIVE_SESSION, { amount, idempotencyKey }, env);
+    }
+    expect(await pendingCount(tenantId)).toBe(DONATION_PENDING_LIMIT - 1);
+
+    const resumed = (await (
+      await donate(LIVE_SESSION, { amount: '2.00', idempotencyKey: keys[0] }, env)
+    ).json()) as Record<string, unknown>;
+    expect(resumed.reused).toBe(true);
+    expect(await pendingCount(tenantId)).toBe(DONATION_PENDING_LIMIT - 1);
+
+    const fresh = await donate(LIVE_SESSION, { amount: '6.00', idempotencyKey: crypto.randomUUID() }, env);
+    expect(fresh.status).toBe(200);
+    expect(((await fresh.json()) as Record<string, unknown>).reused).toBe(false);
+    expect(await pendingCount(tenantId)).toBe(DONATION_PENDING_LIMIT);
+  });
+
+  it('5n: a failed attempt frees its key, so the same intent may be tried again', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const idempotencyKey = crypto.randomUUID();
+    paypal.sendStatus = 500;
+
+    const failed = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+    expect(failed.status).toBe(502);
+    expect(await invoiceRows()).toEqual([]);
+
+    paypal.sendStatus = 204;
+    const again = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ reused: false });
+    expect(await invoiceRows()).toHaveLength(1);
+    expect(await keyOf('INV2-TEST-2')).toBe(idempotencyKey);
   });
 
   it('6: a foreign Origin is 403 before the session is read', async () => {
@@ -441,18 +740,22 @@ describe('POST /connect/donate', () => {
     const tenantId = await tenantFor(accountId);
     expect(await rateTokens(tenantId)).toBeNull();
 
-    const first = await donate(LIVE_SESSION, { amount: '3.00' }, env);
+    const idempotencyKey = crypto.randomUUID();
+    const first = await donate(LIVE_SESSION, { amount: '3.00', idempotencyKey }, env);
     expect(first.status).toBe(200);
     const charged = await rateTokens(tenantId);
     expect(charged).toBe(RATE_BURST - 1);
 
-    // A double-click inside the resume window reads the same invoice back, and
+    // A double-click carries the same key, reads the same invoice back, and
     // the bucket is not touched: the charge is for a create, not for a request.
-    const resumed = (await (await donate(LIVE_SESSION, { amount: '3.00' }, env)).json()) as Record<string, unknown>;
+    const resumed = (await (await donate(LIVE_SESSION, { amount: '3.00', idempotencyKey }, env)).json()) as Record<
+      string,
+      unknown
+    >;
     expect(resumed).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: true });
     expect(await rateTokens(tenantId)).toBe(charged);
 
-    // A different amount is a different invoice, so it is a second create and a
+    // A new intent is a different invoice, so it is a second create and a
     // second charge — one token, not a burst.
     const different = (await (await donate(LIVE_SESSION, { amount: '4.00' }, env)).json()) as Record<string, unknown>;
     expect(different.reused).toBe(false);
@@ -500,16 +803,17 @@ describe('POST /connect/donate', () => {
     const accountId = await account();
     const tenantId = await tenantFor(accountId);
     const now = Date.now();
+    const idempotencyKey = crypto.randomUUID();
     // The row a first request leaves behind between reserving a place and PayPal
     // naming the invoice: a place held, no id to read back yet.
     await db()
       .prepare(
-        "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at) VALUES ('reserve:in-flight', ?, '9.00', 'USD', ?, ?)",
+        "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at, idempotency_key) VALUES ('reserve:in-flight', ?, '9.00', 'USD', ?, ?, ?)",
       )
-      .bind(tenantId, now, now + DONATION_INVOICE_TTL_MS)
+      .bind(tenantId, now, now + DONATION_INVOICE_TTL_MS, idempotencyKey)
       .run();
 
-    const response = await donate(LIVE_SESSION, { amount: '9.00' }, envFor({ accountId }));
+    const response = await donate(LIVE_SESSION, { amount: '9.00', idempotencyKey }, envFor({ accountId }));
 
     expect(response.status).toBe(429);
     expect(response.headers.get('retry-after')).toBe('2');
@@ -551,21 +855,6 @@ describe('invoice expiry on the donate route (#182)', () => {
       term_type: 'DUE_ON_DATE_SPECIFIED',
       due_date: new Date(row?.expires_at ?? 0).toISOString().slice(0, 10),
     });
-  });
-
-  it('a pending invoice past its expiry is not resumed, even inside the resume window', async () => {
-    const accountId = await account();
-    const env = envFor({ accountId });
-    await donate(LIVE_SESSION, { amount: '4.00' }, env);
-    await db()
-      .prepare('UPDATE donation_invoices SET expires_at = ?')
-      .bind(Date.now() - 1)
-      .run();
-
-    const again = (await (await donate(LIVE_SESSION, { amount: '4.00' }, env)).json()) as Record<string, unknown>;
-
-    expect(again).toMatchObject({ invoiceId: 'INV2-TEST-2', reused: false });
-    expect(createCalls()).toHaveLength(2);
   });
 
   it('PayPal refusing the due date is logged and the invoice is still created and sent', async () => {
