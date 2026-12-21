@@ -265,6 +265,57 @@ bought no days, and the statement says "Expired unpaid." with `days: 0`.
 Apply `0019` to the remote database by hand **before** the Worker that inserts `expires_at` is
 deployed (`packages/core/docs/01-schema-and-migrations.md`): the insert names the new column.
 
+## Reconciling invoices paid before the webhook wrote them (#179)
+
+Every invoice created before #164 is still `pending`, because nothing marked it paid, and the statement
+then calls money somebody sent "Waiting at PayPal". `apps/mcp/scripts/reconcile-donations.mjs` asks PayPal,
+the only authority, and brings D1 into agreement. It is run by a person, never by the Worker or CI.
+
+**When to run it.** Once after #164 for the old rows, and again whenever a donor says they paid and the
+statement disagrees (a webhook that never arrived looks exactly like this). Start with no flags beyond
+`--remote`: that is a dry run.
+
+**What it does, per `pending` row** (`--since <ISO date>` and `--tenant <id>` narrow the set), reading
+`GET /v2/invoicing/invoices/{id}` through `src/paypal.ts`:
+
+| PayPal says                                                                                                                                               | The script                                                                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `PAID` or `MARKED_AS_PAID`, paid in full (`isFullyPaid`)                                                                                                  | marks the row `paid`, `paid_at` from PayPal's newest `payment_date` (NULL if it sends none) |
+| `CANCELLED`, `EXPIRED`                                                                                                                                    | nothing; the expiry sweep owns that move                                                    |
+| `SENT`, `UNPAID`, `DRAFT`, `SCHEDULED`, `PARTIALLY_PAID`, or `PAID` but not in full                                                                       | nothing; still open                                                                         |
+| a 404, any other HTTP failure, an unreadable body, a status it has no rule for (`REFUNDED`...), or an invoice whose tenant reference names another tenant | nothing; reported `UNKNOWN`, and the exit code is `1`                                       |
+
+**What it will not do.**
+
+- **Write without `--apply`.** The dry run prints the plan, the counts and the missing-boost prediction,
+  and sends only `SELECT`s. `--remote` is required for the deployed database, and every run says which
+  database it used.
+- **Grant.** The only write is `DONATION_INVOICE_SQL.markPaid`, the webhook's own statement, with its
+  `WHERE status = 'pending'` guard, so the script and a late delivery cannot both write. It is checked by a
+  read-back; a row someone else settled in the meantime is reported `SKIPPED`, not counted.
+- **Stop on one bad row.** A PayPal or D1 failure on a row is reported, the run goes on, and the exit code
+  is `1` at the end.
+- **Print a credential.** `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET` and `PAYPAL_API_BASE` come from the
+  environment, exactly as for `donate.mjs`.
+
+**The boost may be missing.** The issue's premise is that the webhook already granted the boost. For a
+paid invoice whose webhook never arrived that is false, and a silent `paid` mark would hide the one fact
+somebody has to act on. After marking, the script lists every newly paid row with **no `donation_events`
+row of `outcome = 'granted'`** for that tenant and amount received between the invoice's creation and its
+lifetime end (the later of `expires_at` and `paid_at`, plus an hour of slack). Each is named with "the
+donor paid and the boost is MISSING"; a human then grants by hand or refunds out of band. `donation_events`
+holds no invoice id, so the match is by tenant, amount and time, and one delivery is handed to one invoice
+only (invoices already `paid` or `reversed` draw first, then the rows this run marks, oldest first). A
+doubtful match errs towards listing. The list does not change the exit code.
+
+**What is not verified.** The invoice read shape was measured against the sandbox through `paypal.ts` only.
+A live invoice might carry `payments.transactions[].payment_date` as a date without a time (taken as UTC
+midnight), omit it (the row is marked with `paid_at` NULL), or word a status this script has no rule for
+(reported `UNKNOWN`, nothing written). The script has never been run against the deployed database or live
+PayPal by its author.
+
+Tests: `apps/mcp/tests/reconcile-donations.test.ts`, against the real migrations and a stubbed PayPal.
+
 ## Reading the history: `GET /connect/payments` (#168)
 
 The customer's own list of donations, for the statement page. Same session as every Connect

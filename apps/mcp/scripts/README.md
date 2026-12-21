@@ -4,13 +4,14 @@ Scripts in this folder talk to a live endpoint or emit production rows. They are
 run by a human at a terminal, they are not part of the Worker, and the checks
 that exercise their behaviour live in `../tests/`.
 
-| Script                 | What it does                                                                                   | Mutates                                  |
-| ---------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `verify.mjs`           | End-to-end read checks against a running MCP endpoint                                          | nothing                                  |
-| `verify-write.mjs`     | Create/update/trash/restore/delete round trip against a live library                           | real Zotero data, opt-in                 |
-| `provision-tenant.mjs` | Validates one customer Zotero key and prints the rows for a hand-provisioned pilot tenant      | nothing; it prints SQL                   |
-| `donate.mjs`           | Creates and sends one PayPal donation invoice naming the tenant; `--mark-paid` is sandbox-only | real invoice; sandbox payment            |
-| `admit.mjs`            | Admits one tenant to the beta by id or account email; prints the disclosure to send them       | one `tenant_admissions` row in remote D1 |
+| Script                    | What it does                                                                                   | Mutates                                       |
+| ------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `verify.mjs`              | End-to-end read checks against a running MCP endpoint                                          | nothing                                       |
+| `verify-write.mjs`        | Create/update/trash/restore/delete round trip against a live library                           | real Zotero data, opt-in                      |
+| `provision-tenant.mjs`    | Validates one customer Zotero key and prints the rows for a hand-provisioned pilot tenant      | nothing; it prints SQL                        |
+| `donate.mjs`              | Creates and sends one PayPal donation invoice naming the tenant; `--mark-paid` is sandbox-only | real invoice; sandbox payment                 |
+| `admit.mjs`               | Admits one tenant to the beta by id or account email; prints the disclosure to send them       | one `tenant_admissions` row in remote D1      |
+| `reconcile-donations.mjs` | Reads pending donation invoices back from PayPal and marks the paid ones; never grants         | `donation_invoices` rows, only with `--apply` |
 
 ## `provision-tenant.mjs`
 
@@ -109,3 +110,21 @@ including after disconnect.
 `ADMIT_BY` sets the operator label stored in `admitted_by` (default `$USER`,
 then `operator`). Exit codes: `0` success or `--help`, `2` refused, `1`
 unexpected failure.
+
+## `reconcile-donations.mjs`
+
+For invoices that PayPal settled and D1 still calls `pending` (#179). Dry run by default.
+
+```sh
+export PAYPAL_API_BASE=https://api-m.paypal.com PAYPAL_CLIENT_ID=... PAYPAL_CLIENT_SECRET=...
+
+bun apps/mcp/scripts/reconcile-donations.mjs --remote                      # read, print the plan, write nothing
+bun apps/mcp/scripts/reconcile-donations.mjs --remote --tenant acct_21 --apply
+```
+
+`--remote` names the deployed database (local miniflare otherwise); every run prints which one it read and
+the row counts by status before and after. `--since <ISO date>` and `--tenant <id>` narrow the rows. It
+never grants a boost, and it lists every newly paid row with no `granted` delivery so a human can decide.
+`apps/mcp/docs/12-donations.md` ("Reconciling invoices paid before the webhook wrote them") owns the rules.
+
+Exit codes: `0` every row decided, `1` a row could not be decided or a write failed, `2` refused.
