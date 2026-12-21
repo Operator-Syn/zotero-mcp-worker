@@ -36,6 +36,7 @@ const DASHBOARD = 'https://dash.eisora.syn-forge.com';
 
 interface ZoteroStub {
   keyStatus: number;
+  keyThrows: boolean;
   access: Record<string, unknown>;
   groups: Record<string, unknown>[];
 }
@@ -45,6 +46,7 @@ let zotero: ZoteroStub;
 function defaultZotero(): ZoteroStub {
   return {
     keyStatus: 200,
+    keyThrows: false,
     access: {
       user: { library: true, write: false, files: true, notes: true },
       groups: { all: { library: true, write: false } },
@@ -99,6 +101,13 @@ function stubZotero(): void {
       expect(headers.get('zotero-api-version')).toBe('3');
 
       if (url.pathname === '/keys/current') {
+        if (zotero.keyThrows) throw new TypeError('network connection lost');
+        if (zotero.keyStatus === 429) {
+          return new Response(JSON.stringify({ error: 'Too many requests' }), {
+            status: 429,
+            headers: { 'retry-after': '30' },
+          });
+        }
         if (zotero.keyStatus !== 200) {
           return new Response(JSON.stringify({ error: 'Invalid key' }), { status: zotero.keyStatus });
         }
@@ -216,6 +225,43 @@ describe('connect key surface', () => {
     expect(await response.json()).toEqual({ error: 'Zotero did not accept that key.' });
     await expect(tenantCount(accountId)).resolves.toBe(0);
     await expect(credentialCount(accountId)).resolves.toBe(0);
+  });
+
+  it('2a: a rate limit is its own answer with its own words, and says when to come back', async () => {
+    const accountId = await account();
+    zotero.keyStatus = 429;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(await response.json()).toEqual({
+      error: 'Zotero is busy right now. Nothing was stored; try again in a minute.',
+    });
+    await expect(tenantCount(accountId)).resolves.toBe(0);
+    await expect(credentialCount(accountId)).resolves.toBe(0);
+
+    // The cause survives the request, and the key never does.
+    const logged = errors.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(logged).toContain('rate limited by Zotero');
+    expect(logged).toContain('retry-after 30');
+    expect(logged).not.toContain(ZOTERO_KEY);
+    errors.mockRestore();
+  });
+
+  it('2b: a network failure is still "did not answer", and now leaves the error behind', async () => {
+    const accountId = await account();
+    zotero.keyThrows = true;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), envFor({ accountId }), CTX);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'Zotero did not answer. Nothing was stored.' });
+
+    const logged = errors.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(logged).toContain('network connection lost');
+    expect(logged).not.toContain(ZOTERO_KEY);
+    errors.mockRestore();
   });
 
   it('3: refuses a key with no personal-library access at intake', async () => {
