@@ -418,6 +418,7 @@ never read. It selects only what the row holds (invoice id, amount, currency, st
 
 ```json
 {
+  "account": { "email": "reader@example.com" },
   "payments": [
     {
       "invoiceId": "INV2-...",
@@ -432,6 +433,14 @@ never read. It selects only what the row holds (invoice id, amount, currency, st
   "nextCursor": null
 }
 ```
+
+`account.email` is read from `accounts.email` by the session's own account id, the same one-read
+pattern `/connect/state` uses, and is `null` when the account carries no address. It is the top-level
+answer's only field that names the person rather than their money, and the rows still carry no payer,
+funding source, address, fee or total: `tests/connect.test.ts` holds both halves of that, a row with
+none of it and an answer that may say whose statement it is.
+
+````
 
 - **Order and paging.** Newest first. `limit` defaults to 25 and is capped at 100; `before` is an
   exclusive `createdAt`. `nextCursor` is the last row's `createdAt` as a string when an older row
@@ -462,7 +471,7 @@ a malformed one are one `404`, never `403`. The answer is a row of the list and 
   "paidAt": 1766300060000,
   "days": 30
 }
-```
+````
 
 There is no boost end. `boost_until` is the account's, and after a second donation it is not a fact about
 this transaction; the receipt says the days this one added. A `pending` or `cancelled` row is answered
