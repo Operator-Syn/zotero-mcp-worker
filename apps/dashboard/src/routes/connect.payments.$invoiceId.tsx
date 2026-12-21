@@ -8,7 +8,7 @@ const api = createConnectApi(ORIGINS.mcp);
 const signInHref = signInUrl(ORIGINS);
 
 export const Route = createFileRoute('/connect/payments/$invoiceId')({
-  head: () => ({ meta: [{ title: PRODUCT_NAME }] }),
+  head: () => ({ meta: [{ title: `Receipt | ${PRODUCT_NAME}` }] }),
   component: Receipt,
 });
 
