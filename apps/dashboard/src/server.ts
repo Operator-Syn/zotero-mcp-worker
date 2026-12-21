@@ -23,7 +23,12 @@ export default createServerEntry({
   async fetch(request, opts) {
     // 122 random bits, hex: a valid CSP base64-value, fresh for every response.
     const nonce = crypto.randomUUID().replaceAll('-', '');
-    const response = await nonces.run(nonce, () => handler.fetch(request, opts));
-    return withSecurityHeaders(response, ORIGINS, nonce);
+    try {
+      const response = await nonces.run(nonce, () => handler.fetch(request, opts));
+      return withSecurityHeaders(response, ORIGINS, nonce);
+    } catch {
+      // A handler that throws would otherwise leave the runtime's bare 500, which carries none of the headers.
+      return withSecurityHeaders(new Response('Internal error', { status: 500 }), ORIGINS, nonce);
+    }
   },
 });

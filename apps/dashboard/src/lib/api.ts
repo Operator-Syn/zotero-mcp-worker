@@ -9,6 +9,8 @@
  * cases the server cannot speak in: the request never completed, or the answer was not the shape the route promises.
  */
 
+import { isReceiptId } from '~/lib/payments';
+
 export interface WriteScopeWarning {
   readonly code: 'write_scope';
   readonly scope: 'user' | 'groups';
@@ -262,20 +264,30 @@ function parseLibraries(raw: unknown): Library[] | null {
 
 const UNREADABLE = 'The server answered, but not in a shape this page can read.';
 
+/** The one PayPal sandbox host, which only the local and dev build may send a person to (issue #205). */
+const PAYPAL_SANDBOX_HOST = 'www.sandbox.paypal.com';
+
 /**
  * Whether a `payUrl` is one this page may send a person to.
  *
- * The route answers PayPal's own payer view, so an `http`/`https` address is the shape it promises; anything else (a
- * `javascript:` string, a bare word) is not that shape, and handing it to `location.assign` would run it.
+ * The route answers PayPal's own payer view, so the address must be `https` on `paypal.com` or one of its subdomains.
+ * The sandbox host is a PayPal host too, but a production page must not send anyone to it, so it is allowed only where
+ * `import.meta.env.DEV` is true. Anything else would be handed to `location.assign`, where a `javascript:` string runs.
  */
 function isPayableUrl(value: string): boolean {
   if (value === '') return false;
+  let url: URL;
   try {
-    const url = new URL(value);
-    return url.protocol === 'https:' || url.protocol === 'http:';
+    url = new URL(value);
   } catch {
     return false;
   }
+  if (url.protocol !== 'https:') return false;
+  const host = url.hostname;
+  if (host === 'sandbox.paypal.com' || host.endsWith('.sandbox.paypal.com')) {
+    return host === PAYPAL_SANDBOX_HOST && import.meta.env.DEV;
+  }
+  return host === 'paypal.com' || host.endsWith('.paypal.com');
 }
 
 function isCount(value: unknown): value is number {
@@ -521,6 +533,8 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
     },
 
     async getReceipt(invoiceId) {
+      // Refused before any request: an id that is not one shape this page builds is not a receipt it can ask for.
+      if (!isReceiptId(invoiceId)) return { kind: 'gone', message: 'There is no receipt at that address.' };
       const reply = await call(`/connect/payments/${encodeURIComponent(invoiceId)}`, 'GET');
       if (reply === null) return { kind: 'failed', message: 'The server could not be reached.' };
       if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };

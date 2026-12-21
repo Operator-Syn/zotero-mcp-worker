@@ -12,10 +12,12 @@ import { createConnectApi } from '~/lib/api';
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 import {
   chargedAmount,
+  isReceiptId,
   PAYMENT_STATUS_SENTENCES,
   paymentDate,
   paymentDateLabel,
   paymentStatusSentence,
+  receiptPath,
 } from '~/lib/payments';
 
 /**
@@ -380,5 +382,17 @@ describe('the Receipt link (issue #170)', () => {
       expect(within(items[index] as HTMLElement).queryByRole('button')).toBeNull();
       expect(items[index]?.textContent).not.toMatch(/receipt/i);
     }
+  });
+});
+
+describe('the receipt path (issue #204)', () => {
+  it('builds the path for an id of the shape PayPal issues', () => {
+    expect(receiptPath('INV2-1')).toBe('/connect/payments/INV2-1');
+    expect(isReceiptId('INV2-1')).toBe(true);
+  });
+
+  it.each(['..', '.', 'INV/1', 'a'.repeat(65)])('falls back to the list for %s, never a path built from it', (id) => {
+    expect(isReceiptId(id)).toBe(false);
+    expect(receiptPath(id)).toBe('/connect/payments');
   });
 });
