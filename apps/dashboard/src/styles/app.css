@@ -750,8 +750,8 @@ input:-webkit-autofill:active {
   }
   /*
    * The document fills the sheet on purpose: masthead at the head, the facts under it, the thanks centred in whatever
-   * height is left, the foot line at the bottom. Sizes are fixed in points, not clamp(... vw ...): in print a vw is the
-   * page width, so a vw term would scale with the paper, not the reader.
+   * height is left, the foot line at the bottom. Sizes are fixed in points, not fluid: in print a viewport unit is the
+   * page width, so such a term would scale with the paper, not the reader.
    */
   .receipt-paper article {
     break-inside: avoid;
