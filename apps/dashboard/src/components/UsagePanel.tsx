@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { allowanceWarning } from '~/lib/allowance';
 import type { ConnectApi, Usage } from '~/lib/api';
 import { BoostThanks } from './BoostThanks';
 import { Drawer } from './Drawer';
@@ -116,6 +117,7 @@ function Figures({ usage, now }: FiguresProps) {
   const percent = percentUsed(usage);
   const boosted = usage.boostUntil !== null && usage.boostUntil > now;
   const boost = boostLine(usage.boostUntil, now);
+  const warning = allowanceWarning(usage);
   return (
     <>
       {/* The note decides for itself whether there is anything to thank: it returns nothing once a boost has ended. */}
@@ -129,6 +131,13 @@ function Figures({ usage, now }: FiguresProps) {
         max={usage.limit}
         value={Math.min(usage.used, usage.limit)}
       />
+      {/* It appears on its own while the tab is open, because the meter polls: `role="status"` is what makes
+          the crossing news to a screen reader instead of a silent change to a paragraph. */}
+      {warning === null ? null : (
+        <p role="status" className="mt-2 text-[0.95rem] text-ink-soft">
+          {warning}
+        </p>
+      )}
       <p className="mt-2 text-[1.05rem] text-ink">
         {plural(usage.readCalls, 'request')}, {plural(usage.pages, 'scanned page')}
       </p>
