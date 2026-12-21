@@ -361,6 +361,18 @@ describe('the key-added and key-removed copy', () => {
     expect(message.TextPart).toContain('Disconnect Zotero key');
   });
 
+  it('key-added promises deletion without promising completeness, in both parts', () => {
+    // "every stored copy" is a guarantee `deleteTenantCopies` refuses to make: it
+    // stops at a page cap and logs that more may remain. key-removed was corrected
+    // on its own and this one kept the sentence, so the rule is stated for both.
+    const rendered = keyAdded.render({ endpoint: ENDPOINT });
+    for (const part of [rendered.text, rendered.html]) {
+      expect(part).toContain('the copies of your files Eisora stored');
+      expect(part).not.toContain('every stored copy');
+      expect(part).not.toMatch(/\ball (your|of your) copies\b/i);
+    }
+  });
+
   it('is a service message in plain words: no exclamation mark, no remote asset, no unsubscribe link', () => {
     const rendered = keyAdded.render({ endpoint: ENDPOINT });
     expect(keyAdded.class).toBe('service');

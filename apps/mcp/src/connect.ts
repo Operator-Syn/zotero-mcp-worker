@@ -109,12 +109,18 @@ interface LibrarySummary {
 
 type KeyLookup =
   | { ok: true; userID: string; username: string; permissions: ZoteroPermissions }
-  | { ok: false; kind: 'rejected' | 'unavailable' | 'malformed' };
+  | { ok: false; kind: 'rejected' | 'malformed' }
+  | { ok: false; kind: 'rate_limited'; retryAfter: string | null }
+  | { ok: false; kind: 'unavailable'; status: number | null; cause: string };
 
-function json(body: unknown, status = 200): Response {
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...headers,
+    },
   });
 }
 
@@ -235,10 +241,17 @@ function permissionsFrom(raw: unknown): ZoteroPermissions {
 }
 
 /**
- * `GET /keys/current`. A key Zotero refuses is `rejected`; anything else that
- * is not a readable key document is `unavailable` or `malformed`, and none of
- * them stores anything. Zotero answers 401 for some refusals and 403 for
- * others; both mean the key was not accepted.
+ * `GET /keys/current`. A key Zotero refuses is `rejected`; a rate limit is its
+ * own kind, because a 429 is Zotero saying "not now" and telling a person their
+ * key was not accepted over it sends them looking for a new key they do not
+ * need. Anything else that is not a readable key document is `unavailable` or
+ * `malformed`, and none of them stores anything. Zotero answers 401 for some
+ * refusals and 403 for others; both mean the key was not accepted.
+ *
+ * The two failure kinds carry what happened — the upstream status, the retry
+ * window, the thrown message — so the route can log a cause instead of a
+ * sentence that reads the same for four unrelated faults. The key is never part
+ * of any of it.
  */
 async function validateKey(key: string): Promise<KeyLookup> {
   let response: Response;
@@ -251,17 +264,22 @@ async function validateKey(key: string): Promise<KeyLookup> {
         Accept: 'application/json',
       },
     });
-  } catch {
-    return { ok: false, kind: 'unavailable' };
+  } catch (error) {
+    return { ok: false, kind: 'unavailable', status: null, cause: messageOf(error) };
   }
   if (response.status === 401 || response.status === 403) return { ok: false, kind: 'rejected' };
-  if (!response.ok) return { ok: false, kind: 'unavailable' };
+  if (response.status === 429) {
+    return { ok: false, kind: 'rate_limited', retryAfter: response.headers.get('retry-after') };
+  }
+  if (!response.ok) {
+    return { ok: false, kind: 'unavailable', status: response.status, cause: 'upstream refused it' };
+  }
 
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    return { ok: false, kind: 'unavailable' };
+  } catch (error) {
+    return { ok: false, kind: 'unavailable', status: response.status, cause: messageOf(error) };
   }
   const record = asRecord(body);
   const rawUserID = record?.userID;
@@ -273,6 +291,33 @@ async function validateKey(key: string): Promise<KeyLookup> {
     username: typeof record?.username === 'string' ? record.username : '',
     permissions: permissionsFrom(record?.access),
   };
+}
+
+/** An error's own words for a log line, without ever carrying the key. */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+}
+
+/**
+ * Say why a lookup failed, and say it once. Without this the four faults above
+ * all reach the customer as one sentence and leave nothing behind: a 502 nobody
+ * can explain after the fact is the failure this logs. The key is never in it.
+ */
+function logKeyFailure(where: string, lookup: Extract<KeyLookup, { ok: false }>): void {
+  let detail: string;
+  if (lookup.kind === 'rate_limited') {
+    detail = `rate limited by Zotero, retry-after ${lookup.retryAfter ?? 'not sent'}`;
+  } else if (lookup.kind === 'unavailable') {
+    detail = `no usable answer from Zotero (status ${lookup.status ?? 'none'}): ${lookup.cause}`;
+  } else {
+    detail = lookup.kind;
+  }
+  console.error(`${where}: key lookup failed, ${detail}`);
+}
+
+/** Zotero's own retry window when it sent seconds, ours when it did not. */
+function retryAfterSeconds(retryAfter: string | null): string {
+  return retryAfter !== null && /^\d+$/.test(retryAfter) ? retryAfter : '60';
 }
 
 interface ZoteroGroup {
@@ -291,10 +336,16 @@ async function fetchGroups(key: string, userID: string): Promise<ZoteroGroup[] |
         Accept: 'application/json',
       },
     });
-  } catch {
+  } catch (error) {
+    // Not silent: a group list that failed and a library with no groups look the
+    // same to the page, and only a log line tells the two apart afterwards.
+    console.error(`fetchGroups: no answer from Zotero: ${messageOf(error)}`);
     return null;
   }
-  if (!response.ok) return null;
+  if (!response.ok) {
+    console.error(`fetchGroups: Zotero answered ${response.status}`);
+    return null;
+  }
 
   let body: unknown;
   try {
@@ -483,8 +534,14 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
   const lookup = await validateKey(key);
   if (!lookup.ok) {
     if (lookup.kind === 'rejected') return json({ error: 'Zotero did not accept that key.' }, 422);
+    logKeyFailure('POST /connect/key', lookup);
     if (lookup.kind === 'malformed') {
       return json({ error: 'Zotero returned an unreadable answer. Nothing was stored.' }, 502);
+    }
+    if (lookup.kind === 'rate_limited') {
+      return json({ error: 'Zotero is busy right now. Nothing was stored; try again in a minute.' }, 503, {
+        'retry-after': retryAfterSeconds(lookup.retryAfter),
+      });
     }
     return json({ error: 'Zotero did not answer. Nothing was stored.' }, 502);
   }
@@ -625,6 +682,12 @@ async function handleState(request: Request, env: Env): Promise<Response> {
         permissions: storedSummary,
         libraries: [],
         error: 'Zotero did not accept the stored key. Reconnect it.',
+      });
+    }
+    logKeyFailure('GET /connect/state', lookup);
+    if (lookup.kind === 'rate_limited') {
+      return json({ error: 'Zotero is busy right now. Try again in a minute.' }, 503, {
+        'retry-after': retryAfterSeconds(lookup.retryAfter),
       });
     }
     return json({ error: 'Zotero did not answer. Try again.' }, 502);
