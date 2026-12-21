@@ -45,9 +45,11 @@ Until a real database exists, the placeholder `database_id` in the app's `wrangl
 
 The sending side's own record, keyed by PayPal's invoice id (`invoice_id`, parsed from the create response's `self` link). A row is written only after PayPal confirms the send, so a crash between the two leaves an invoice the payer received and no row — the safe direction. `tenant_id` names whose boost the webhook will extend and `amount` is the decimal string exactly as sent. `status` starts `pending`; the donate route resumes a pending row with the same tenant and amount created inside `DONATION_RESUME_WINDOW_MS` instead of mailing a second invoice. The webhook does not write this table yet: the grant is still recorded in `donation_events`, and a later slice marks a row `paid` from the paid event with its own test. The behaviour is owned by `apps/mcp` (see its `AGENTS.md` and `docs/12-donations.md`); this file records only the schema. Not idempotent, like the rest.
 
-## `0011_file_links.sql`: download links
+## `0015_file_links.sql`: download links
 
-`file_links` maps the SHA-256 of an opaque `zmcpf_` token to one tenant's one stored object (`object_key`, `filename`) and an `expires_at` in epoch milliseconds, ten minutes after it was made (issue #90). The token is never stored. Expired rows are deleted when a new link is made and, with the rest of the tenant's links, on disconnect; there is no job. `tenant_id` has no foreign key. The behaviour is owned by `apps/mcp` (see its `AGENTS.md`); this file records only the schema. Not idempotent, like the rest.
+`file_links` maps the SHA-256 of an opaque `zmcpf_` token to one tenant's one stored object (`object_key`, `filename`) and an `expires_at` in epoch milliseconds, ten minutes after it was made (issue #90). The token is never stored. Expired rows are deleted when a new link is made and, with the rest of the tenant's links, on disconnect; there is no job. `tenant_id` has no foreign key. The behaviour is owned by `apps/mcp` (see its `AGENTS.md`); this file records only the schema.
+
+**This is the one file that is idempotent, and its history is the reason.** It was applied to production as `0011_file_links.sql`, beside `0011_donation_invoices.sql`, so it was renumbered under issue #97 (2026-12-21): the file is now `0015`, its `CREATE TABLE` and both indexes carry `IF NOT EXISTS`, and its `d1_migrations` row was moved. The guards exist so the rename's replay lands on nothing instead of failing the migrate step. A fresh instance still gets the table once, and no other file may take the shortcut — for every other migration a second application must fail loudly.
 
 ## `0013_admissions.sql`: the beta allow-list
 
@@ -57,19 +59,20 @@ It is not a term and not a payment: the donation model replaced prepaid terms, s
 
 The migration backfills every tenant that already exists at a fixed instant (`1767225600000`, 2026-01-01T00:00:00Z) with `admitted_by = 'backfill'`. That is not tidiness: every tenant that was operating before the gate was in the product, and `acct_1` is the operator's own account. A literal is used rather than `strftime('now')` so SQLite, D1 and a rebuilt test schema all store the same value. The behaviour is owned by `apps/mcp` (see its `AGENTS.md` and `docs/13-admission.md`); this file records only the schema. Not idempotent, like the rest.
 
-## Naming, and the one prefix that repeats
+## Naming, and what happens when two files take the same number
 
 A migration is `NNNN_name.sql`, four digits, `snake_case`, and **the prefix is the applied order**. D1 replays by name, so it sorts these filenames and runs them; nothing in the repository says "run this one first" other than the number. A new migration takes the next free number. Gaps are legal — a number is spent, not borrowed — and filling one later reorders history that has already run somewhere.
 
-Never rename or edit a migration that is applied. Wrangler keys `d1_migrations` on the **name**, so a renamed file reads as pending and is replayed against tables that already exist: the `CREATE TABLE` fails and the migrate step stops. That rule is why the repository has this state:
+Never rename or edit a migration that is applied. Wrangler keys `d1_migrations` on the **name**, so a renamed file reads as pending and is replayed against tables that already exist: the `CREATE TABLE` fails and the migrate step stops. Two files once shared `0011`, because `0011_donation_invoices.sql` and `0011_file_links.sql` were merged from parallel branches that had both picked the next number, and both reached production before anyone noticed. **That is settled (issue #97, 2026-12-21):** `0011_file_links.sql` is now `0015_file_links.sql`.
 
-| File                         | Applied     | Why it stayed                                                      |
-| ---------------------------- | ----------- | ------------------------------------------------------------------ |
-| `0011_donation_invoices.sql` | yes, first  | merged first, never touched since                                  |
-| `0011_file_links.sql`        | yes, second | merged from a parallel branch that had picked the same next number |
+The rename was a production write, done deliberately rather than mid-merge, and the sequence is the reusable part:
 
-Both were applied before anyone noticed, so the order is decided by filename sort (`_donation_` before `_file_`) rather than by the numbering, and `d1_migrations` is the only record of what actually happened. Renumbering one is a **production write** — move the file, make its `CREATE TABLE` `IF NOT EXISTS` so a replay is harmless, `DELETE FROM d1_migrations WHERE name = '<old name>'`, apply, and confirm nothing is pending — and it stays with the operator rather than happening mid-merge.
+1. Back the metadata up: `SELECT id, name FROM d1_migrations ORDER BY id`.
+2. Make the file replay-safe — `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` — because the tool keys `d1_migrations` on the **name** and will treat the renamed file as pending.
+3. Apply: `wrangler d1 migrations apply zotero-mcp-tenants --remote`. The replay lands on nothing and the new name is recorded.
+4. `DELETE FROM d1_migrations WHERE name = '0011_file_links.sql'`, so the old name does not sit there forever as history that no file answers to.
+5. Confirm `migrations list --remote` reports nothing pending and the table is intact.
 
-`bun run check:migrations` (`.agents/skills/onboarding/scripts/check_migrations.mjs`) is what stops the next occurrence: every file must be named `NNNN_name.sql`, no two may share a prefix unless the pair is listed in the checker's `ACCEPTED` list, every migration must be imported by at least one suite's schema builder, and every such import must name a file that exists. The `ACCEPTED` entry is deleted in the same change that renumbers the pair, and a third `0011` is a failure rather than an exception.
+`bun run check:migrations` (`.agents/skills/onboarding/scripts/check_migrations.mjs`) is what stops the next occurrence: every file must be named `NNNN_name.sql`, **no two may share a prefix — there is no exception list any more** — every migration must be imported by at least one suite's schema builder, and every such import must name a file that exists.
 
 It deliberately does **not** check the order a builder applies them. `apps/mcp/tests/helpers/isolation.ts` runs `0001, 0004, 0002, 0010, 0003, …` on purpose — `accounts` must exist before anything referencing it, and a rebuild must follow the table it rebuilds — and the authorization suite builds only the three tables it needs. A checker that demanded filename order would fail a correct tree, which is worse than the gap it would close.

@@ -104,7 +104,8 @@ describe('the privacy policy states what the code stores', () => {
 
   it('says how long a download link lives and that disconnect deletes it, as the code does', () => {
     expect(read('packages/core/src/filelinks.ts')).toContain('FILE_LINK_TTL_MS = 10 * 60 * 1000');
-    expect(read('packages/core/migrations/0011_file_links.sql')).toContain('CREATE TABLE file_links');
+    // Renumbered from 0011 under issue #97, which is also why this one is replay-safe.
+    expect(read('packages/core/migrations/0015_file_links.sql')).toContain('CREATE TABLE IF NOT EXISTS file_links');
     expect(read('apps/mcp/src/connect.ts')).toContain('deleteForTenant');
     expect(privacy).toContain('ten minutes after it was made');
     expect(privacy).toContain('Disconnecting your key deletes your links');
