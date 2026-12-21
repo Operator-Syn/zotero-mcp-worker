@@ -412,8 +412,10 @@ export const DONATION_INVOICE_SQL = {
    * The row for one intent, in any status: `?1` the tenant, `?2` the idempotency key. The pair is unique
    * (the partial index `donation_invoices_tenant_intent`), so there is at most one. The status is not a
    * filter: a paid, reversed or cancelled intent is still that intent, and the caller answers by it.
+   * Neither is the expiry: `expires_at` comes back with the row so the caller can tell a live invoice
+   * from one that lapsed before the sweep closed it (#243), which is a decision this statement cannot make.
    */
-  forIntent: `SELECT invoice_id, amount, status, created_at FROM donation_invoices
+  forIntent: `SELECT invoice_id, amount, status, created_at, expires_at FROM donation_invoices
      WHERE tenant_id = ?1 AND idempotency_key = ?2`,
   /** Pending invoices whose expiry is at or before `?1`, oldest first, at most `?2`. */
   expired: `SELECT invoice_id FROM donation_invoices
@@ -464,6 +466,12 @@ export interface DonationIntentRow {
   amount: string;
   status: string;
   createdAt: number;
+  /**
+   * When a `pending` row stops being payable, or null for a row that never waited on a payer. Read and
+   * returned rather than filtered on, because a lapsed invoice still has to be answered — as `cancelled` —
+   * and a lookup that dropped it left the route handing back a payer URL that takes no money (#243).
+   */
+  expiresAt: number | null;
 }
 
 /**
@@ -576,12 +584,21 @@ export class DonationInvoiceRepository {
    * the same key from another tenant is another intent and never matches.
    */
   async forIntent(tenantId: string, idempotencyKey: string): Promise<DonationIntentRow | null> {
-    const row = await this.db
-      .prepare(DONATION_INVOICE_SQL.forIntent)
-      .bind(tenantId, idempotencyKey)
-      .first<{ invoice_id: string; amount: string; status: string; created_at: number }>();
+    const row = await this.db.prepare(DONATION_INVOICE_SQL.forIntent).bind(tenantId, idempotencyKey).first<{
+      invoice_id: string;
+      amount: string;
+      status: string;
+      created_at: number;
+      expires_at: number | null;
+    }>();
     return row === null
       ? null
-      : { invoiceId: row.invoice_id, amount: row.amount, status: row.status, createdAt: row.created_at };
+      : {
+          invoiceId: row.invoice_id,
+          amount: row.amount,
+          status: row.status,
+          createdAt: row.created_at,
+          expiresAt: row.expires_at,
+        };
   }
 }

@@ -710,8 +710,32 @@ describe('the intent key (#165)', () => {
       ['I-PAID', 'paid'],
       ['I-REV', 'reversed'],
     ]);
-    expect(found[0]).toEqual({ invoiceId: 'I-PEND', amount: '2.00', status: 'pending', createdAt: NOW });
+    expect(found[0]).toEqual({
+      invoiceId: 'I-PEND',
+      amount: '2.00',
+      status: 'pending',
+      createdAt: NOW,
+      expiresAt: NOW + DONATION_INVOICE_TTL_MS,
+    });
     await expect(repo().forIntent(TENANT, KEY_B)).resolves.toBeNull();
+  });
+
+  it('hands a lapsed invoice back rather than dropping it, so the route can close it (#243)', async () => {
+    // Filtering the expiry here is what left a retry holding a payer URL that takes no money: the row
+    // exists, so answering "no such intent" is false, and the invoice then waits for the sweep to be
+    // closed. The statement returns it with its expiry and the route closes it with the sweep's own
+    // statement, which is the only place the decision and the write can happen together.
+    await send('I-LAPSED', TENANT, KEY_A);
+    const lapsed = NOW - 1;
+    await db.prepare('UPDATE donation_invoices SET expires_at = ? WHERE invoice_id = ?').bind(lapsed, 'I-LAPSED').run();
+
+    await expect(repo().forIntent(TENANT, KEY_A)).resolves.toEqual({
+      invoiceId: 'I-LAPSED',
+      amount: '2.00',
+      status: 'pending',
+      createdAt: NOW,
+      expiresAt: lapsed,
+    });
   });
 
   it('many rows with no key coexist, and a keyless row is never found by a key', async () => {

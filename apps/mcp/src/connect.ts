@@ -1007,13 +1007,28 @@ function donationWait(error: string, seconds: number): Response {
  * invoice still being created, which PayPal does not know yet, so it is answered
  * with the wait; the same row left behind after it lapsed is a creation that
  * never finished, and it is not an invoice to name.
+ *
+ * A pending invoice past its expiry is neither payable nor closed yet, so it is closed here instead of
+ * being left to the sweep (#243): the sweep runs when its cron fires, and until then this row is
+ * `pending` with a payer URL PayPal has already lapsed, which is a link that takes no money. The
+ * statement is the sweep's own — `status = 'pending' AND expires_at <= now` — so it can only close a row
+ * that has really lapsed, and a row another request closed first is answered `cancelled` all the same.
  */
-async function answerIntent(env: Env, row: DonationIntentRow): Promise<Response> {
+async function answerIntent(
+  env: Env,
+  row: DonationIntentRow,
+  invoices: DonationInvoiceRepository,
+  now: number,
+): Promise<Response> {
   if (row.invoiceId.startsWith(DONATION_RESERVATION_PREFIX)) {
     if (row.status === 'pending') {
       return donationWait('This invoice is still being created. Try again in a moment.', 2);
     }
     return json({ error: 'That donation attempt did not finish. Start again.' }, 409);
+  }
+  if (row.status === 'pending' && row.expiresAt !== null && row.expiresAt <= now) {
+    await invoices.markCancelled(row.invoiceId, now);
+    return json({ invoiceId: row.invoiceId, amount: row.amount, status: 'cancelled', reused: true });
   }
   if (row.status !== 'pending') {
     return json({ invoiceId: row.invoiceId, amount: row.amount, status: row.status, reused: true });
@@ -1082,7 +1097,7 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
     // the route idempotent: the reservation below is, because two requests can
     // both miss this read.
     const existing = await invoices.forIntent(tenant.id, idempotencyKey);
-    if (existing !== null) return await answerIntent(env, existing);
+    if (existing !== null) return await answerIntent(env, existing, invoices, now);
 
     // One charge, for a new invoice only, before PayPal is called: this is the
     // only thing that paces four upstream calls and an email. It is the tenant's
@@ -1132,7 +1147,7 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
       // An empty insert is ambiguous: the cap refused it, or another request
       // holding this key won the race. One read of the key tells which.
       const winner = await invoices.forIntent(tenant.id, idempotencyKey);
-      if (winner !== null) return await answerIntent(env, winner);
+      if (winner !== null) return await answerIntent(env, winner, invoices, now);
 
       // No row for the key: the cap refused, unless the winner released its place
       // between our insert and our read. Tell them apart by the count.
@@ -1143,7 +1158,7 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
       placed = await reserve();
       if (placed === null) {
         const latest = await invoices.forIntent(tenant.id, idempotencyKey);
-        if (latest !== null) return await answerIntent(env, latest);
+        if (latest !== null) return await answerIntent(env, latest, invoices, now);
         const again = await held();
         if (again.held >= DONATION_PENDING_LIMIT) return capped(again.next);
         // Neither a row nor a full set explains the refusal. Inventing an invoice is worse than saying so.
