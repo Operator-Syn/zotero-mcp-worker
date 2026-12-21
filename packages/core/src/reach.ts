@@ -5,6 +5,10 @@
  *
  * The caller supplies `/keys/current`'s `access` and `/users/<id>/groups`
  * membership; nothing here discovers or assumes either.
+ *
+ * A group's name is chosen by that group's admins and the refusal travels back into the assistant's context, so a name
+ * is rendered as bounded, quoted data and never trusted (#211). Reach decides *which* libraries are available; it never
+ * lets a name change the shape of the sentence that says so.
  */
 
 export interface ReachPermissions {
@@ -54,6 +58,29 @@ const USER_SELECTOR: Record<string, true> = { user: true, mine: true, me: true, 
 const PATH_LIKE = /[/\\?#]/;
 const PREFIXED = /^(?:users?|groups?)\s*:/i;
 
+/** The longest a name may render to, in characters. */
+const NAME_MAX = 80;
+
+/**
+ * Control and format characters, plus the two line separators: newlines and tabs, but also the bidi overrides that
+ * reorder a line on screen and the zero-width characters that hide a word from a reader.
+ */
+const UNSAFE_NAME = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * A group name as it may appear in a refusal: one line, whitespace collapsed, capped at `NAME_MAX` characters.
+ *
+ * The name is chosen by the group's admins and the refusal travels back through the tool error into the assistant's
+ * context (#211), so it is rendered as data and never trusted: this flattens it, and every caller quotes the result
+ * with `JSON.stringify`, so a quote or a backslash inside a name cannot end the quoting early. Returns the empty string
+ * when nothing survives, which callers render as the bare id — the same way an empty name already rendered. Matching
+ * still runs against the raw name: only the rendering changed, never which group is reachable.
+ */
+function flatName(name: string): string {
+  const flat = name.replace(UNSAFE_NAME, ' ').replace(/\s+/gu, ' ').trim();
+  return flat.length > NAME_MAX ? `${flat.slice(0, NAME_MAX - 1)}…` : flat;
+}
+
 function groupAllowed(access: ReachAccess, id: string): boolean {
   const direct = access.groups?.[id];
   if (direct !== undefined) return direct.library === true;
@@ -76,7 +103,8 @@ function availableText(input: ReachInput): string {
   const entries: string[] = [];
   if (input.access.user?.library === true) entries.push(`user ${String(input.userID)}`);
   for (const group of reachableGroups(input)) {
-    entries.push(group.name === '' ? `group ${group.id}` : `group ${group.id} "${group.name}"`);
+    const name = flatName(group.name);
+    entries.push(name === '' ? `group ${group.id}` : `group ${group.id} ${JSON.stringify(name)}`);
   }
   return entries.length === 0 ? 'none' : entries.join('; ');
 }
@@ -122,10 +150,10 @@ export function resolveReach(input: ReachInput): ReachResult {
     return { ok: true, target: { type: 'group', id: only.id, name: only.name } };
   }
   if (matches.length > 1) {
-    const names = [...new Set(matches.map((group) => `"${group.name}"`))].join(', ');
+    const names = [...new Set(matches.map((group) => JSON.stringify(flatName(group.name))))].join(', ');
     return {
       ok: false,
-      error: `Library "${raw}" is ambiguous (matches ${names}). Libraries you can use: ${availableText(input)}`,
+      error: `Library ${JSON.stringify(flatName(raw))} is ambiguous (matches ${names}). Libraries you can use: ${availableText(input)}`,
     };
   }
   return deny(input);
