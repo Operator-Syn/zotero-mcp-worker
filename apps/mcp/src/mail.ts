@@ -22,6 +22,8 @@ import { EmailLogRepository } from '@zmcp/core';
 import { keyAdded } from './mail-templates/key-added';
 import { keyRemoved } from './mail-templates/key-removed';
 import type { RenderedMail } from './mail-templates/shared';
+import { tokenCreated } from './mail-templates/token-created';
+import { tokenRevoked } from './mail-templates/token-revoked';
 
 const MAILJET_SEND_URL = 'https://api.mailjet.com/v3.1/send';
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -53,6 +55,8 @@ export interface TemplateDefinition<Vars> {
 export interface TemplateVars {
   'key-added': Parameters<typeof keyAdded.render>[0];
   'key-removed': Parameters<typeof keyRemoved.render>[0];
+  'token-created': Parameters<typeof tokenCreated.render>[0];
+  'token-revoked': Parameters<typeof tokenRevoked.render>[0];
 }
 
 export type MailTemplate = keyof TemplateVars;
@@ -60,6 +64,8 @@ export type MailTemplate = keyof TemplateVars;
 const TEMPLATES: { [K in MailTemplate]: TemplateDefinition<TemplateVars[K]> } = {
   'key-added': keyAdded,
   'key-removed': keyRemoved,
+  'token-created': tokenCreated,
+  'token-revoked': tokenRevoked,
 };
 
 export type MailFailureReason =
