@@ -139,6 +139,45 @@ Four, all in `src/connect.ts`, and each answers something the customer just did.
   and a registered template nothing sends is how the wrong copy gets wired to the wrong trigger. Issue
   #249 reintroduces a signup welcome whose copy is different (next steps rather than what is stored).
 
+## The notices that are also mailed
+
+Issue #138. Two of the in-product notices (`packages/core/docs/06-notices.md`) also go by email. **Email
+carries only a wall or a deadline; the in-product notice keeps everything else.**
+
+| Threshold                                            | In the tool result | By email |
+| ---------------------------------------------------- | ------------------ | -------- |
+| Allowance 50 / 75 / 90%                              | yes                | no       |
+| Allowance spent (`USAGE_NOTICE_SPENT`)               | yes                | **yes**  |
+| Boost 7 days / 3 days (`BOOST_NOTICE_WINDOWS`)       | yes                | no       |
+| Boost last day (the smallest `BOOST_NOTICE_WINDOWS`) | yes                | **yes**  |
+
+The reasoning is what each message is for. A tool result is read by whoever is watching the assistant,
+and 50% is information for that moment. A wall is different: the next call is refused, and a person who
+was not watching learns it from a failure. A boost deadline is different too: the limits drop and the
+person meets the lower rate as a refusal. Anything softer, mailed, is a newsletter in all but name, and
+three mails a day for one allowance would be exactly that. Both mails make no offer and ask for nothing:
+the first says when calls resume, the second says the date.
+
+- **Templates.** `allowance-spent` (var `resetAt`, the charge's own string, passed through) and
+  `boost-ending` (var `endsOn`, the UTC date the in-product sentence prints). Both are `service`: no
+  unsubscribe line, no footer, no invitation to reply, sent whatever any list state says. Neither reads a
+  clock, and `boost-ending` states the date once rather than adding a countdown beside it.
+- **Keys.** One mail per threshold per cycle, and the `email_log` key reuses the identity `usage_notices`
+  already holds, built from the exported constants rather than typed: `notice:usage:100:<day>`
+  (`USAGE_NOTICE_SPENT`, `usageDay(now)`) and `notice:boost:86400000:<boostUntil>` (the smallest
+  `BOOST_NOTICE_WINDOWS` entry, `String(boostUntil)`). Crossing the same threshold again in the cycle is
+  a `duplicate` with no fetch; a new day or a new boost end is a new cycle and mails again.
+- **The in-product notice is unconditional.** It is appended first and does not depend on the mail. A
+  tenant with no address, an address the mailer refuses, and a send that fails all still get the sentence,
+  and the tool result is byte-for-byte what it would have been without the mail.
+- **Where it lives.** `src/notice-mail.ts` (`mailNotice`), called by `appendNotices` in `src/index.ts`
+  with the notice the core function returned (`SpokenNotice`: kind, threshold, cycle, text). The address
+  is `accounts.email` joined through `tenants.account_id` for the tenant the gate resolved, never a
+  request value. No address sends nothing and logs nothing; a failure is logged by the mailer and
+  swallowed.
+- **Awaited inline**, like the connect routes: the call cannot throw, and the worst case is the mailer's
+  10 s timeout added once, to the one call that crossed the wall or the deadline.
+
 ## The paper a message is written on
 
 Every message is a sheet on a desk, in the product's own palette: `mail-templates/palette.ts` holds the
