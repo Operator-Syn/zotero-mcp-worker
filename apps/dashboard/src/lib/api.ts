@@ -158,6 +158,16 @@ export type PaymentsResult =
   | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
 
+/** One transaction, as `GET /connect/payments/{invoiceId}` answers it: a row of the statement, and nothing more. */
+export type Receipt = Payment;
+
+export type ReceiptResult =
+  | { readonly kind: 'found'; readonly receipt: Receipt }
+  /** Unknown, malformed or someone else's: the server answers all three the same way, and so does this. */
+  | { readonly kind: 'gone'; readonly message: string }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
 export interface ConnectApi {
   state(): Promise<StateResult>;
   /**
@@ -188,6 +198,8 @@ export interface ConnectApi {
    * never a key or anything typed).
    */
   getPayments(before?: string): Promise<PaymentsResult>;
+  /** One of the person's own transactions, for its receipt. A path segment, never a query string. */
+  getReceipt(invoiceId: string): Promise<ReceiptResult>;
 }
 
 type Reply = { readonly status: number; readonly body: unknown } | null;
@@ -506,6 +518,16 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
       return parsePayments(reply.body);
+    },
+
+    async getReceipt(invoiceId) {
+      const reply = await call(`/connect/payments/${encodeURIComponent(invoiceId)}`, 'GET');
+      if (reply === null) return { kind: 'failed', message: 'The server could not be reached.' };
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status === 404) return { kind: 'gone', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      const receipt = parsePayment(reply.body);
+      return receipt === null ? { kind: 'failed', message: UNREADABLE } : { kind: 'found', receipt };
     },
 
     async signOut() {
