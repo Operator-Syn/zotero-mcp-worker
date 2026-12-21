@@ -138,3 +138,32 @@ Four, all in `src/connect.ts`, and each answers something the customer just did.
 - **The welcome is gone.** `welcome` was removed from the registry and its file deleted: nothing sends it,
   and a registered template nothing sends is how the wrong copy gets wired to the wrong trigger. Issue
   #249 reintroduces a signup welcome whose copy is different (next steps rather than what is stored).
+
+## The paper a message is written on
+
+Every message is a sheet on a desk, in the product's own palette: `mail-templates/palette.ts` holds the
+colours, and each one is a copy of a token in `apps/landing/src/styles/app.css` (`@theme`), named in a
+comment beside it. `compose()` in `mail-templates/shared.ts` builds the sheet — a manila tab carrying the
+name, a red-pen rule, the subject as a serif heading, the paragraphs, and the endpoint on a slip of older
+paper in a monospaced face. A template passes sentences and, where one line must not be skimmed, marks it
+so the highlighter goes behind it; no template writes a colour, a font or a pixel.
+
+- **Inline, always.** Every colour and size is an attribute on the element that uses it. Outlook's renderer
+  drops a `<head>` stylesheet and ignores custom properties, so a shell that depended on either would arrive
+  bare for a large share of readers. There is one `<style>`-free document: nothing to lose. The `box-shadow`
+  on the sheet is the one enhancement Outlook simply ignores.
+- **Faces that exist.** No `@font-face`: no client fetches a font to read a notification. The serif is a
+  stack of what is already on the reader's machine, so the page's Libre Caslon Text is not the first choice
+  here and nothing pretends it is.
+- **Declared light.** `<meta name="color-scheme" content="light">`, and no dark stylesheet. An auto-inverted
+  sheet is the one failure that makes a message unreadable rather than merely dull, and a client that
+  repaints without honouring inline colours would put dark text on a dark card.
+- **Contrast, measured** (AA for body text is 4.5:1): ink on paper 15.8, ink-soft on paper 8.6, ink on the
+  slip 14.2, ink on the highlighter 13.6, ink on the manila tab 10.5, red pen on paper 5.1.
+- **The plain-text part is the message, not a fallback.** It carries the same sentences undecorated, and
+  `tests/mail.test.ts` holds the two to each other, so a reader in a terminal loses nothing.
+- **One mark, and it is the sentence that matters.** The highlighter goes on the line about a change the
+  reader may not have made ("If this was not you…", "If you did not disconnect it…"), never on emphasis
+  for its own sake. A test asserts exactly one mark per message and what it covers.
+- **No images and no invented logo.** The repository holds no mail-safe asset; the wordmark is the tab's
+  text. A template that wanted a picture would need that asset to exist first.
