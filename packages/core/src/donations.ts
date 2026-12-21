@@ -19,7 +19,9 @@
  * `INVOICING.INVOICE.PAID` for partial and pending payments too, and the money
  * fields are decimal strings, so neither `status` alone nor `Number(value)` is
  * allowed to decide a grant. `isFullyPaid` requires `status === 'PAID'`, a
- * total, a paid amount, and paid >= total, compared as integers.
+ * positive total, a paid amount that covers it, and both of them denominated in
+ * the currency this service charges in, compared as integers: a zero-total
+ * invoice and a payment in another currency are not donations (#210).
  *
  * Every statement is a constant with `?` placeholders and values arrive only
  * through `bind()`. The clock, like everywhere else in this package, is the
@@ -97,6 +99,13 @@ function moneyText(value: unknown): string | null {
   return typeof text === 'string' && minorUnits(text) !== null ? text : null;
 }
 
+/** The currency a money object names, or null when it names none. */
+function moneyCurrency(value: unknown): string | null {
+  const money = asRecord(value);
+  const code = money?.currency_code;
+  return typeof code === 'string' ? code : null;
+}
+
 /** Format millionths without trailing zeroes, for a summed payment array. */
 function formatMinor(value: bigint): string {
   const negative = value < 0n;
@@ -126,9 +135,18 @@ function paidMinor(resource: Record<string, unknown>): bigint | null {
   return paymentsRecord === null ? null : moneyMinor(paymentsRecord.paid_amount);
 }
 
-/** The invoice total, in millionths. `amount` is the summary; the effective total is the fallback. */
-function totalMinor(resource: Record<string, unknown>): bigint | null {
-  return moneyMinor(resource.amount) ?? moneyMinor(resource.effective_invoice_total);
+/**
+ * The invoice total, in millionths, and the currency it is written in. `amount` is the summary; the
+ * effective total is the fallback.
+ */
+function totalMinor(resource: Record<string, unknown>): { minor: bigint; currency: string | null } | null {
+  for (const field of ['amount', 'effective_invoice_total']) {
+    const money = asRecord(resource[field]);
+    if (money === null) continue;
+    const minor = minorUnits(money.value);
+    if (minor !== null) return { minor, currency: moneyCurrency(money) };
+  }
+  return null;
 }
 
 /**
@@ -153,13 +171,37 @@ export function invoiceFromEvent(eventResource: unknown): Record<string, unknown
  */
 const SETTLED_STATUSES: readonly string[] = ['PAID', 'MARKED_AS_PAID'];
 
-/** Whether this invoice represents a completed payment, not merely a PAID-labelled partial one. */
-export function isFullyPaid(invoiceResource: unknown): boolean {
+/**
+ * Whether every amount that was paid is denominated in `currency`.
+ *
+ * `minorUnits` reads only `.value`, so without this a paid invoice in another currency satisfies
+ * `paid >= total` as a pair of integers and buys a boost this service never charged for (#210). A
+ * payment that names no currency is unknown rather than this one, the same rule that keeps an absent
+ * amount from reading as zero.
+ */
+function paidInCurrency(resource: Record<string, unknown>, currency: string): boolean {
+  const payments = resource.payments;
+  if (Array.isArray(payments)) {
+    return payments.every((payment) => moneyCurrency(asRecord(payment)?.amount) === currency);
+  }
+  return moneyCurrency(asRecord(payments)?.paid_amount) === currency;
+}
+
+/**
+ * Whether this invoice represents a completed payment, not merely a PAID-labelled partial one.
+ *
+ * `currency` is the code this service charges in. It is an argument with the module's own constant as
+ * its default, so the caller states the rail it is granting for without every call site having to (#210).
+ */
+export function isFullyPaid(invoiceResource: unknown, currency: string = DONATION_CURRENCY): boolean {
   const resource = asRecord(invoiceResource);
   if (resource === null || !SETTLED_STATUSES.includes(String(resource.status))) return false;
   const total = totalMinor(resource);
   const paid = paidMinor(resource);
-  return total !== null && paid !== null && total >= 0n && paid >= total;
+  if (total === null || paid === null) return false;
+  // A zero total is not a payment: PAID with no money moved would otherwise grant a boost (#210).
+  if (total.minor <= 0n || paid < total.minor) return false;
+  return total.currency === currency && paidInCurrency(resource, currency);
 }
 
 /** The donation's amount as PayPal wrote it: what was paid when known, otherwise the invoice total. */
@@ -201,7 +243,14 @@ export function invoiceIdOf(invoiceResource: unknown): string | null {
   return typeof id === 'string' && id !== '' ? id : null;
 }
 
-/** The tenant named by the invoice that paid, or null when the invoice names none. */
+/**
+ * The tenant named by the invoice that paid, or null when the invoice names none.
+ *
+ * Only the prefixed `detail.reference` and `detail.memo` can name a tenant (#208). `custom_id` is not
+ * evidence: this service never writes it, so a value there was written outside the Worker, and reading
+ * it as a tenant let any invoice naming a real tenant id buy that tenant a boost with nothing showing
+ * it was a donation. A delivery that names nothing here is recorded `ignored:missing_tenant_reference`.
+ */
 export function invoiceTenantId(invoiceResource: unknown): string | null {
   const resource = asRecord(invoiceResource);
   if (resource === null) return null;
@@ -213,10 +262,7 @@ export function invoiceTenantId(invoiceResource: unknown): string | null {
     if (id !== '') return id;
   }
 
-  const direct = resource.custom_id;
-  if (typeof direct === 'string' && direct !== '') return direct;
-  const nested = detail?.custom_id;
-  return typeof nested === 'string' && nested !== '' ? nested : null;
+  return null;
 }
 
 /**
