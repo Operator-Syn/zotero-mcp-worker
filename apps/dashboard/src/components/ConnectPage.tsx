@@ -221,10 +221,16 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
                 onCancel={() => setDisconnect(IDLE_DISCONNECT)}
                 onConfirm={disconnect}
                 onSignedOut={(message) => setView({ phase: 'signed-out', message })}
+                signOut={signOut}
+                onSignOut={signOutNow}
               />
             )}
-            {(view.phase === 'no-key' || view.phase === 'connected' || view.phase === 'suspended') && (
-              <SignOut status={signOut} onSignOut={signOutNow} />
+            {/* Connected renders its own, in the row beside Disconnect; the phases with no
+                disconnect control keep it here, alone, where a row of one is just a line. */}
+            {(view.phase === 'no-key' || view.phase === 'suspended') && (
+              <div className="mt-8">
+                <SignOut status={signOut} onSignOut={signOutNow} />
+              </div>
             )}
           </div>
         </Sheet>
@@ -249,11 +255,11 @@ function Heading({ children }: { readonly children: string }) {
   );
 }
 
-/** Leaving. It sits apart from "Disconnect Zotero key", which deletes the key; this one keeps it and ends the session. */
+/** Leaving. It sits beside "Disconnect Zotero key", which deletes the key; this one keeps it and ends the session. */
 function SignOut({ status, onSignOut }: { readonly status: SignOutStatus; readonly onSignOut: () => void }) {
   const working = status.status === 'working';
   return (
-    <div className="mt-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
       <button
         type="button"
         disabled={working}
@@ -457,9 +463,23 @@ interface ConnectedProps {
   readonly onConfirm: () => void;
   /** The session ended inside a panel: the page goes to its signed-out state and says what the server said. */
   readonly onSignedOut: (message: string) => void;
+  /** Leaving the session, held here so it shares a row with disconnecting instead of a line of its own. */
+  readonly signOut: SignOutStatus;
+  readonly onSignOut: () => void;
 }
 
-function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onConfirm, onSignedOut }: ConnectedProps) {
+function Connected({
+  api,
+  account,
+  mcpAddress,
+  disconnect,
+  onAsk,
+  onCancel,
+  onConfirm,
+  onSignedOut,
+  signOut,
+  onSignOut,
+}: ConnectedProps) {
   const working = disconnect.status === 'working';
   const ready = account.permissions !== null && account.error === null;
   return (
@@ -558,7 +578,14 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
         )}
       </div>
 
-      <div className="mt-8 border-t-2 border-dashed border-ink/30 pt-5">
+      {/* One row for both ways out of the page (owner, 2026-12-22: "I think they could fit in
+          the same row"). They read as a pair because they are a pair: one deletes the key and
+          keeps the session, the other keeps the key and ends the session, and stacked they
+          looked like two unrelated things a person had to weigh in turn. Leaving sits at the far
+          right, where the eye looks for the way out of a page, and the row is bottom-aligned
+          so it lines up with the confirm panel's own buttons rather than floating beside its
+          paragraph. It wraps only when the sheet is too narrow to hold both. */}
+      <div className="mt-8 flex flex-wrap items-end gap-x-8 gap-y-3 border-t-2 border-dashed border-ink/30 pt-5">
         {disconnect.status === 'confirming' || disconnect.status === 'working' || disconnect.status === 'failed' ? (
           <Confirm disconnect={disconnect} working={working} onCancel={onCancel} onConfirm={onConfirm} />
         ) : (
@@ -566,6 +593,14 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
             Disconnect Zotero key
           </button>
         )}
+        {/* ml-auto rather than the row's justify-between: when the two cannot fit and
+            Sign out wraps to its own line, justify-between drops it at the left edge
+            of that line, while an auto margin keeps it on the right (owner,
+            2026-12-22: "when it stacks like this the signout should still be in the
+            right side"). */}
+        <div className="ml-auto">
+          <SignOut status={signOut} onSignOut={onSignOut} />
+        </div>
       </div>
     </>
   );
@@ -621,8 +656,11 @@ function Confirm({ disconnect, working, onCancel, onConfirm }: ConfirmProps) {
     keepRef.current?.focus();
   }, []);
 
+  // flex-1 min-w-0: the panel takes what is left instead of forcing the footer row to
+  // wrap, so Sign out keeps the right edge while this is open (owner, 2026-12-22: "it
+  // should still be on the same row when we remove key").
   return (
-    <fieldset aria-labelledby="confirm-title" className="m-0 min-w-0 border-0 p-0">
+    <fieldset aria-labelledby="confirm-title" className="m-0 min-w-0 flex-1 border-0 p-0">
       <legend id="confirm-title" className="p-0 font-serif text-[1.3rem] font-bold">
         Remove this key from {PRODUCT_NAME}?
       </legend>
@@ -637,7 +675,7 @@ function Confirm({ disconnect, working, onCancel, onConfirm }: ConfirmProps) {
       )}
       <div className="mt-5 flex flex-wrap items-center gap-6">
         <button type="button" onClick={onConfirm} disabled={working} className="pen-button pen-button-small">
-          {working ? 'Removing…' : `Remove the key from ${PRODUCT_NAME}`}
+          {working ? 'Removing…' : 'Remove key'}
         </button>
         <button
           ref={keepRef}

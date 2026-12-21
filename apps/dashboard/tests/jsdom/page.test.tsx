@@ -45,6 +45,64 @@ const SIGNED_OUT = () => Response.json({ error: 'Sign in to continue.' }, { stat
  * page that shows a library without saying whose is a page where you can act on the
  * wrong account without noticing.
  */
+/**
+ * The foot of the sheet holds the two ways out: disconnect keeps the session and
+ * deletes the key, sign out keeps the key and ends the session. Stacked they read as
+ * two unrelated things taken in turn (owner, 2026-12-22: "I think they could fit in
+ * the same row"), so they share one row and a test holds them there.
+ */
+describe('the foot of the sheet', () => {
+  it('puts disconnecting and signing out on one row', async () => {
+    render(stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) }).view());
+
+    const disconnect = await screen.findByRole('button', { name: 'Disconnect Zotero key' });
+    const signOut = screen.getByRole('button', { name: 'Sign out' });
+
+    const row = disconnect.parentElement as HTMLElement;
+    // Sign out brings a wrapper of its own for its failure line; that wrapper must be the
+    // row's child, not a block below it.
+    expect(signOut.parentElement?.parentElement?.parentElement).toBe(row);
+    expect(row.className).toContain('flex-wrap');
+    // Bottom-aligned, so with the panel open it lines up with the panel's own buttons
+    // instead of floating beside the paragraph.
+    expect(row.className).toContain('items-end');
+    // Disconnecting on the left, leaving at the far right: the two ends of the row
+    // (owner, 2026-12-22: "the signout button should be on the right most side").
+    // An auto margin, not justify-between, so a wrapped Sign out still ends at the right
+    // ("when it stacks like this the signout should still be in the right side").
+    expect(signOut.parentElement?.parentElement?.className).toContain('ml-auto');
+    expect(row.className).not.toContain('justify-between');
+    // And nothing may give it a margin of its own again: that is how it left the row.
+    expect(signOut.parentElement?.className).not.toContain('mt-8');
+  });
+
+  it('keeps sign out on the row while the remove-key panel is open', async () => {
+    render(stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) }).view());
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
+
+    const panel = await screen.findByRole('group', { name: /Remove this key/ });
+    const signOut = screen.getByRole('button', { name: 'Sign out' });
+
+    // The panel shrinks to take what is left, rather than pushing Sign out onto a line of
+    // its own: the row keeps both ends while the confirmation is open (owner, 2026-12-22).
+    expect(panel.parentElement).toBe(signOut.parentElement?.parentElement?.parentElement);
+    expect(panel.className).toContain('flex-1');
+    expect((panel.parentElement as HTMLElement).className).toContain('items-end');
+  });
+
+  it('keeps sign out on the phases that have no disconnect control', async () => {
+    render(
+      stubApi({
+        'GET /connect/state': () =>
+          Response.json({ account: { email: null }, connected: false, permissions: null, libraries: [] }),
+      }).view(),
+    );
+    expect(await screen.findByRole('button', { name: 'Sign out' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Disconnect Zotero key' })).toBeNull();
+  });
+});
+
 describe('whose account this is', () => {
   it('names the signed-in address in the masthead', async () => {
     render(stubApi({ 'GET /connect/state': () => Response.json(CONNECTED) }).view());
@@ -499,7 +557,7 @@ describe('5. disconnect', () => {
     expect(confirm.getByText(/remains valid at zotero\.org until you delete it there/)).toBeTruthy();
     expect(count('POST /connect/disconnect')).toBe(0);
 
-    await userEvent.click(confirm.getByRole('button', { name: 'Remove the key from Eisora' }));
+    await userEvent.click(confirm.getByRole('button', { name: 'Remove key' }));
     await screen.findByLabelText('Zotero API key');
     expect(count('POST /connect/disconnect')).toBe(1);
     expect(screen.getByRole('status').textContent).toContain('remains valid at zotero.org until you delete it there');
@@ -525,7 +583,7 @@ describe('5. disconnect', () => {
     render(view());
 
     await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove key' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Server is busy.'));
     expect(screen.getByText('Shared Lab')).toBeTruthy();
   });
@@ -538,7 +596,7 @@ describe('5. disconnect', () => {
     render(view());
 
     await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove key' }));
     await screen.findByRole('link', { name: 'Sign in with Google' });
     expect(screen.getByRole('status').textContent).toContain('Your key was removed from Eisora');
   });
@@ -678,7 +736,7 @@ describe('6. no key in a URL', () => {
     await userEvent.type(await screen.findByLabelText('Zotero API key'), KEY);
     await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Disconnect Zotero key' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Remove the key from Eisora' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove key' }));
     await screen.findByLabelText('Zotero API key');
 
     expect(
