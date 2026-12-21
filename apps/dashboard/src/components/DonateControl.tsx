@@ -191,13 +191,6 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
           {news}
         </p>
       )}
-      {/* Said only while a press can still open an invoice: once the route has answered that the invoice is over, no tab
-          opened and this sentence would describe something that did not happen. */}
-      {news === null && (
-        <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
-          PayPal opens in a new tab with the invoice already made out. Nothing is charged until you pay it there.
-        </p>
-      )}
     </div>
   );
 }
