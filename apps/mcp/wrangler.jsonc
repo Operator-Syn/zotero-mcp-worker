@@ -15,6 +15,7 @@
  *   wrangler secret put PAYPAL_WEBHOOK_ID (the webhook registered for /paypal/webhook)
  *   wrangler secret put MAILJET_API_KEY
  *   wrangler secret put MAILJET_SECRET_KEY
+ *   wrangler secret put POLICY_NOTICE_TOKEN (shared with the landing deploy)
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
@@ -141,7 +142,8 @@
       "PAYPAL_CLIENT_SECRET",
       "PAYPAL_WEBHOOK_ID",
       "MAILJET_API_KEY",
-      "MAILJET_SECRET_KEY"
+      "MAILJET_SECRET_KEY",
+      "POLICY_NOTICE_TOKEN"
     ]
   }
 }
