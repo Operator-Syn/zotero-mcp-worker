@@ -2,7 +2,7 @@ import { env as testEnv } from 'cloudflare:test';
 import { EmailLogRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
-import { isMailAddress, MAIL_FROM, type SendMailInput, sendMail } from '../src/mail';
+import { isMailAddress, MAIL_FROM, type MailEnv, type SendMailInput, sendMail } from '../src/mail';
 import { welcome } from '../src/mail-templates/welcome';
 import { RETENTION_DAYS } from '../src/retention';
 
@@ -251,14 +251,15 @@ describe('refused before any fetch', () => {
     ['the secret key missing', { MAILJET_API_KEY: API_KEY }],
     ['a secret empty', { MAILJET_API_KEY: '', MAILJET_SECRET_KEY: SECRET_KEY }],
   ])('%s is a failed result, no fetch, no row', async (_name, secrets) => {
-    const result = await sendMail(db, secrets, input());
+    // The type says both secrets exist; these cases are the runtime guard for a deployment that lacks them.
+    const result = await sendMail(db, secrets as MailEnv, input());
     expect(result).toMatchObject({ status: 'failed', reason: 'config' });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await rows()).toEqual([]);
   });
 
   it('missing secrets do not spend the key: the same key sends once they are set', async () => {
-    await sendMail(db, {}, input());
+    await sendMail(db, {} as MailEnv, input());
     await expect(sendMail(db, SECRETS, input())).resolves.toMatchObject({ status: 'sent' });
   });
 
