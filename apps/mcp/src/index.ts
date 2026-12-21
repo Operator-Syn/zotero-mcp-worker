@@ -351,7 +351,7 @@ export default {
   },
 
   /**
-   * The Worker's one Cron Trigger (`*/15 * * * *`, `wrangler.jsonc`): cancel the donation invoices that
+   * The Worker's one Cron Trigger (every fifteen minutes, declared in `wrangler.jsonc`): cancel the donation invoices that
    * outlived their 24 hours and mark them `cancelled` (#182). It does its work and returns; the sweep
    * isolates every row and logs rather than throws, so one bad invoice cannot lose the batch.
    */
