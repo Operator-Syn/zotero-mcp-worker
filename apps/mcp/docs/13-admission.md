@@ -1,115 +1,113 @@
 # Admission: who is in the beta
 
-Anyone with a Google account can sign in. Admission decides who may then use
-anything: without a row in `tenant_admissions`, a signed-in person is refused on
-every path that hands a tenant its capability, and `/connect/state` tells them
-they are waiting.
+The beta is **open** (Yashindo, 2026-12-21). Anyone with a Google account signs
+in, pastes a Zotero key, and uses the product; nothing refuses them for not being
+on a list. What remains is the record: `tenant_admissions` still says who was
+admitted and when, so the operator can answer "is this person in" and so a closed
+beta could be rebuilt from the list it already has.
 
 Admission is **not a term and not a payment**. The donation model replaced
-prepaid terms, so nothing here expires, nothing is granted and there is no
-`paid_until` to write. A row says "this account is in the beta" and survives
-until an operator removes it; no route removes it.
+prepaid terms, so nothing here expires, nothing is granted, and there is no
+`paid_until` to write. No route removes a row.
 
 Code: `packages/core/src/admissions.ts` (`AdmissionRepository`) over migration
-`packages/core/migrations/0013_admissions.sql`. The gate is
-`admissionRefused` in `apps/mcp/src/principal.ts`, called from
-`continueWithTenant` and from the Connect routes.
+`packages/core/migrations/0013_admissions.sql`. The recording happens in
+`admitIfNeeded` (`apps/mcp/src/principal.ts`).
 
-## The refusal
+## What the record says
 
-```json
-{
-  "error": "Your account is not admitted to the beta yet. We will email you when it is.",
-  "code": "not_admitted"
-}
-```
+| Where                                               | When it is written                                         |
+| --------------------------------------------------- | ---------------------------------------------------------- |
+| `continueWithTenant`, before anything is charged    | the first request a tenant makes with a working credential |
+| `POST /connect/key`, after the credential is stored | the first key a person connects                            |
 
-`403`, never `401`. A `401` says "your credential is bad", and a signed-in
-person with a real session reads it as a broken login; `403` with a `code` says
-the account is real and waiting. The existing `401` for a missing or unknown
-credential is unchanged, and the new refusal does not replace any other check.
+Both write the same shape: `admitted_by = 'open-beta'`, `note = 'first seen while
+the beta was open'`, and `admitted_at` from the Worker's clock. `ON CONFLICT DO
+NOTHING` means a row an operator wrote by hand is never relabelled by a later
+sighting, and the first sighting's instant survives every request after it.
 
-Where it applies:
+`/connect/key` admits **after** the key passes and the credential is stored, not
+before the paste is read. A key Zotero rejects therefore creates neither a tenant
+row nor an admission, and the two still appear together or not at all — which is
+what the old pre-tenant check on a would-be id was protecting.
 
-| Path                                          | Unadmitted tenant                                                |
-| --------------------------------------------- | ---------------------------------------------------------------- |
-| `POST /mcp` (hand-provisioned token or OAuth) | `403 not_admitted`, before budget, render slot or Zotero         |
-| `POST /connect/key`                           | `403 not_admitted`; no tenant row, no Zotero call, no encryption |
-| `POST /connect/donate`                        | `403 not_admitted`                                               |
-| `POST /connect/tokens/create`                 | `403 not_admitted`                                               |
-| `POST /connect/tokens/revoke`                 | `403 not_admitted`                                               |
-| `GET /connect/usage`                          | `403 not_admitted`                                               |
-| `GET /connect/state`                          | `200`, `"admitted": false`                                       |
+A failed write is logged (`console.error('admission: could not record', …)`) and
+the request continues. Admission is bookkeeping now; a D1 hiccup must not lock a
+customer out of something they are paying for, and the next request writes the
+row.
 
-`/connect/state` is the one route that must answer rather than refuse: it is how
-the person learns where they stand, and the dashboard renders a waiting state
-from it. `GET /connect/tokens`, disconnect and sign-out are not gated either:
-listing your own tokens, and leaving, must keep working for someone who is
-waiting.
+## What was removed, and why
 
-The gate runs in `continueWithTenant` after the suspended check and **before**
-the credential is read, the render slot is taken and `consumeUsage` or
-`consumeRate` runs. An unadmitted request therefore spends nothing: no
-`usage_daily` row, no `usage_rate` row, no render slot, no upstream request.
+The gate this replaces was `admissionRefused`, a `403` with `code:
+"not_admitted"`, called from `continueWithTenant`, `/connect/key`,
+`/connect/donate`, `/connect/tokens/create`, `/connect/tokens/revoke` and
+`/connect/usage`, with `/connect/state` answering `"admitted": false` so the
+dashboard could render a waiting page.
 
-`/connect/key` is checked against the id the account's tenant has or would have
-(`admit.mjs` derives the same one), and the tenant row is created only after the
-pasted key passes every check. A rejected key stores no tenant, as before.
+Two things went with it, and neither is coming back by accident:
+
+- **The waiting page**, whose last sentence was _We will email you when it is._
+  The deployment cannot send email — there is no sending identity, no provider
+  and no consent record behind that promise — so the sentence was a promise
+  nothing could keep. It is gone rather than reworded. Email is a milestone now:
+  `docs/planning/01-milestones.md`, M7.
+- **The `admitted` field on `/connect/state`.** A field that is always `true` is
+  a field that will lie the moment the beta closes again. The dashboard ignores
+  it if an older Worker still sends it.
+
+The `401` for a missing or unknown credential is unchanged, a suspended tenant is
+still refused, and a tenant with no credential still gets its own `403` at
+`/mcp`. Nothing else about the request path moved: admission was the first check
+after the suspended one, and now it is a write in the same position.
+
+What opening the beta does **not** do is make the product free of limits: the
+daily cap, the rate bucket, the four render slots per tenant and the requirement
+of a valid Zotero key all still apply, and the key is the real barrier — it needs
+a Zotero account, so an account created to abuse the deployment still has
+nothing to reach.
 
 ## The migration and its backfill
 
 `0013_admissions.sql` creates `tenant_admissions` (`tenant_id` primary key,
-`admitted_at` epoch ms, `admitted_by` operator label, nullable `note`) and an
-index on `admitted_at DESC`, then backfills every tenant that already exists at
-a fixed instant (`1767225600000`) with `admitted_by = 'backfill'`.
+`admitted_at` epoch ms, `admitted_by` label, nullable `note`) plus an index on
+`admitted_at DESC`, then backfills every tenant that existed at a fixed instant
+(`1767225600000`) with `admitted_by = 'backfill'`.
 
-The backfill is not a convenience: every tenant that was operating before this
-gate was in the product by definition, and `acct_1` is the operator's own
-account. Locking the operator out of their own beta is the first bug this would
-ship. The instant is a literal, not `strftime('now')`, because a constant is the
-same value in SQLite, in D1 and in a rebuilt test schema.
-
-`tenant_id` has no foreign key: an admission may be recorded before its tenant
-row exists, which is what lets an operator admit someone who has signed in but
-not connected yet.
+The instant is a literal, not `strftime('now')`, because a constant is the same
+value in SQLite, in D1 and in a rebuilt test schema. `tenant_id` has no foreign
+key: an admission may be recorded before its tenant row exists, which is what
+lets an operator admit someone who has signed in but not connected yet.
 
 ## The operator command
 
-`apps/mcp/scripts/admit.mjs`, one tenant per invocation:
+`apps/mcp/scripts/admit.mjs` still works and is still the way to write a row by
+hand — for a person admitted on someone's word, or to test the record:
 
 ```sh
 bun apps/mcp/scripts/admit.mjs --tenant alice@example.com --note "beta invite"
 bun apps/mcp/scripts/admit.mjs --tenant acct_42
 ```
 
-`--tenant` takes the tenant id or the address on `accounts.email`. An address is
-resolved through `accounts`; an address naming several accounts, or an id naming
-no tenant, is refused with the candidates rather than guessed at. An address
-whose account has no tenant row yet is admitted under the id first sign-in will
-create (`acct_<account id>`).
+`--tenant` takes the tenant id or the address on `accounts.email`. An address
+naming several accounts, or an id naming no tenant, is refused with the
+candidates rather than guessed at. It writes through `bunx wrangler d1 execute
+zotero-mcp-tenants --remote --command <sql>`, one decision about one person per
+invocation, and prints whether the row already existed (a second run keeps the
+first) plus the paragraph to send that person about what is stored.
 
-It writes to the deployed database through
-`bunx wrangler d1 execute zotero-mcp-tenants --remote --command <sql>`, the
-command the schema document already uses for a production step. No other script
-in `apps/mcp/scripts` writes to D1 — `provision-tenant.mjs` prints SQL for a
-human to apply — so this is the smallest mechanism that adds no dependency.
-There is no `--all` and no file of tenants: one invocation is one decision about
-one person.
-
-It prints the tenant and its id, whether it was already admitted (a second run
-keeps the first row and the first operator), and once the paragraph to send the
-person:
-
-> Your Zotero key is stored encrypted and its permissions are recorded. Your
-> account email is kept, and copies of files are deleted seven days after they
-> are made, including after you disconnect.
-
-That paragraph is the other half of "told before pasting". There is no UI that
-says it yet, so the command that lets someone in is also the command that hands
-the operator the sentence to send.
+It grants nothing any more. It records a decision.
 
 ## A new hand-provisioned pilot tenant
 
 `provision-tenant.mjs` emits SQL for `accounts`, `tenants` and the token; it does
-not admit. After applying that SQL, admit the tenant with `admit.mjs --tenant
-<id>` — otherwise its token authenticates and is then refused by the gate.
+not admit. Nothing needs it to: the first request with that token records the
+admission. Run `admit.mjs --tenant <id>` only when the row should exist before
+anyone has used the deployment.
+
+## If the beta closes again
+
+Rebuilding the gate is a commit with its own review, not a variable that can flip
+by accident, and the list it would read already exists. The pieces to bring back,
+in order: a refusal in `continueWithTenant` and the Connect routes, the
+`admitted` claim on `/connect/state`, and a waiting page — and that page must not
+promise an email unless M7 has actually shipped.
