@@ -131,7 +131,7 @@ bun, not npm: `bun run <script>`, `bunx <cli>`, and `bun.lock` is the only lockf
 | `apps/mcp/src/connect.ts`                       | The Connect key surface: intake validation, encryption, state, disconnect; the only place a key is handled         |
 | `apps/mcp/src/paypal.ts`                        | The Invoicing v2 client for `/connect/donate`, and the self-link and payer-URL readers the operator script shares  |
 | `apps/mcp/src/mail.ts`                          | The one mail entry point: `sendMail`, the Mailjet transport, the template registry and the result                  |
-| `apps/mcp/src/notices.ts`                       | The deploy's notice to customers: `/notices/policy`, its shared-token guard and the per-customer send            |
+| `apps/mcp/src/notices.ts`                       | The deploy's notice to customers: `/notices/policy`, its shared-token guard and the per-customer send              |
 | `apps/mcp/src/mail-templates/key-added.ts`      | The mail for a key connected or replaced: copy, one var (the endpoint)                                             |
 | `apps/mcp/src/mail-templates/key-removed.ts`    | The mail for a key disconnected: copy, no vars                                                                     |
 | `apps/mcp/src/mail-templates/token-created.ts`  | The mail for an access token created: copy, one var (the label, escaped by `compose` and cut to 40 characters)     |
