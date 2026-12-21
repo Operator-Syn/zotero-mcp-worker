@@ -24,6 +24,7 @@ import { sweepExpiredInvoices } from './donation-expiry';
 import { handleDonationWebhook } from './donations';
 import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
 import { handleMcpPost, methodNotAllowed } from './mcp';
+import { mailNotice } from './notice-mail';
 import { handlePolicyNotice, POLICY_NOTICE_ROUTE } from './notices';
 import {
   authorized,
@@ -137,6 +138,10 @@ function noticeTarget(payload: unknown): ResultBlock | null {
  * two — the family that did not speak records nothing, so it speaks on the next
  * call instead of crowding this one.
  *
+ * The two notices that are a wall or a deadline — the allowance spent, the last
+ * day of a boost — are also mailed, by `mailNotice`, after the sentence is in the
+ * result. The sentence never depends on the mail.
+ *
  * It is written after the tool ran, because the write is the announcement and a
  * refused or failed call must not spend it. A failed write is logged and the
  * call goes out unchanged.
@@ -152,7 +157,7 @@ async function appendNotices(
     const payload: unknown = await response.clone().json();
     const block = noticeTarget(payload);
     if (block === null) return response;
-    const sentence =
+    const spoken =
       (await boostNotice(env.DB, {
         tenantId: charge.tenantId,
         boostUntil: gate.boostUntil ?? null,
@@ -166,8 +171,12 @@ async function appendNotices(
         resetAt: charge.resetAt,
         now: charge.now,
       }));
-    if (sentence === null) return response;
-    block.text = `${block.text}\n\n${sentence}`;
+    if (spoken === null) return response;
+    block.text = `${block.text}\n\n${spoken.text}`;
+    // The sentence is already in the result, and is unconditional; the mail is the
+    // extra for a wall or a deadline, and `mailNotice` never throws or waits on
+    // anything the result depends on.
+    await mailNotice(env, { tenantId: charge.tenantId, notice: spoken, resetAt: charge.resetAt });
     return Response.json(payload, { status: response.status });
   } catch (failure) {
     console.error('notice: could not announce, the result goes out without it', failure);
