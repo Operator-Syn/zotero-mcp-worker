@@ -233,10 +233,16 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
       const sideMesh = new Mesh(traySide, tray);
       sideMesh.position.set(side * (drawerW / 2 - wall * 1.5), 0, frontZ - frontT / 2 - trayDepth / 2);
       group.add(sideMesh);
+      pickable.push(sideMesh);
     }
     const back = new Mesh(trayBack, tray);
     back.position.set(0, 0, frontZ - frontT / 2 - trayDepth + wall / 2);
     group.add(back);
+    // The tray is part of what a person clicks. A drawer that is out shows its mouth, and a ray aimed there enters the tray
+    // rather than striking the front, so without this an open drawer picks nothing over most of its own face and the click
+    // that opened it cannot shut it. A shut drawer's tray sits inside the carcass where the front hides it, so this changes
+    // nothing while it is in.
+    pickable.push(floor, back);
 
     const handle = new Mesh(handleGeometry, brass);
     handle.position.set(0, -drawerH * 0.38, frontFace + 0.03);
