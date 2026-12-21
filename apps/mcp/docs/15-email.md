@@ -171,9 +171,17 @@ so the highlighter goes behind it; no template writes a colour, a font or a pixe
 ## The notice that a policy changed
 
 `policy-updated` is the fifth message, and the only one no customer action causes: the product owes it.
-It goes out when `LAST_UPDATED` in `apps/landing/src/content/legal.ts` moves and the change is one a
-customer should know about, and it says what the page now says — the day, what changed, and the part
-that did not.
+It goes out when `LAST_UPDATED` in `apps/landing/src/content/legal.ts` moves.
+
+**It names both pages every time, whichever one moved.** One message covers the privacy policy and the
+terms together — both on their own slip — so a customer never has to work out which of two mails
+matters. The body says the page that changed carries the date at its top, which is true whether one
+moved or both did, so the message never states something false about the page that did not move.
+
+**It never describes the change.** A hand-written summary is a second copy of the policy, and the second
+copy is the one that stays wrong after the page is corrected; a change big enough to explain needs a page
+of its own, and this message points at it. That is also what keeps it a template: the copy serves every
+future change and nothing is composed per version — the only var is the day.
 
 - **It is sent by `scripts/notify-policy-change.ts`, not by a route.** There is no request that
   corresponds to "the policy changed", and nothing in the Worker should be able to trigger a message to
