@@ -83,6 +83,10 @@ function stubPayPal(): void {
         });
       }
 
+      if (call.path === '/v1/notifications/verify-webhook-signature') {
+        return Response.json({ verification_status: 'SUCCESS' });
+      }
+
       if (call.path.endsWith('/send')) {
         if (paypal.sendStatus !== 204) {
           return Response.json(
@@ -188,7 +192,61 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Drive the paid webhook for one of this service's invoices, the way PayPal delivers it. */
+async function payInvoice(invoice: string, tenantId: string, amount: string): Promise<void> {
+  const event = {
+    id: `WH-PAID-${invoice}`,
+    create_time: '2026-12-20T10:30:45Z',
+    event_type: 'INVOICING.INVOICE.PAID',
+    resource: {
+      invoice: {
+        id: invoice,
+        status: 'PAID',
+        amount: { currency_code: 'USD', value: amount },
+        payments: { paid_amount: { currency_code: 'USD', value: amount } },
+        detail: { currency_code: 'USD', reference: `eisora-tenant:${tenantId}` },
+      },
+    },
+  };
+  const response = await worker.fetch(
+    new Request(new URL('/paypal/webhook', RESOURCE), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'paypal-transmission-id': 'transmission-1',
+        'paypal-transmission-time': '2026-12-20T10:30:45Z',
+        'paypal-transmission-sig': 'signature-1',
+        'paypal-cert-url': 'https://api-m.paypal.test/cert.pem',
+        'paypal-auth-algo': 'SHA256withRSA',
+      },
+      body: JSON.stringify(event),
+    }),
+    envFor(null),
+    CTX,
+  );
+  expect(response.status).toBe(200);
+}
+
 describe('POST /connect/donate', () => {
+  it('a paid invoice is never handed back: donating again after paying creates a new one (#164)', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+
+    const first = (await (await donate(LIVE_SESSION, { amount: '2.00' }, env)).json()) as Record<string, unknown>;
+    expect(first).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: false });
+    await payInvoice('INV2-TEST-1', await tenantOf(accountId), '2.00');
+
+    const second = (await (await donate(LIVE_SESSION, { amount: '2.00' }, env)).json()) as Record<string, unknown>;
+
+    expect(second.invoiceId).not.toBe(first.invoiceId);
+    expect(second.payUrl).not.toBe(first.payUrl);
+    expect(second.reused).toBe(false);
+    expect((await invoiceRows()).map((row) => [row.invoice_id, row.status])).toEqual([
+      ['INV2-TEST-1', 'paid'],
+      ['INV2-TEST-2', 'pending'],
+    ]);
+  });
+
   it('1: one invoice, naming the session tenant and the stored address, with a pay URL', async () => {
     const accountId = await account();
 

@@ -310,6 +310,77 @@ describe('POST /paypal/webhook', () => {
   });
 });
 
+describe('marking the invoice paid', () => {
+  async function seedInvoice(invoiceId: string): Promise<void> {
+    await db()
+      .prepare('INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at) VALUES (?, ?, ?, ?)')
+      .bind(invoiceId, TENANT, '10.00', Date.now())
+      .run();
+  }
+
+  async function statusOf(invoiceId: string): Promise<string | undefined> {
+    const row = await db()
+      .prepare('SELECT status FROM donation_invoices WHERE invoice_id = ?')
+      .bind(invoiceId)
+      .first<{ status: string }>();
+    return row?.status;
+  }
+
+  it('a fully paid delivery marks its invoice paid, with the grant', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+
+    expect((await deliver(paypalEvent('WH-MARK-1', PAID, invoice()))).status).toBe(200);
+
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBe('paid');
+    await expect(boostUntil()).resolves.not.toBeNull();
+  });
+
+  it('a replay of the paid delivery stays paid and grants nothing more', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+    await deliver(paypalEvent('WH-MARK-2', PAID, invoice()));
+    const once = await boostUntil();
+
+    await deliver(paypalEvent('WH-MARK-2', PAID, invoice()));
+    await deliver(paypalEvent('WH-MARK-3', PAID, invoice()));
+
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBe('paid');
+    expect(once).not.toBeNull();
+    // A different event id is a different donation, so only the same-id replay is free.
+    await expect(donationRows()).resolves.toHaveLength(2);
+  });
+
+  it('a partial payment, a refund and an unhandled type leave it pending', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+
+    await deliver(paypalEvent('WH-NOMARK-1', PAID, invoice({ paid: '5.00' })));
+    await deliver(paypalEvent('WH-NOMARK-2', REFUNDED, invoice()));
+    await deliver(paypalEvent('WH-NOMARK-3', 'INVOICING.INVOICE.SENT', invoice()));
+
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBe('pending');
+  });
+
+  it('an unknown tenant leaves it pending', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+
+    await deliver(paypalEvent('WH-NOMARK-4', PAID, invoice({ custom_id: 'no-such-tenant' })));
+
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBe('pending');
+  });
+
+  it('a paid delivery for an invoice this service never sent still grants', async () => {
+    stubPaypal();
+
+    expect((await deliver(paypalEvent('WH-MARK-4', PAID, invoice()))).status).toBe(200);
+
+    await expect(boostUntil()).resolves.not.toBeNull();
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBeUndefined();
+  });
+});
+
 describe('the measured delivery shape', () => {
   it('a recorded external payment (MARKED_AS_PAID) grants the boost', async () => {
     stubPaypal();

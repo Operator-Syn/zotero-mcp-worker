@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import {
+  DonationInvoiceRepository,
   DonationRepository,
   donationInvoice,
   invoiceAmount,
@@ -13,6 +14,7 @@ import migration0001 from '../migrations/0001_tenants.sql?raw';
 import migration0003 from '../migrations/0003_tenant_boost.sql?raw';
 import migration0007 from '../migrations/0007_audit_events.sql?raw';
 import migration0008 from '../migrations/0008_donations.sql?raw';
+import migration0011 from '../migrations/0011_donation_invoices.sql?raw';
 import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 
 /**
@@ -42,6 +44,7 @@ function apply(...migrations: string[]): Promise<D1Result<unknown>[]> {
 
 async function dropSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS donation_invoices'),
     db.prepare('DROP TABLE IF EXISTS donation_events'),
     db.prepare('DROP TABLE IF EXISTS audit_events_new'),
     db.prepare('DROP TABLE IF EXISTS audit_events'),
@@ -89,7 +92,7 @@ const PAID_OBJECT = {
 
 beforeEach(async () => {
   await dropSchema();
-  await apply(migration0001, migration0003, migration0007, migration0008, migration0017);
+  await apply(migration0001, migration0003, migration0007, migration0008, migration0011, migration0017);
   await seedTenant(TENANT);
 });
 
@@ -140,6 +143,49 @@ describe('DonationRepository', () => {
     });
 
     await expect(donationRows()).resolves.toMatchObject([{ tenant_id: null }]);
+  });
+});
+
+describe('DonationInvoiceRepository.markPaid', () => {
+  async function statusOf(invoiceId: string): Promise<string | undefined> {
+    const row = await db
+      .prepare('SELECT status FROM donation_invoices WHERE invoice_id = ?')
+      .bind(invoiceId)
+      .first<{ status: string }>();
+    return row?.status;
+  }
+
+  async function send(repo: DonationInvoiceRepository, invoiceId: string): Promise<void> {
+    await repo.record({ invoiceId, tenantId: TENANT, amount: '2.00', createdAt: NOW });
+  }
+
+  it('moves a pending row to paid, and a second call moves nothing', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-A');
+
+    await expect(repo.markPaid('INV2-A')).resolves.toBe(true);
+    await expect(statusOf('INV2-A')).resolves.toBe('paid');
+    await expect(repo.markPaid('INV2-A')).resolves.toBe(false);
+    await expect(statusOf('INV2-A')).resolves.toBe('paid');
+  });
+
+  it('leaves a cancelled row and an unknown id alone', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-B');
+    await db.prepare("UPDATE donation_invoices SET status = 'cancelled' WHERE invoice_id = 'INV2-B'").run();
+
+    await expect(repo.markPaid('INV2-B')).resolves.toBe(false);
+    await expect(statusOf('INV2-B')).resolves.toBe('cancelled');
+    await expect(repo.markPaid('INV2-NOPE')).resolves.toBe(false);
+  });
+
+  it('does not hand a paid invoice back to the resume lookup', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-C');
+    await expect(repo.pendingFor(TENANT, '2.00', NOW)).resolves.toMatchObject({ invoiceId: 'INV2-C' });
+
+    await repo.markPaid('INV2-C');
+    await expect(repo.pendingFor(TENANT, '2.00', NOW)).resolves.toBeNull();
   });
 });
 
