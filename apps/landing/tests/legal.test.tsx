@@ -189,16 +189,17 @@ describe('the privacy policy states what the code stores', () => {
     expect(mail).toContain("Email: 'notices@eisora.syn-forge.com'");
     expect(privacy).toContain('Messages about your account go through Mailjet');
     expect(privacy).toContain('which receives your email address to deliver them and nothing else');
-    // The first sentence of that section is true because of one call site (#135): the Connect route sends
-    // the welcome, once per tenant, under a key that is a literal and not an id.
+    // The first sentence of that section is true because of two call sites (#247): the Connect routes send
+    // a mail for each key added and each key removed, keyed on the audit row's id and not on a literal.
     const connect = read('apps/mcp/src/connect.ts');
-    // Anchored on the call's own object literal, so a comment that quotes the key cannot satisfy it.
+    // Anchored on each call's own object literal, so a comment that quotes the key cannot satisfy it.
     expect(connect).toMatch(
-      /template: 'welcome',\s+vars: \{ endpoint: env\.MCP_RESOURCE \},\s+idempotencyKey: 'welcome',/,
+      /template: 'key-added',\s+vars: \{ endpoint: env\.MCP_RESOURCE \},\s+idempotencyKey: `key-added:\$\{auditId\}`,/,
     );
-    expect(privacy).toContain(
-      'We send one message when you first connect a Zotero key, saying what the assistant can now do, what is stored and how to disconnect.',
-    );
+    expect(connect).toMatch(/template: 'key-removed',\s+vars: \{\},\s+idempotencyKey: `key-removed:\$\{auditId\}`,/);
+    expect(privacy).toContain('We send a message each time a Zotero key is connected or removed.');
+    expect(privacy).toContain('what the assistant can now do, what is stored and how to disconnect');
+    expect(privacy).toContain('what was deleted and how to connect again');
     expect(privacy).toContain(
       'Mailjet delivers the messages we send you. It receives your email address for that delivery',
     );
