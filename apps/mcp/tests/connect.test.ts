@@ -10,6 +10,7 @@ import {
   usageReset,
 } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SUSPENDED_DEFAULT_REASON } from '../src/connect';
 import worker from '../src/index';
 import { db, invoke, resetSchema, runTool, seed, TEST_ENV, tenantA, tenantB } from './helpers/isolation';
 
@@ -1317,7 +1318,9 @@ describe('access tokens for agents that cannot complete OAuth (issue #83)', () =
 });
 
 describe('/connect/state names a suspension, to its own session only (issue #111)', () => {
-  const DEFAULT_REASON = "This account's access is paused. Reply to your invitation email and we will look at it.";
+  // The sentence lives in `src/connect.ts` and is imported, not copied: a second copy here could keep
+  // agreeing with an old promise after the real one changed (issue #149).
+  const DEFAULT_REASON = SUSPENDED_DEFAULT_REASON;
 
   async function suspendedAccount(
     fixture = tenantA({ status: 'suspended' }),

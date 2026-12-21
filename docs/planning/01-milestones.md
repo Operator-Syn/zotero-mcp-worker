@@ -314,6 +314,11 @@ Still open before M6 is finished:
   operator. `/connect/state` answers the session's own tenant with `suspended: true` and the
   operator's note, or a sentence to act on; `/mcp`, `/connect/key` and `/connect/usage` keep the
   old opaque answers, so a credential still cannot be used to probe for a tenant's existence.
+- **Suspending is an operator's lever** (#149): `scripts/tenant-status.mjs` writes the status, its
+  instant and its note together with one audit row in a single D1 batch, and `resume` restores a
+  named status. `0017_audit_suspension.sql` brought back the `suspended`/`resumed` actions and the
+  `status` field that the two audit rebuilds had dropped, and the standing sentence now names the
+  operator's address instead of an invitation email the deployment never sent.
 
 **Evidence:** two paid sandbox invoices granted thirty and sixty cumulative days on `acct_1`, each
 with a `donation_received` audit row; an unsigned delivery refused `400`; the donate route refusing

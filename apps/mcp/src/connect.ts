@@ -349,8 +349,17 @@ const SUSPENSION_BY_ACCOUNT = `
   WHERE id = (${TENANT_ID_BY_ACCOUNT})
 `;
 
-const SUSPENDED_DEFAULT_REASON =
-  "This account's access is paused. Reply to your invitation email and we will look at it.";
+/**
+ * What a suspended tenant reads when the operator left no note (issue #149).
+ *
+ * It used to say *reply to your invitation email*, and there is no email: the beta opened without one
+ * (M7, #133–#138), so it sent a person to look for a message that was never sent. The address is the
+ * landing page's first contact address, copied here because this Worker imports nothing from
+ * `apps/landing`; `tests/suspension.test.ts` reads that file and fails if the two drift, or if this
+ * sentence starts promising a message again.
+ */
+export const SUSPENDED_DEFAULT_REASON =
+  "This account's access is paused. Write to operator.synaciel@gmail.com and we will look at it.";
 
 /**
  * The id this account's tenant has, or will have: `ensureTenant` creates exactly

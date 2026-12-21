@@ -4,7 +4,10 @@
  * The vocabulary is enumerated on purpose, in two places that a test pins to
  * each other: `AUDIT_ACTIONS` and `AUDIT_FIELDS` here, and the CHECK
  * constraints in `migrations/0007_audit_events.sql` as rebuilt by
- * `migrations/0008_donations.sql` and `migrations/0012_audit_credential_rotated.sql`. An event outside the
+ * `migrations/0008_donations.sql`, `migrations/0012_audit_credential_rotated.sql`
+ * and `migrations/0017_audit_suspension.sql`. The newest rebuild's list is the
+ * only one in force -- SQLite cannot alter a CHECK -- so a widening is another
+ * rebuild and never an edit. An event outside the
  * vocabulary cannot be stored, so a library read, a search or a document title
  * cannot be written down as an "event" by a caller that means well. The audit
  * says what happened to a tenant, never what is in the tenant's library:
@@ -23,10 +26,12 @@ export const AUDIT_ACTIONS = [
   'disconnect',
   'donation_received',
   'donation_refunded',
+  'suspended',
+  'resumed',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
-export const AUDIT_FIELDS = ['credential', 'donation'] as const;
+export const AUDIT_FIELDS = ['credential', 'donation', 'status'] as const;
 export type AuditField = (typeof AUDIT_FIELDS)[number];
 
 export const AUDIT_ACTOR_KINDS = ['account', 'operator', 'system'] as const;

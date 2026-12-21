@@ -6,6 +6,7 @@ import {
   type AuditAction,
   type AuditField,
   AuditRepository,
+  type TenantStatus,
   TenantsRepository,
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -14,6 +15,7 @@ import boostMigrationSql from '../migrations/0003_tenant_boost.sql?raw';
 import auditMigration0007Sql from '../migrations/0007_audit_events.sql?raw';
 import auditMigrationSql from '../migrations/0008_donations.sql?raw';
 import auditMigration0012Sql from '../migrations/0012_audit_credential_rotated.sql?raw';
+import auditMigration0017Sql from '../migrations/0017_audit_suspension.sql?raw';
 
 /**
  * Issue #25: the audit of tenant-level actions. The vocabulary is enumerated in
@@ -31,6 +33,8 @@ const FIELD_BY_ACTION: Record<AuditAction, AuditField> = {
   disconnect: 'credential',
   donation_received: 'donation',
   donation_refunded: 'donation',
+  suspended: 'status',
+  resumed: 'status',
 };
 
 function migrationStatements(sql: string): string[] {
@@ -46,9 +50,9 @@ function migrationStatements(sql: string): string[] {
 /** The quoted members of `<column> TEXT NOT NULL CHECK (<column> IN (...))` in the newest migration that rebuilds audit_events. */
 function checkList(column: string): string[] {
   const match = new RegExp(`${column} TEXT NOT NULL CHECK \\(${column} IN \\(([^)]*)\\)\\)`).exec(
-    auditMigration0012Sql,
+    auditMigration0017Sql,
   );
-  if (match?.[1] === undefined) throw new Error(`no CHECK list for ${column} in 0012_audit_credential_rotated.sql`);
+  if (match?.[1] === undefined) throw new Error(`no CHECK list for ${column} in 0017_audit_suspension.sql`);
   return [...match[1].matchAll(/'([^']+)'/g)].map((item) => item[1] as string);
 }
 
@@ -59,6 +63,7 @@ async function applySchema(): Promise<void> {
     ...migrationStatements(auditMigration0007Sql),
     ...migrationStatements(auditMigrationSql),
     ...migrationStatements(auditMigration0012Sql),
+    ...migrationStatements(auditMigration0017Sql),
   ];
   await db.batch(statements.map((statement) => db.prepare(statement)));
 }
@@ -140,6 +145,45 @@ describe('audit repository', () => {
         amount: null,
         at: 1_700_000_000_123,
       },
+    ]);
+  });
+
+  /**
+   * Issue #149: the status change and the row that says an operator made it are
+   * one fact, so they travel in one batch -- the shape `scripts/tenant-status.mjs`
+   * writes in production, where a changed status with no row (or a row with no
+   * change) cannot be committed.
+   */
+  it('makes a suspension and its audit row one fact, and a resume the other', async () => {
+    const repo = new AuditRepository(db);
+    const tenants = new TenantsRepository(db);
+    const moveStatus = (status: TenantStatus, action: 'suspended' | 'resumed', at: number) =>
+      db.batch([
+        db.prepare('UPDATE tenants SET status = ? WHERE id = ?').bind(status, TENANT_A),
+        db.prepare(AUDIT_SQL.insertAuditEvent).bind(TENANT_A, 'operator', 'op-1', action, 'status', null, null, at),
+      ]);
+
+    await moveStatus('suspended', 'suspended', 1_700_000_000_456);
+    await expect(tenants.getTenant(TENANT_A)).resolves.toMatchObject({ status: 'suspended' });
+    await expect(repo.listForTenant(TENANT_A)).resolves.toEqual([
+      {
+        tenantId: TENANT_A,
+        actorKind: 'operator',
+        actorId: 'op-1',
+        action: 'suspended',
+        field: 'status',
+        eventId: null,
+        amount: null,
+        at: 1_700_000_000_456,
+      },
+    ]);
+
+    await moveStatus('active', 'resumed', 1_700_000_000_789);
+    await expect(tenants.getTenant(TENANT_A)).resolves.toMatchObject({ status: 'active' });
+    const events = await repo.listForTenant(TENANT_A);
+    expect(events.map((event) => [event.action, event.field])).toEqual([
+      ['suspended', 'status'],
+      ['resumed', 'status'],
     ]);
   });
 

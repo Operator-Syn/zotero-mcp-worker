@@ -13,6 +13,7 @@ import migration0001 from '../migrations/0001_tenants.sql?raw';
 import migration0003 from '../migrations/0003_tenant_boost.sql?raw';
 import migration0007 from '../migrations/0007_audit_events.sql?raw';
 import migration0008 from '../migrations/0008_donations.sql?raw';
+import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 
 /**
  * Issue #64: the donation idempotency record and the invoice arithmetic. The
@@ -88,7 +89,7 @@ const PAID_OBJECT = {
 
 beforeEach(async () => {
   await dropSchema();
-  await apply(migration0001, migration0003, migration0007, migration0008);
+  await apply(migration0001, migration0003, migration0007, migration0008, migration0017);
   await seedTenant(TENANT);
 });
 

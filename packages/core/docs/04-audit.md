@@ -22,10 +22,17 @@ key differed: a re-paste of the same key is also a rotation, because the module
 deliberately does not decrypt or compare the old key.
 `apps/mcp/src/donations.ts` writes `donation_received` and `donation_refunded`
 on field `donation`, by a `system` actor, with PayPal's event id and money
-string. Nothing else is in the vocabulary: the retired `key_rotation`,
-`term_granted`, `resumed` and `suspended` actions named states the donation
-model removed, and the retired `status`, `paid_until` and `permissions` fields
-had no caller.
+string. `scripts/tenant-status.mjs` writes `suspended` and `resumed` on field `status`,
+by an `operator` actor (issue #149): suspension is an operator action again, for
+abuse rather than a lapsed term, and the row is the only record that anyone
+stopped an account.
+
+Nothing else is in the vocabulary: the retired `key_rotation` and `term_granted`
+actions named states the donation model removed, and the retired `paid_until`
+and `permissions` fields had no caller. `resumed`, `suspended` and `status` were
+named by `0007`, dropped by the two rebuilds that followed, and brought back by
+`0017` — a rebuild keeps only its own list, which is why bringing them back
+was a migration and not an edit.
 
 | Column       | Values                                                                                  |
 | ------------ | --------------------------------------------------------------------------------------- |
