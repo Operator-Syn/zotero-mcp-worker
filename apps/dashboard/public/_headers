@@ -1,0 +1,8 @@
+# Security headers for the dashboard's static assets. The assets layer serves public/ and the built bundle
+# before the Worker, so src/lib/security.ts never sees these responses. Values match that module; the
+# document CSP is deliberately not restated here because only the Worker's document needs it.
+/*
+	X-Content-Type-Options: nosniff
+	Referrer-Policy: no-referrer
+	Strict-Transport-Security: max-age=31536000; includeSubDomains
+	X-Frame-Options: DENY
