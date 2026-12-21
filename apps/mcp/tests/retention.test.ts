@@ -374,8 +374,9 @@ describe('disconnect', () => {
 });
 
 describe('configuration', () => {
-  it('10: wrangler.jsonc has no cron trigger', () => {
-    expect(wranglerConfig).not.toMatch(/"triggers"\s*:/);
-    expect(wranglerConfig).not.toMatch(/"crons"\s*:/);
+  it('10: no cron trigger sweeps the bucket: the only one is the donation invoice sweep (#182)', () => {
+    // Retention is enforced on the read path and by the bucket's own lifecycle rule. The Worker's one cron
+    // closes expired donation invoices (`tests/invoice-expiry.test.ts`), and nothing else is scheduled.
+    expect(wranglerConfig.match(/"crons"\s*:\s*\[([^\]]*)\]/)?.[1]?.trim()).toBe('"*/15 * * * *"');
   });
 });
