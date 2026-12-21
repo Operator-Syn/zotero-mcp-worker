@@ -58,6 +58,7 @@ Run from this directory, or through the root scripts that delegate here.
 - **One canonical hostname.** `zotero-mcp.syn-forge.com` is the only endpoint documented or configured anywhere. The production `*.workers.dev` host exists solely to 308-redirect to it, preserving method and body, because an MCP client may still be configured with the old URL; preview URLs are deliberately exempt so a version can be exercised before it is promoted. Note that a hostname branch cannot be tested through `SELF.fetch` — the workerd pool rewrites the request host to `example.com`, so every such test calls the handler with a real `Request` instead.
 - **Stateless.** No `Mcp-Session-Id` is issued and no server-initiated stream is opened. `GET /mcp` is `405` by design.
 - **Hand-rolled JSON-RPC.** No MCP SDK dependency. Protocol changes are made in `src/mcp.ts`; `scripts/verify.mjs` checks the protocol edges and `scripts/verify-write.mjs` checks the write surface claims.
+- **The usage sentence rides the result that succeeded.** `appendUsageNotice` in `src/index.ts` runs after the tool has run and the leases are returned, and only on a `tools/call` result with `isError: false` that has a text block; it adds one paragraph to the end of the first text block and touches nothing else. A refusal, an error result, a `502` from the gate, `initialize`/`tools/list`/`ping` and the operator's shared token never reach it, and a failed notice write is logged and the result goes out unchanged.
 
 ## Verifying a change
 
