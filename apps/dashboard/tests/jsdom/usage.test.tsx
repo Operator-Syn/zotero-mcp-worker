@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BoostThanks } from '~/components/BoostThanks';
 import { ConnectPage } from '~/components/ConnectPage';
 import { boostLine, countdown, UsagePanel } from '~/components/UsagePanel';
 import { createConnectApi } from '~/lib/api';
@@ -298,6 +299,101 @@ describe('the usage panel', () => {
     render(<UsagePanel api={never.api} />);
     await settle();
     expect(screen.queryByText(/boost/i)).toBeNull();
+  });
+
+  it('thanks a donor with a note, in that person’s own numbers, while the boost is live', async () => {
+    const { api } = stubUsage(() =>
+      Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000, remaining: 12400, pagesRemaining: 620 })),
+    );
+    render(<UsagePanel api={api} />);
+    await settle();
+
+    const note = screen.getByRole('complementary', { name: /thank you/i });
+    expect(within(note).getByRole('heading', { name: 'Thank you.' })).toBeTruthy();
+    // The numbers are the API's, not a constant here.
+    expect(within(note).getByText('12,400')).toBeTruthy();
+    expect(within(note).getByText('620')).toBeTruthy();
+    // The end date is #110's sentence, shown inside the note rather than as a second copy of the arithmetic.
+    expect(within(note).getByText(/^Donor boost until \d{4}-\d{2}-\d{2} — 6 days left\.$/)).toBeTruthy();
+    // The seal is decoration; a screen reader is told the meaning in words, not the glyph.
+    expect(note.querySelector('.thanks-seal')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('says one thing in one place: the note while live, the plain sentence once it has ended', async () => {
+    const live = stubUsage(() =>
+      Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000, remaining: 12400, pagesRemaining: 620 })),
+    );
+    const first = render(<UsagePanel api={live.api} />);
+    await settle();
+    expect(screen.getByRole('complementary', { name: /thank you/i })).toBeTruthy();
+    // The note carries the date, so the panel below must not repeat it.
+    expect(screen.getAllByText(/^Donor boost until /)).toHaveLength(1);
+    first.unmount();
+
+    const past = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() - 86_400_000 })));
+    render(<UsagePanel api={past.api} />);
+    await settle();
+    // A thank-you for something that has finished is not a thank-you.
+    expect(screen.queryByRole('complementary', { name: /thank you/i })).toBeNull();
+    expect(screen.getByText(/^Boost ended on \d{4}-\d{2}-\d{2}\. Limits are back to the base rate\.$/)).toBeTruthy();
+  });
+
+  it('marks the shut drawer with a chip while the boost is live, and says in words what the chip means', async () => {
+    const live = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000 })));
+    const first = render(<UsagePanel api={live.api} />);
+    await settle();
+    const tab = document.querySelector('#drawer-usage > summary') as HTMLElement;
+    const badge = tab.querySelector('.drawer-badge');
+    expect(badge?.textContent).toContain('2×');
+    expect(badge?.textContent).toContain(', doubled by a donation');
+    // The glyph itself is hidden from a screen reader; the words carry the meaning.
+    expect(badge?.querySelector('[aria-hidden="true"]')?.textContent).toBe('2×');
+    first.unmount();
+
+    const never = stubUsage(() => Response.json(usageBody({ boostUntil: null })));
+    render(<UsagePanel api={never.api} />);
+    await settle();
+    expect(document.querySelector('.drawer-badge')).toBeNull();
+  });
+
+  it('counts one request and one page in the singular, because a note that says "1 requests" is not a thank-you', async () => {
+    const { api } = stubUsage(() =>
+      Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000, remaining: 1, pagesRemaining: 1 })),
+    );
+    render(<UsagePanel api={api} />);
+    await settle();
+    const note = screen.getByRole('complementary', { name: /thank you/i });
+    const body = within(note)
+      .getByText(/still have/i)
+      .closest('p');
+    expect(body?.textContent).toMatch(/1 request and 1 scanned page to spend/);
+    expect(body?.textContent).not.toMatch(/1 (requests|scanned pages)/);
+  });
+
+  it('thanks nobody for a boost that has ended or never was, even when handed one', async () => {
+    // The note is the thing that says "thank you", so it is the thing that refuses: a caller that gets the clock wrong
+    // must not be able to make the page thank someone for an allowance they no longer have.
+    const base = usageBody({
+      limit: 20000,
+      used: 3140,
+      readCalls: 3000,
+      pages: 7,
+      remaining: 16860,
+      pagesRemaining: 843,
+      resetAt: RESET,
+    });
+    const ended = render(<BoostThanks usage={{ ...base, boostUntil: NOW.getTime() - 1 }} now={NOW.getTime()} />);
+    expect(ended.container.textContent).toBe('');
+    ended.unmount();
+    const never = render(<BoostThanks usage={{ ...base, boostUntil: null }} now={NOW.getTime()} />);
+    expect(never.container.textContent).toBe('');
+    never.unmount();
+    // ...and at exactly the instant it ends, it is over.
+    const edge = render(<BoostThanks usage={{ ...base, boostUntil: NOW.getTime() }} now={NOW.getTime()} />);
+    expect(edge.container.textContent).toBe('');
+    edge.unmount();
+    const live = render(<BoostThanks usage={{ ...base, boostUntil: NOW.getTime() + 1 }} now={NOW.getTime()} />);
+    expect(live.getByRole('heading', { name: 'Thank you.' })).toBeTruthy();
   });
 
   it('counts down to the reset and says nothing about how old the figures are', async () => {
