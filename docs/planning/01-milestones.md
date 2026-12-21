@@ -327,7 +327,9 @@ could not do: no sending identity, no provider, no consent record, no bounce han
 beta retired the promise with the wait — anyone who signs in is in — so email is no longer a gate
 on the beta. It is the channel the rest of the product assumes exists.
 
-What it is now: **nothing.** There is no mailer, no domain, no table. Everything below is a plan.
+What it is now: **nothing.** There is no mailer, no domain, no table. Everything below is a plan,
+and each slice in the table already has its issue — #133, #134, #135, #136, #137, #138, in that
+order of dependency.
 
 The order matters, because each slice is only useful once the one before it is true:
 
