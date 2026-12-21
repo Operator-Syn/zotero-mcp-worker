@@ -704,7 +704,8 @@ input:-webkit-autofill:active {
  * blocks because tests/jsdom/theme.test.ts compares everything from the first of those on.
  */
 @page {
-  margin: 18mm;
+  size: A4;
+  margin: 22mm 18mm;
 }
 @media print {
   .cabinet,
@@ -733,12 +734,59 @@ input:-webkit-autofill:active {
     width: 100%;
     max-width: none;
     padding: 0;
+    height: 245mm;
   }
   .receipt-paper * {
     color: #000;
   }
+  /* The label column is the one place ink steps down, and it stays dark enough to print as grey ink, not a ghost. */
+  .receipt-paper .receipt-label,
+  .receipt-paper .receipt-foot {
+    color: var(--color-ink-soft);
+  }
+  /*
+   * The document fills the sheet on purpose: masthead at the head, the facts under it, the thanks centred in whatever
+   * height is left, the foot line at the bottom. Sizes are fixed in points, not clamp(... vw ...): in print a vw is the
+   * page width, so a vw term would scale with the paper, not the reader.
+   */
   .receipt-paper article {
     break-inside: avoid;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .receipt-paper .receipt-figure {
+    margin-top: 16mm;
+  }
+  .receipt-paper .receipt-title {
+    font-size: 13pt;
+  }
+  .receipt-paper .receipt-amount {
+    font-size: 84pt;
+  }
+  .receipt-paper .receipt-currency {
+    font-size: 26pt;
+  }
+  .receipt-paper .receipt-facts {
+    margin-top: 14mm;
+    font-size: 12pt;
+  }
+  .receipt-paper .receipt-row {
+    grid-template-columns: 40mm 1fr;
+    padding-block: 4mm;
+  }
+  .receipt-paper .receipt-thanks {
+    margin-block: auto;
+  }
+  .receipt-paper .receipt-thanks p:first-child {
+    font-size: 22pt;
+  }
+  .receipt-paper .receipt-thanks p:last-child {
+    font-size: 13pt;
+  }
+  .receipt-paper .receipt-foot {
+    margin-top: 0;
+    font-size: 9.5pt;
   }
 }
 
