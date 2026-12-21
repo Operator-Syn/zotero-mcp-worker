@@ -201,6 +201,25 @@ describe('the usage panel', () => {
     expect((init?.headers as Record<string, string> | undefined)?.Accept).toBe('application/json');
   });
 
+  it('lays the meter out in three rows: used and reset together, spent and left together, one line of explanation', async () => {
+    const { api } = stubUsage(() => Response.json(usageBody({ readCalls: 26, pages: 1, pagesRemaining: 498 })));
+    const { container } = render(<UsagePanel api={api} />);
+    await settle();
+    const section = container.querySelector('section');
+    const rows = [...(section?.querySelectorAll('p') ?? [])].map((p) => p.textContent?.replace(/\s+/g, ' '));
+    expect(rows).toEqual([
+      expect.stringMatching(/^16% of today’s allowance used Resets in 6h 12m$/),
+      '26 requests, 1 scanned page About 498 scanned pages left today.',
+      'One request is one question to your assistant. A scanned page counts as 20 requests.',
+    ]);
+    // Compact is not hidden: every figure is on the page, none behind a hidden attribute or a collapsed element.
+    expect(section?.querySelector('[hidden], [aria-hidden="true"]')).toBeNull();
+    // The reset sits beside the share used, in the same row, and the bar is not between them.
+    const first = section?.querySelector('p');
+    expect(first?.textContent).toMatch(/Resets in/);
+    expect(first?.nextElementSibling?.tagName).toBe('PROGRESS');
+  });
+
   it('states the render weight the Worker actually charges', async () => {
     // A path from the module's own location, as a string: the jsdom `URL` class is not the one `fileURLToPath` wants.
     const source = readFileSync(
@@ -212,9 +231,7 @@ describe('the usage panel', () => {
     render(<UsagePanel api={api} />);
     await settle();
     expect(
-      screen.getByText(
-        `One request is one question to your assistant. Looking at a scanned page counts as ${weight} requests.`,
-      ),
+      screen.getByText(`One request is one question to your assistant. A scanned page counts as ${weight} requests.`),
     ).toBeTruthy();
   });
 
