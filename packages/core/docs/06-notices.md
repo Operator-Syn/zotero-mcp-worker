@@ -83,6 +83,19 @@ stored in milliseconds of remaining time because that is what `threshold` alread
   date is UTC, `toISOString().slice(0, 10)`: the server has no visitor zone, and the dashboard's own
   line already carries the local calendar date and the day count.
 
+## What a notice names
+
+`usageNotice` and `boostNotice` return a `SpokenNotice`, `{ kind, threshold, cycleKey, text }`, or null
+(issue #138). The sentence is unchanged, and so are the rows written; what is new is that the answer
+carries the identity the row already had. The threshold is the one spoken — the highest fresh percentage
+or `USAGE_NOTICE_SPENT` for the usage family, the smallest fresh window for the boost family — and the
+cycle key is what the row was written under, `usageDay(now)` or `String(boostUntil)`.
+
+It exists because the Worker mails two of the notices (the allowance spent, the last day of a boost; see
+`apps/mcp/docs/15-email.md`) and keys each mail on `(threshold, cycle)`. A caller handed only the string
+would have to re-derive both from the same numbers, and a second derivation is a second place to disagree
+with the row. `utcDate` is exported for the same reason: the mail's date is the notice's date.
+
 ## Where it is tested
 
 `packages/core/tests/notices.test.ts` drives the real `consumeUsage` into the notice on an explicit
