@@ -126,14 +126,30 @@ export type TokenRevokeResult =
   | { readonly kind: 'failed'; readonly message: string };
 
 /**
+ * What became of the invoice an intent asked for (issue #165).
+ *
+ * `pending` is the one status with somewhere to pay. `paid`, `reversed` and `cancelled` are invoices that are already
+ * over, so the route sends no `payUrl` with them and this client carries none on: an address that takes no money is
+ * worse than no address at all.
+ */
+export type DonateStatus = 'pending' | 'paid' | 'reversed' | 'cancelled';
+
+/**
  * What came of asking `POST /connect/donate` for an invoice.
  *
- * `started` is both the first invoice and the one a double press resumed: the route answers `reused: true` when the
- * pending invoice came back instead of a second one being sent, and that is ordinary success, not an error. `payUrl`
- * is the address the person pays at, exactly as the route returned it.
+ * The route answers the invoice an intent already has rather than making a second one, and `reused` says so. For
+ * `pending` that is ordinary success, not an error: the person pays the same way. For the settled statuses it is the
+ * answer to a retried intent, and `payUrl` is absent because the money has already moved, or the link expired.
  */
 export type DonateResult =
-  | { readonly kind: 'started'; readonly payUrl: string; readonly reused: boolean }
+  | {
+      readonly kind: 'started';
+      readonly status: 'pending';
+      /** The address the person pays at, exactly as the route returned it. */
+      readonly payUrl: string;
+      readonly reused: boolean;
+    }
+  | { readonly kind: 'started'; readonly status: 'paid' | 'reversed' | 'cancelled'; readonly reused: boolean }
   | { readonly kind: 'refused'; readonly message: string }
   | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
@@ -190,10 +206,11 @@ export interface ConnectApi {
   /** Revokes one of the person's own tokens; it stops working at once. */
   revokeToken(id: string): Promise<TokenRevokeResult>;
   /**
-   * Asks the Worker for one donation invoice, posting `amount` as the exact string it was given. The answer carries the
-   * address the person pays at; a resumed invoice (`reused: true`) carries one too and is not an error.
+   * Asks the Worker for one donation invoice, posting `amount` as the exact string it was given and `idempotencyKey` as
+   * the identity of the intent behind the press. The same key answers the same invoice, whatever became of it, so a
+   * retry never makes a second one and a new press always can; the answer says which status that invoice is in.
    */
-  donate(amount: string): Promise<DonateResult>;
+  donate(amount: string, idempotencyKey: string): Promise<DonateResult>;
   /**
    * The person's own donations, newest first. With no argument it asks for the first page; `before` is the `nextCursor`
    * the previous answer carried, the one value in this client that rides in a query string (a number the server issued,
@@ -498,8 +515,8 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       return { kind: 'revoked' };
     },
 
-    async donate(amount) {
-      const reply = await call('/connect/donate', 'POST', { amount });
+    async donate(amount, idempotencyKey) {
+      const reply = await call('/connect/donate', 'POST', { amount, idempotencyKey });
       if (reply === null) {
         return {
           kind: 'failed',
@@ -511,14 +528,22 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
 
       const body = reply.body;
-      const payUrl = isRecord(body) ? body.payUrl : undefined;
+      const status = isRecord(body) ? body.status : undefined;
       const reused = isRecord(body) ? body.reused : undefined;
-      // The promised shape is a URL to pay at and whether the invoice was resumed. Anything else is a page that cannot
-      // send the person anywhere, and taking a `javascript:` string to `location.assign` is how that becomes an exploit.
-      if (typeof payUrl !== 'string' || !isPayableUrl(payUrl) || typeof reused !== 'boolean') {
-        return { kind: 'failed', message: UNREADABLE };
+      if (typeof reused !== 'boolean') return { kind: 'failed', message: UNREADABLE };
+
+      // A pending invoice has somewhere to pay, and the address is checked before it can reach `location.assign`, where a
+      // `javascript:` string runs.
+      if (status === 'pending') {
+        const payUrl = isRecord(body) ? body.payUrl : undefined;
+        if (typeof payUrl !== 'string' || !isPayableUrl(payUrl)) return { kind: 'failed', message: UNREADABLE };
+        return { kind: 'started', status, payUrl, reused };
       }
-      return { kind: 'started', payUrl, reused };
+      // An invoice that is already over carries no address on purpose, and a status this page does not know is not one it
+      // can describe: presenting either as payable is how a spent invoice gets handed to someone as if it could be paid.
+      if (status === 'paid' || status === 'reversed' || status === 'cancelled')
+        return { kind: 'started', status, reused };
+      return { kind: 'failed', message: UNREADABLE };
     },
 
     async getPayments(before) {
