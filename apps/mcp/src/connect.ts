@@ -346,7 +346,7 @@ async function tenantForAccount(db: D1Database, accountId: number): Promise<Tena
 /** The suspension note, read by account so a session can only ever see its own tenant's. */
 const SUSPENSION_BY_ACCOUNT = `
   SELECT status, suspended_at, suspended_reason FROM tenants
-  WHERE account_id = ? ORDER BY created_at ASC, id ASC LIMIT 1
+  WHERE id = (${TENANT_ID_BY_ACCOUNT})
 `;
 
 const SUSPENDED_DEFAULT_REASON =

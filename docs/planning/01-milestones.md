@@ -310,8 +310,10 @@ Still open before M6 is finished:
   100% with nothing refused. The allowance alerts (#113, #115, #116) can be honest now.
 - **Going live**: a live PayPal app, a live webhook id, and `PAYPAL_API_BASE` plus the secret pair
   flipped in one change. Operator steps, not code.
-- **What a suspended tenant is told** (#111): `status = 'suspended'` is now only ever set by an
-  operator, and a suspended tenant currently sees a bare `401`.
+- **What a suspended tenant is told** (#111): `status = 'suspended'` is only ever set by an
+  operator. `/connect/state` answers the session's own tenant with `suspended: true` and the
+  operator's note, or a sentence to act on; `/mcp`, `/connect/key` and `/connect/usage` keep the
+  old opaque answers, so a credential still cannot be used to probe for a tenant's existence.
 
 **Evidence:** two paid sandbox invoices granted thirty and sixty cumulative days on `acct_1`, each
 with a `donation_received` audit row; an unsigned delivery refused `400`; the donate route refusing
