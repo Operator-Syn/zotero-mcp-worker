@@ -58,14 +58,13 @@ export function contentSecurityPolicy(nonce?: string): string {
   return [
     "default-src 'self'",
     `script-src ${scripts} ${ANALYTICS_SCRIPT}`,
-    // The page is styled by CSS custom properties set on individual elements (`--tilt`, `--reveal-delay`,
-    // `--draw-delay` and the legal pages' offset), and CSP has no nonce for a style *attribute*: a hash-only
-    // `style-src` would block all of them and flatten the design. `style-src-elem`/`-attr` split the two cases —
-    // elements stay hash-pinned below, attributes are allowed — and this line is the fallback for browsers that
-    // predate those two directives, which would otherwise lose every inline style at once.
-    "style-src 'self' 'unsafe-inline'",
+    // No element carries a `style` attribute: the custom properties the page sets (`--tilt`, `--reveal-delay`,
+    // `--draw-delay`) are `[--prop:value]` classes, as on the dashboard, so nothing needs `'unsafe-inline'`.
+    // `style-src` is the fallback for a browser that predates `style-src-elem`; it names the same hash, so the
+    // `<noscript>` rule still applies there and the stylesheet is still `'self'`. `style-src-attr` is left to fall
+    // back to it, which blocks every style attribute.
+    `style-src 'self' '${NO_SCRIPT_CSS_HASH}'`,
     `style-src-elem 'self' '${NO_SCRIPT_CSS_HASH}'`,
-    "style-src-attr 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data:",
     `connect-src 'self' ${ANALYTICS_BEACON}`,

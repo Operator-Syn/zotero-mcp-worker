@@ -71,7 +71,6 @@ describe('the security headers on a landing Worker response', () => {
         'script-src',
         'style-src',
         'style-src-elem',
-        'style-src-attr',
         'font-src',
         'img-src',
         'connect-src',
@@ -153,18 +152,20 @@ describe('the security headers on a landing Worker response', () => {
   });
 
   /**
-   * The page sets CSS custom properties on individual elements, and CSP offers no nonce for a style attribute, so the
-   * two cases are split: elements stay hash-pinned, attributes are allowed. A later change that collapses these back
-   * into one hash-only `style-src` silently flattens the design, which is what this assertion catches.
+   * The page sets its custom properties through `[--prop:value]` classes, so no style attribute is needed and the
+   * policy carries no `unsafe-inline` in any directive. The legacy `style-src` names the same hash as
+   * `style-src-elem`, so a browser without the split directives keeps the noscript rule and loses nothing else.
    */
-  it('pins inline style elements by hash and allows the per-element custom properties separately', async () => {
+  it('allows no unsafe-inline anywhere and pins inline style elements by hash', async () => {
     const csp = (await respondAs(DOCUMENT.clone())).headers.get('content-security-policy') ?? '';
     const directive = directives(csp);
 
-    expect(directive.get('style-src-elem')).toBe(`'self' '${NO_SCRIPT_CSS_HASH}'`);
-    expect(directive.get('style-src-elem')).not.toContain("'unsafe-inline'");
-    expect(directive.get('style-src-attr')).toBe("'unsafe-inline'");
+    expect(csp).not.toContain('unsafe-inline');
     expect(csp).not.toContain('unsafe-eval');
+    expect(directive.get('style-src-elem')).toBe(`'self' '${NO_SCRIPT_CSS_HASH}'`);
+    expect(directive.get('style-src')).toBe(directive.get('style-src-elem'));
+    expect(directive.has('style-src-attr')).toBe(false);
+    expect(contentSecurityPolicy()).not.toContain('unsafe-inline');
   });
 
   it('recomputes the noscript stylesheet hash from source, so the two cannot drift', async () => {
