@@ -261,6 +261,38 @@ export interface UsageRefused {
 export type UsageDecision = UsageAllowed | UsageRefused;
 
 /**
+ * What one request asks to charge: a single kind, or the batch of kinds its
+ * `tools/call` entries will dispatch. A batch is priced as one weight — the sum
+ * of its entries' `USAGE_WEIGHTS` — and taken in one statement, so a refusal
+ * moves nothing: no entry of a refused batch is charged.
+ */
+export type UsageRequest = UsageKind | readonly UsageKind[];
+
+interface BatchPrice {
+  /** Read-equivalents charged to the plain day row. */
+  read: number;
+  /** Read-equivalents charged to the `<day>:render` row. */
+  render: number;
+  /** The whole request, `read + render`: what the guards compare against the cap or bucket. */
+  total: number;
+  /** The kind a decision reports: `render` when the batch contains one, else `read`. */
+  kind: UsageKind;
+}
+
+function priceBatch(request: UsageRequest): BatchPrice {
+  const kinds = typeof request === 'string' ? [request] : request;
+  if (kinds.length === 0) throw new Error('usage charge: a batch must carry at least one entry');
+  let read = 0;
+  let render = 0;
+  for (const kind of kinds) {
+    if (kind === 'render') render += USAGE_WEIGHTS.render;
+    else if (kind === 'read') read += USAGE_WEIGHTS.read;
+    else throw new Error(`usage charge: unsupported kind ${String(kind)}`);
+  }
+  return { read, render, total: read + render, kind: render > 0 ? 'render' : 'read' };
+}
+
+/**
  * Consume one request's daily budget for `tenantId`, from the one pool reads and
  * renders share.
  *
@@ -268,12 +300,16 @@ export type UsageDecision = UsageAllowed | UsageRefused;
  * meter can report the two apart, but the budget is their sum: a tenant may
  * spend 10,000 read-equivalents in any mix of reads and renders, and the 10,001st
  * is refused whichever kind it is. The consequence the API relies on is that
- * `used` equals `limit` at a refusal — never above it, and never a share that
- * says there is room while a charge is being turned away.
+ * `used` is the pool after the charge — never above `limit`, and never a share
+ * that says there is room while a charge is being turned away.
  *
- * The charge is one atomic statement: the row is inserted or incremented only
- * while the pool — both rows — plus this weight stays at or under the cap, so a
- * refusal leaves both rows where they were and two concurrent requests cannot
+ * `request` is one kind or a whole batch. A batch is one weight: the sum of its
+ * entries' `USAGE_WEIGHTS`. Its rows are written by the same statement — the
+ * read row and the render row when both kinds are present, only the rows with
+ * weight when they are not — and the guard compares the pre-charge pool plus
+ * that whole weight against the cap. So either every entry of the batch fits and
+ * both rows move together, or the statement writes nothing at all: a refusal
+ * leaves both rows exactly where they were, and two concurrent requests cannot
  * both take the last unit. A refusal carries the next boundary, never an
  * estimate.
  *
@@ -287,29 +323,28 @@ export type UsageDecision = UsageAllowed | UsageRefused;
 export async function consumeUsage(
   db: D1Database,
   tenantId: string,
-  kind: UsageKind,
+  request: UsageRequest,
   now: Date,
   limits: UsageLimits = BASE_LIMITS,
 ): Promise<UsageDecision> {
-  const weight = USAGE_WEIGHTS[kind];
-  // The plain day is bound apart from the counter key, because a render's key already ends `:render`
-  // and the guard's predicate compares against the day itself.
+  const price = priceBatch(request);
+  const day = usageDay(now);
   const row = await db
     .prepare(SQL.consumeUsage)
-    .bind(tenantId, usageCounterKey(now, kind), weight, usageDay(now), limits.dailyCap)
+    .bind(tenantId, day, price.read, price.total, limits.dailyCap, price.render)
     .first<{ used: number }>();
   const resetAt = usageReset(now).toISOString();
   if (row === null) {
     return {
       allowed: false,
-      kind,
-      weight,
+      kind: price.kind,
+      weight: price.total,
       limit: limits.dailyCap,
       resetAt,
       retryAfterSeconds: Math.ceil((Date.parse(resetAt) - now.getTime()) / 1000),
     };
   }
-  return { allowed: true, kind, used: row.used, limit: limits.dailyCap, resetAt };
+  return { allowed: true, kind: price.kind, used: row.used, limit: limits.dailyCap, resetAt };
 }
 
 /** What a tenant has spent today, split by kind. See `usageToday`. */
@@ -377,13 +412,20 @@ export type RateDecision = RateAllowed | RateRefused;
  * asks how fast. Without it a tenant can spend the whole day's allowance in a
  * minute and then fail its own renders on `daily_cap` for the rest of the day.
  *
- * One atomic statement, for the same reason the daily charge is one: the row is
- * topped up by the time since its own `updated_at` and charged only while the
- * resulting balance covers the weight, so a refusal leaves the bucket exactly
- * where it was and two concurrent requests cannot both spend the last token.
- * A token bucket rather than a per-minute counter because it holds burst and
- * sustained rate in one row, needs no pruning job, and cannot be defeated by
- * straddling a window boundary.
+ * `request` is one kind or a whole batch, charged as the sum of its entries'
+ * weights, the same way `consumeUsage` prices it. One atomic statement, for the
+ * same reason the daily charge is one: the row is topped up by the time since
+ * its own `updated_at` and charged only while the resulting balance covers the
+ * whole weight, so a refusal leaves the bucket exactly where it was and two
+ * concurrent requests cannot both spend the last token. A token bucket rather
+ * than a per-minute counter because it holds burst and sustained rate in one
+ * row, needs no pruning job, and cannot be defeated by straddling a window
+ * boundary.
+ *
+ * A batch heavier than the whole bucket — more than `burst` read-equivalents —
+ * can never fit in one charge; the statement is skipped (so a fresh bucket is
+ * not written with a negative balance) and the request is refused in the same
+ * shape, having spent nothing. The caller must split a batch that heavy.
  *
  * The clock is the caller's: a module in this package takes what it needs as an
  * argument and never reads the time itself.
@@ -395,28 +437,42 @@ export type RateDecision = RateAllowed | RateRefused;
 export async function consumeRate(
   db: D1Database,
   tenantId: string,
-  kind: UsageKind,
+  request: UsageRequest,
   now: Date,
   burst: number = RATE_BURST,
   refillPerSecond: number = RATE_REFILL_PER_SECOND,
 ): Promise<RateDecision> {
-  const weight = USAGE_WEIGHTS[kind];
-  // A weight larger than the bucket could never be admitted, which would be a
-  // limit that refuses everything rather than a limit that paces.
-  if (weight > burst) throw new Error('consumeRate: the weight exceeds the bucket');
+  const price = priceBatch(request);
+  const weight = price.total;
+  const kind = price.kind;
   if (refillPerSecond <= 0) throw new Error('consumeRate: a bucket that never refills cannot pace anything');
 
-  const charged = await db
-    .prepare(SQL.consumeRate)
-    .bind(tenantId, burst - weight, now.getTime(), burst, refillPerSecond, weight)
-    .first<{ tokens: number }>();
+  const charged =
+    weight <= burst
+      ? await db
+          .prepare(SQL.consumeRate)
+          .bind(tenantId, burst - weight, now.getTime(), burst, refillPerSecond, weight)
+          .first<{ tokens: number }>()
+      : null;
   if (charged !== null) return { allowed: true, kind, weight, tokens: charged.tokens, burst };
 
   // Refused, and the statement above moved nothing: the row still holds the
   // instant its last charge was recorded at. Refilling it here is what turns
-  // "no" into a number of seconds instead of an estimate.
+  // "no" into a number of seconds instead of an estimate. A batch heavier than
+  // the bucket has no row to charge, so the full bucket is the balance it is
+  // measured against.
   const stored = await db.prepare(SQL.readRate).bind(tenantId).first<{ tokens: number; updated_at: number }>();
   if (stored === null) {
+    if (weight > burst) {
+      return {
+        allowed: false,
+        kind,
+        weight,
+        tokens: burst,
+        burst,
+        retryAfterSeconds: Math.max(1, Math.ceil((weight - burst) / refillPerSecond)),
+      };
+    }
     // A bucket that has never been written should have taken the INSERT branch,
     // so a missing row means the migration has not run. One second is the safe
     // answer; the next request inserts the row.
@@ -560,34 +616,39 @@ export const SQL = {
     WHERE tenant_id = ?1 AND (day = ?2 OR day = ?2 || ':render')
   `,
   /**
-   * Charge one request against the tenant's one daily pool.
+   * Charge one request — a single call or a whole batch — against the tenant's
+   * one daily pool, in one statement.
    *
-   * `?1` tenant, `?2` the counter key this charge lands on (`<day>` or
-   * `<day>:render`), `?3` the weight, `?4` the plain usage day, `?5` the cap.
+   * `?1` tenant, `?2` the plain usage day, `?3` the batch's read weight,
+   * `?4` the batch's total weight, `?5` the cap, `?6` the batch's render weight.
    *
    * Reads and renders keep their own rows — that is the breakdown the meter
    * reports — but they share one budget, so the guard is the sum over both rows
-   * for the day (`day = ?4 OR day = ?4 || ':render'`, the same predicate
-   * `usageToday` uses) plus the incoming weight, which must stay at or under the
-   * cap. The sum is in the same statement as the write, so two concurrent
-   * requests cannot both take the last unit, whichever kinds they are.
+   * for the day (`day = ?2 OR day = ?2 || ':render'`, the same predicate
+   * `usageToday` uses) plus the batch's whole weight, which must stay at or
+   * under the cap. `prior` is materialised once, so both row branches compare
+   * against the pool as it stood before the statement and a refusal can emit
+   * neither row: a batch takes everything or moves nothing.
    *
-   * The insert branch is guarded too: `INSERT ... SELECT ... WHERE` writes no row
-   * when the pool is already full, so a day whose renders spent the budget
-   * cannot be joined by the day's first read. `RETURNING` still answers the
-   * post-charge pool, and a refusal yields no row at all.
+   * A row is emitted only when its weight is positive, so a read-only batch
+   * writes no render row and a render-only batch writes no read row. The inserts
+   * are guarded too: a WHERE that fails writes no row, so a day whose renders
+   * spent the budget cannot be joined by the day's first read. `RETURNING`
+   * answers the post-charge pool — `prior.pool` plus the whole weight — and a
+   * refusal yields no row at all.
    */
   consumeUsage: `
+    WITH prior AS MATERIALIZED (
+      SELECT COALESCE(SUM(weight), 0) AS pool FROM usage_daily
+      WHERE tenant_id = ?1 AND (day = ?2 OR day = ?2 || ':render')
+    )
     INSERT INTO usage_daily (tenant_id, day, weight)
-    SELECT ?1, ?2, ?3
-    WHERE (SELECT COALESCE(SUM(weight), 0) FROM usage_daily
-           WHERE tenant_id = ?1 AND (day = ?4 OR day = ?4 || ':render')) + ?3 <= ?5
+    SELECT ?1, ?2, ?3 FROM prior WHERE ?3 > 0 AND prior.pool + ?4 <= ?5
+    UNION ALL
+    SELECT ?1, ?2 || ':render', ?6 FROM prior WHERE ?6 > 0 AND prior.pool + ?4 <= ?5
     ON CONFLICT (tenant_id, day) DO UPDATE
     SET weight = usage_daily.weight + excluded.weight
-    WHERE (SELECT COALESCE(SUM(weight), 0) FROM usage_daily
-           WHERE tenant_id = ?1 AND (day = ?4 OR day = ?4 || ':render')) + excluded.weight <= ?5
-    RETURNING (SELECT COALESCE(SUM(weight), 0) FROM usage_daily
-               WHERE tenant_id = ?1 AND (day = ?4 OR day = ?4 || ':render')) AS used
+    RETURNING (SELECT pool FROM prior) + ?4 AS used
   `,
   /**
    * Top the bucket up by the elapsed time and take the weight, or take nothing.

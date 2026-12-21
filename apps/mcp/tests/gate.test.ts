@@ -805,6 +805,52 @@ describe('a batch is charged per tool call', () => {
     expect(calls).toHaveLength(0);
     expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(0);
   });
+
+  it('issue #226: a batch whose last entry would overflow the cap leaves the day untouched', async () => {
+    await seedTenant({ credential: 'plain', writesOptIn: true });
+    const now = clockAtNoon();
+    const repo = new TenantsRepository(db);
+    // One render's worth of room left: a loop over the entries would charge the
+    // two reads and then refuse the render, keeping the reads spent for a request
+    // that ran nothing.
+    await repo.incrementUsage(TENANT_A, USAGE_DAILY_CAP - USAGE_RENDER_WEIGHT, now, 'render');
+    stubFetch(() => {
+      throw new Error('a capped batch must not reach Zotero or the renderer');
+    });
+
+    const response = await run(batch(['zotero_search', 'zotero_search', 'zotero_pdf_pages']));
+
+    expect(response.status).toBe(429);
+    expect(((await response.json()) as { code?: string }).code).toBe('daily_cap');
+    expect(await repo.getUsage(TENANT_A, now, 'read')).toBe(0);
+    expect(await repo.getUsage(TENANT_A, now, 'render')).toBe(USAGE_DAILY_CAP - USAGE_RENDER_WEIGHT);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('issue #226: a refused batch leaves the pacing bucket exactly as it was', async () => {
+    await seedTenant({ credential: 'plain', writesOptIn: true });
+    const now = clockAtNoon();
+    // Twenty tokens left: a loop would spend them on the render and then refuse
+    // the read, leaving the render's tokens drawn for a request that ran nothing.
+    await db
+      .prepare('INSERT INTO usage_rate (tenant_id, tokens, updated_at) VALUES (?, 20, ?)')
+      .bind(TENANT_A, now.getTime())
+      .run();
+    stubFetch(() => {
+      throw new Error('a paced batch must not reach Zotero or the renderer');
+    });
+
+    const response = await run(batch(['zotero_pdf_pages', 'zotero_search']));
+
+    expect(response.status).toBe(429);
+    expect(((await response.json()) as { code?: string }).code).toBe('rate_limit');
+    const stored = await db
+      .prepare('SELECT tokens, updated_at FROM usage_rate WHERE tenant_id = ?')
+      .bind(TENANT_A)
+      .first<{ tokens: number; updated_at: number }>();
+    expect(stored).toEqual({ tokens: 20, updated_at: now.getTime() });
+    expect(calls).toHaveLength(0);
+  });
 });
 
 describe('the mode flag', () => {

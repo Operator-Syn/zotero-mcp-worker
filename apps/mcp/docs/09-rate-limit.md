@@ -25,31 +25,37 @@ second one.
 
 1. the render slot, for a render only (a queue wait answers before pacing, so a
    retry against a busy renderer does not cost the tenant twenty tokens);
-2. `consumeRate(env.DB, tenant.id, kind, now)`, once for every `tools/call` in
-   the request, each at its own kind — this page;
-3. `consumeUsage(...)`, once for every `tools/call` in the request — the daily
-   charge;
+2. `consumeRate(env.DB, tenant.id, kinds, now)`, once for the request, at the
+   sum of its calls' weights — this page;
+3. `consumeUsage(env.DB, tenant.id, kinds, now, limits)`, once for the request,
+   at the same total — the daily charge;
 4. `tenantReach`, then dispatch.
 
-The charge is per tool call, not per HTTP request (issue #215). A JSON-RPC batch
-dispatches every entry one after another, so a batch of three renders costs 60
-read-equivalents and three draws on the bucket, never one. A batch longer than
-`MAX_BATCH` (20, in `src/mcp.ts`) is refused with `400` and `-32600` before any
-entry runs, and the gate does not charge it. The render slot stays one per
-request: a batch's entries run in sequence, so it holds the renderer once at a
-time. A burst refused part-way through a batch has spent bucket tokens for the
-calls before the refusal, which refill, and no daily budget; a daily cap that
-refuses part-way has charged the calls before it, though none of them ran. Both
-losses are bounded by `MAX_BATCH` and are the price of the core charge functions
-taking one kind at a time. The pricing constants and the cap
-of four renders per tenant are unchanged.
+The charge is per tool call, not per HTTP request (issue #215), and it is priced
+in one statement (issue #226): a JSON-RPC batch dispatches every entry one after
+another, so a batch of three renders costs 60 read-equivalents and one draw of 60
+on the bucket, never one. A batch longer than `MAX_BATCH` (20, in `src/mcp.ts`)
+is refused with `400` and `-32600` before any entry runs, and the gate does not
+charge it. The render slot stays one per request: a batch's entries run in
+sequence, so it holds the renderer once at a time.
+
+Because the whole batch is one weight in one statement, a refusal moves nothing:
+a batch the daily cap cannot cover leaves both counter rows exactly where they
+were, and a batch the bucket cannot cover leaves its tokens and instant exactly
+where they were. The calls before the refused entry are not charged. A batch
+heavier than the whole bucket — more than 120 read-equivalents unboosted, six
+renders — can never fit a single draw and is refused `rate_limit` outright; a
+client that large has to split it. The pricing constants and the cap of four
+renders per tenant are unchanged.
 
 Pacing comes before the daily charge deliberately: a request refused here has
 spent no budget. That is the whole point. `apps/mcp/tests/gate.test.ts` asserts
 it directly — a paced request leaves `getUsage` at zero.
 
 Both charges share `USAGE_WEIGHTS`: a render costs 20 read-equivalents, every
-other admitted call costs 1.
+other admitted call costs 1. `consumeUsage` and `consumeRate` each accept one
+kind or the batch's array of kinds and sum the weights themselves, so the gate
+passes `kinds` once.
 
 ## The bucket
 

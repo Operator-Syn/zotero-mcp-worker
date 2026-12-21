@@ -39,7 +39,6 @@ import {
   type RateRefused,
   type Tenant,
   TenantsRepository,
-  type UsageAllowed,
   type UsageKind,
   type UsageRefused,
 } from '@zmcp/core';
@@ -513,24 +512,19 @@ async function continueWithTenant(
     // One clock reading for both checks, and the boost is decided against it.
     const now = new Date();
     const limits = effectiveLimits(tenant.boostUntil, now);
-    // Every call is paced before any is charged to the day, so a burst stopped
-    // part-way has spent bucket tokens (which refill) and no daily budget.
-    for (const callKind of kinds) {
-      const pace = await consumeRate(env.DB, tenant.id, callKind, now, limits.rateBurst, limits.rateRefillPerSecond);
-      if (!pace.allowed) return { ok: false, response: rateRefused(pace) };
-    }
+    // One statement prices the whole batch, at the sum of its entries' weights:
+    // a refusal moves nothing — no daily unit spent, no bucket token drawn — so
+    // a batch refused part-way through can no longer charge the calls before
+    // the refusal.
+    const pace = await consumeRate(env.DB, tenant.id, kinds, now, limits.rateBurst, limits.rateRefillPerSecond);
+    if (!pace.allowed) return { ok: false, response: rateRefused(pace) };
 
     // Consume the tenant's daily budget before any Zotero or renderer request:
-    // one charge per tool call in the admitted request, a render charged at the
-    // render weight and everything else one read. A refusal therefore reaches
-    // neither upstream, and the tool handler never charges again.
-    let decision: UsageAllowed | undefined;
-    for (const callKind of kinds) {
-      const outcome = await consumeUsage(env.DB, tenant.id, callKind, now, limits);
-      if (!outcome.allowed) return { ok: false, response: capRefused(outcome) };
-      decision = outcome;
-    }
-    if (decision === undefined) throw new Error('continueWithTenant: a charged request had no tool call');
+    // one charge for the admitted request, a render at the render weight and
+    // everything else one read. A refusal therefore reaches neither upstream,
+    // and the tool handler never charges again.
+    const decision = await consumeUsage(env.DB, tenant.id, kinds, now, limits);
+    if (!decision.allowed) return { ok: false, response: capRefused(decision) };
 
     try {
       access.reach = await tenantReach(access, request.signal);

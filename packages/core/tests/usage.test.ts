@@ -291,6 +291,135 @@ describe('one pooled daily budget', () => {
   });
 });
 
+describe('a batch is priced in one statement', () => {
+  const NOW = new Date('2026-12-19T12:00:00.000Z');
+  /** Room for exactly one read and one render: 1 + 20. */
+  const POOL = { ...BASE_LIMITS, dailyCap: USAGE_READ_WEIGHT + USAGE_RENDER_WEIGHT };
+  const ROOMY = { ...BASE_LIMITS, dailyCap: 100 };
+
+  beforeEach(async () => {
+    await dropSchema();
+    await applySchema();
+    await seedTenant(repository(), TENANT_A);
+    await seedTenant(repository(), TENANT_B);
+  });
+
+  async function rows(tenantId: string): Promise<{ day: string; weight: number }[]> {
+    const result = await db
+      .prepare('SELECT day, weight FROM usage_daily WHERE tenant_id = ? ORDER BY day')
+      .bind(tenantId)
+      .all<{ day: string; weight: number }>();
+    return result.results;
+  }
+
+  async function bucket(tenantId: string): Promise<{ tokens: number; updated_at: number } | null> {
+    return db
+      .prepare('SELECT tokens, updated_at FROM usage_rate WHERE tenant_id = ?')
+      .bind(tenantId)
+      .first<{ tokens: number; updated_at: number }>();
+  }
+
+  it('issue #226: a batch whose last entry would overflow the cap leaves the rows byte-identical', async () => {
+    // One read already spent, so the pool is one short of a full render: a loop
+    // over the entries would charge the render and then be refused on the read,
+    // leaving the render charged although nothing ran. The batch is priced as a
+    // whole (1 + 20 = 21, pool 1, cap 21 -> 22 > 21) and moves nothing.
+    await repository().incrementUsage(TENANT_A, USAGE_READ_WEIGHT, NOW);
+    const before = await rows(TENANT_A);
+
+    const decision = await consumeUsage(db, TENANT_A, ['render', 'read'], NOW, POOL);
+
+    expect(decision).toMatchObject({
+      allowed: false,
+      kind: 'render',
+      weight: USAGE_RENDER_WEIGHT + USAGE_READ_WEIGHT,
+      limit: POOL.dailyCap,
+      resetAt: '2026-12-20T00:00:00.000Z',
+    });
+    await expect(rows(TENANT_A)).resolves.toEqual(before);
+  });
+
+  it('a batch that fits charges the exact sum and reports the pooled used', async () => {
+    const decision = await consumeUsage(db, TENANT_A, ['read', 'render'], NOW, POOL);
+
+    expect(decision).toMatchObject({
+      allowed: true,
+      kind: 'render',
+      used: USAGE_READ_WEIGHT + USAGE_RENDER_WEIGHT,
+      limit: POOL.dailyCap,
+    });
+    const spent = await usageToday(db, TENANT_A, NOW);
+    expect(spent).toEqual({ readCalls: USAGE_READ_WEIGHT, renderUnits: USAGE_RENDER_WEIGHT });
+    await expect(rows(TENANT_A)).resolves.toEqual([
+      { day: '2026-12-19', weight: USAGE_READ_WEIGHT },
+      { day: '2026-12-19:render', weight: USAGE_RENDER_WEIGHT },
+    ]);
+  });
+
+  it('a mixed batch writes both rows; a read-only batch writes only the read row', async () => {
+    await expect(consumeUsage(db, TENANT_A, ['read', 'read', 'read'], NOW, ROOMY)).resolves.toMatchObject({
+      allowed: true,
+      kind: 'read',
+      used: 3,
+    });
+    await expect(rows(TENANT_A)).resolves.toEqual([{ day: '2026-12-19', weight: 3 }]);
+
+    await expect(consumeUsage(db, TENANT_B, ['render', 'render', 'read'], NOW, ROOMY)).resolves.toMatchObject({
+      allowed: true,
+      kind: 'render',
+      used: 2 * USAGE_RENDER_WEIGHT + USAGE_READ_WEIGHT,
+    });
+    await expect(rows(TENANT_B)).resolves.toEqual([
+      { day: '2026-12-19', weight: 1 },
+      { day: '2026-12-19:render', weight: 2 * USAGE_RENDER_WEIGHT },
+    ]);
+  });
+
+  it('consumeRate takes a batch total in one draw', async () => {
+    await expect(consumeRate(db, TENANT_A, ['read', 'render', 'read'], NOW)).resolves.toMatchObject({
+      allowed: true,
+      kind: 'render',
+      weight: USAGE_RENDER_WEIGHT + 2 * USAGE_READ_WEIGHT,
+      tokens: RATE_BURST - USAGE_RENDER_WEIGHT - 2 * USAGE_READ_WEIGHT,
+      burst: RATE_BURST,
+    });
+    await expect(bucket(TENANT_A)).resolves.toMatchObject({
+      tokens: RATE_BURST - USAGE_RENDER_WEIGHT - 2 * USAGE_READ_WEIGHT,
+      updated_at: NOW.getTime(),
+    });
+  });
+
+  it('a refused batch leaves the pacing bucket exactly as it was, with no partial draw', async () => {
+    await db
+      .prepare('INSERT INTO usage_rate (tenant_id, tokens, updated_at) VALUES (?, 20, ?)')
+      .bind(TENANT_A, NOW.getTime())
+      .run();
+    const before = await bucket(TENANT_A);
+
+    await expect(consumeRate(db, TENANT_A, ['render', 'read'], NOW)).resolves.toMatchObject({
+      allowed: false,
+      kind: 'render',
+      weight: USAGE_RENDER_WEIGHT + USAGE_READ_WEIGHT,
+      tokens: 20,
+      retryAfterSeconds: USAGE_RENDER_WEIGHT + USAGE_READ_WEIGHT - 20,
+    });
+    await expect(bucket(TENANT_A)).resolves.toEqual(before);
+  });
+
+  it('a batch heavier than the whole bucket is refused and writes no bucket row', async () => {
+    const batch = Array.from({ length: 7 }, () => 'render' as const);
+
+    await expect(consumeRate(db, TENANT_A, batch, NOW)).resolves.toMatchObject({
+      allowed: false,
+      kind: 'render',
+      weight: 7 * USAGE_RENDER_WEIGHT,
+      tokens: RATE_BURST,
+      burst: RATE_BURST,
+    });
+    await expect(bucket(TENANT_A)).resolves.toBeNull();
+  });
+});
+
 describe('the approved caps', () => {
   // Every other test charges against USAGE_DAILY_CAP itself, so all of them stay green whatever
   // that constant becomes. These are the plan's numbers, pinned as literals: 10,000 reads and 500
