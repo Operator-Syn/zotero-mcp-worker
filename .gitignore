@@ -14,6 +14,10 @@ dist/
 .env*
 !.env.example
 
+# Session claims (.work/<task>/STATE.md): internal notes, never committed. The local
+# .git/info/exclude has kept them out so far, but that file is not inherited by any clone.
+.work/
+
 # The page renderer's shared secret (apps/render/compose.yaml reads it as an
 # env_file). Only the example is tracked.
 .render-token

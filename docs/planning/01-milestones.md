@@ -360,6 +360,69 @@ payment, a tool call), and **nothing is sent to an address that was not given by
 that purpose** — the address on `accounts.email` comes from Google sign-in, and using it for
 marketing is a different consent from using it for a receipt.
 
+## M8 — A customer can see their own money · opened 2026-12-21
+
+**Opened because the money path tells the customer nothing they can look up.** A donation appears once,
+as a sentence about the boost; after that the only record of what somebody paid is PayPal's own
+dashboard and an operator's query. Somebody who gave a month ago, or twice in a month, or who wants to
+know whether their payment cleared, has to ask a person.
+
+**What exists to answer from.** `donation_invoices` — one row per invoice per tenant, the amount as an
+exact decimal string, and a `status` that #164 makes true. `donation_events` — every delivery PayPal
+sent and what came of it (`granted`, `refused:*`, `ignored:*`), which is the evidence a payment was
+seen. `tenants.boost_until` — the only record of what the money bought. `audit_events` — the operator's
+own record, which the customer never reads, and that is the whole reason the statement needs its own
+route: a customer-facing page reading the audit is how an internal note leaks. And #154's codes, when
+they land, are money too and belong in the same list.
+
+**The four questions it answers.** What did I pay? When? Did it clear? What did it buy me?
+
+**The rules it inherits rather than invents.**
+
+- **The tenant comes from the session.** `AUTH.validateConnectSession`, never a query string, a body or
+  a header. This is the one route in the product that returns money, so a caller must not be able to
+  name another tenant.
+- **The server's words.** A status is a word the route answers from a closed list; the page maps each
+  one to a sentence and has a neutral one for a status it has never seen.
+- **Currency lives on the row, and nothing sums across currencies** (#161). A count of donations is
+  fine; a total has to name its currency.
+- **Days come from `BOOST_DURATION_DAYS`,** never a literal, so the statement and `recordBoost` cannot
+  disagree about what a donation bought.
+- **No library contents.** Money and days. A statement is not a second copy of the customer's data.
+- **A refund is recorded, and it shortens nothing** (M6). The statement says so in words rather than
+  leaving a gap a customer has to interpret.
+- **A statement is not a receipt.** The receipt is one payment, complete and keepable (#170, and #137
+  for the emailed one). This is the history.
+- **It survives the credential.** Disconnecting removes the key, the copies and the tokens; a payment
+  record is not a credential and outlives it (#172).
+
+**Slices, in order.**
+
+| Issue | What it delivers                                      | Waits on   |
+| ----- | ----------------------------------------------------- | ---------- |
+| #161  | The currency on every stored amount                   | —          |
+| #164  | `paid` means paid, in the grant's batch               | —          |
+| #166  | `paid_at`, and a refund state the page can read       | #161, #164 |
+| #168  | `GET /connect/payments`: the customer's own list      | #166       |
+| #169  | The statement page, reached from the allowance drawer | #168       |
+| #170  | One transaction in full: the receipt                  | #166, #168 |
+| #171  | A redeemed code appears in the same history           | #154       |
+| #172  | What the history says after the key is gone           | #168       |
+
+**The shape that has to hold.** One list, newest first, one row per payment, each naming its amount,
+its currency, its status and the days it added. Nothing that looks like a balance: donations buy time,
+not credit, and a running total invites a customer to think of it as money on account.
+
+**Deliberately not built.** A wallet or a credit balance, because donations buy thirty days and there
+is nothing to hold. PDF invoices, because PayPal issues the invoice and a second document from this
+product would eventually disagree with it. Cross-currency totals. Operator analytics — that is #25's
+audit, which answers a different question for a different reader. And a per-item breakdown of what the
+allowance was spent on: that is usage, and the page already shows it.
+
+**Done when** a customer with two donations, one of them refunded, and one redeemed code opens the
+statement and can read every line without asking anybody — and the page has never shown them another
+tenant's money, a payment that is not theirs, or a single library title.
+
 ## Deliberately not built
 
 - A web dashboard. The v1 surface is one Connect page plus the processor's own checkout.
