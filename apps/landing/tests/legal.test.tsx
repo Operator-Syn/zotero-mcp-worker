@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -145,6 +146,40 @@ describe('the privacy policy states what the code stores', () => {
     expect(read('packages/core/src/crypto.ts')).toMatch(/\[domain, tenantId, keyVersion\]|tenantId/);
   });
 
+  it('says the permissions Zotero reported are kept beside the key, in the column the schema and the connect route write', () => {
+    expect(read('packages/core/migrations/0005_credential_permissions.sql')).toContain(
+      'ALTER TABLE zotero_credentials ADD COLUMN permissions TEXT',
+    );
+    expect(read('packages/core/src/tenants.ts')).toMatch(/UPDATE zotero_credentials\s+SET permissions = \?/);
+    expect(read('apps/mcp/src/connect.ts')).toMatch(
+      /SQL\.setCredentialPermissions\)\.bind\(JSON\.stringify\(permissions\)/,
+    );
+    expect(privacy).toContain('the permissions Zotero reported for the key when you added it');
+    expect(privacy).toContain('what it can read and write');
+    // Only the live check is denied, and the old blanket denial is gone.
+    expect(privacy).toContain('That live check is not stored.');
+    expect(privacy).not.toContain('That answer is not stored');
+    // Disconnect deletes the whole row, so the permissions go with the key.
+    expect(read('apps/mcp/src/connect.ts')).toContain('DELETE FROM zotero_credentials WHERE tenant_id = ?');
+    expect(privacy).toContain('disconnecting deletes them with it');
+  });
+
+  it('says what is sent to PayPal, which is what the invoice payload carries', () => {
+    const donations = read('packages/core/src/donations.ts');
+    const payload = donations.slice(donations.indexOf('export function donationInvoice'));
+    // The email goes in as the recipient's billing address, the tenant id as the reference and the memo.
+    expect(payload).toContain('primary_recipients: [{ billing_info: { email_address: input.email } }]');
+    expect(payload).toMatch(/const reference = `\$\{TENANT_REFERENCE_PREFIX\}\$\{input\.tenantId\}`/);
+    expect(payload).toMatch(/reference,\s+memo: reference,/);
+    // The email is the account's, and PayPal is asked to send the invoice to the recipient.
+    expect(read('apps/mcp/src/connect.ts')).toContain('SELECT email FROM accounts WHERE id = ?');
+    expect(read('apps/mcp/src/paypal.ts')).toContain('send_to_recipient: true');
+    expect(privacy).toContain(
+      'we send PayPal the email address you signed in with and an internal connection identifier',
+    );
+    expect(privacy).toContain('PayPal emails the invoice to that address');
+  });
+
   it('runs the gate before every deploy, by hand or from CI', () => {
     expect(read('apps/landing/package.json')).toMatch(
       /"deploy":\s*"bun scripts\/legalReady\.ts && vite build && wrangler deploy"/,
@@ -201,9 +236,39 @@ describe('the terms promise only what the product does', () => {
 
 describe('both pages', () => {
   it('carry the date the text last changed, spelled the same on both', () => {
-    expect(longDate('2026-12-20')).toBe('20 December 2026');
+    expect(longDate('2026-12-21')).toBe('21 December 2026');
     expect(privacy).toContain(`Last updated ${longDate(LAST_UPDATED)}`);
     expect(terms).toContain(`Last updated ${longDate(LAST_UPDATED)}`);
+  });
+
+  // The pages promise the date changes when the text does. Git knows when the text changed, so the test asks it. A
+  // shallow clone (CI's default checkout) gives every file the one commit's date, which proves nothing, so it skips.
+  const gitIn = (...args: string[]) =>
+    execFileSync('git', args, { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' }).trim();
+  const history = (() => {
+    try {
+      return gitIn('rev-parse', '--is-shallow-repository') === 'false';
+    } catch {
+      return false;
+    }
+  })();
+  const sources = [
+    'apps/landing/src/components/PrivacyPolicy.tsx',
+    'apps/landing/src/components/TermsOfService.tsx',
+    'apps/landing/src/content/legal.ts',
+  ];
+
+  it.skipIf(!history).each(sources)('have no commit later than LAST_UPDATED: %s', (file) => {
+    const committed = gitIn('log', '-1', '--format=%ad', '--date=short', '--', `../../${file}`);
+    // An uncommitted or untracked file has no date yet; the commit that adds it is checked once it exists.
+    if (committed === '') return;
+    expect(committed <= LAST_UPDATED, `${file} last changed ${committed}, after LAST_UPDATED ${LAST_UPDATED}`).toBe(
+      true,
+    );
+  });
+
+  it.skipIf(history)('cannot check LAST_UPDATED against commit dates without full git history', () => {
+    console.warn('legal date check skipped: git history is shallow or unavailable');
   });
 
   it('link to each other and back to the page, as plain anchors that work without script', () => {
