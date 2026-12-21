@@ -70,10 +70,10 @@ when the value starts with `eisora-tenant:` - a reference written for another pu
 not a tenant. **PayPal's v2 invoice has no `custom_id` field.** The create call accepts
 one and silently discards it, so an invoice named that way arrives with nothing to
 identify the tenant: this was measured against a real sandbox invoice, which came back
-`ignored:missing_tenant_reference` with the money taken. The sending side is
-`scripts/donate.mjs`, which builds both fields through `donationInvoice` in
-`packages/core/src/donations.ts`; a bare `custom_id` is still accepted when a resource
-carries one, and nothing writes one.
+`ignored:missing_tenant_reference` with the money taken. `invoiceTenantId` in
+`packages/core/src/donations.ts` reads only those two fields; `custom_id` is not
+consulted, and nothing writes one. The sending side is `scripts/donate.mjs`, which builds
+both fields through `donationInvoice` in `packages/core/src/donations.ts`.
 
 An unknown tenant, a reference naming no tenant, a partial or pending payment, and an
 unhandled event type are recorded in `donation_events` as `refused:<reason>` or
@@ -180,11 +180,29 @@ failure, so no payer URL is `502`. Any PayPal failure is `502` with
 `{"error": "paypal_unavailable"}`, and PayPal's `debug_id` is logged — never the token, never the
 response body.
 
-The send is recorded in `donation_invoices` (migration `0011`) **after** PayPal confirms it. A
-crash between the two leaves an invoice the payer received and no row — never a row for an
-invoice PayPal never made. If the tenant already has a `pending` row with the same amount
-created within `DONATION_RESUME_WINDOW_MS` (15 minutes), the route reads that invoice back and
-answers it with `reused: true` instead of creating another, so a double-click is one invoice.
+The route resumes before it creates. If the tenant already has a `pending` row with the same
+amount created within `DONATION_RESUME_WINDOW_MS` (15 minutes), it reads that invoice back and
+answers it with `reused: true` instead of creating another, so a double-click is one invoice; that
+resume charges the bucket nothing. A row whose id starts with `reserve:` is an invoice still being
+created, not one to read back, so a second click that meets one is `429` with `Retry-After: 2`.
+
+A **new** invoice is paced and capped before PayPal is called. It costs one charge from the
+tenant's own rate bucket (`consumeRate`, with `effectiveLimits`, before PayPal is called); a
+refusal is `429` with `Retry-After` set to the bucket's wait. It also needs a place in the tenant's
+pending set: `DONATION_RESERVE` inserts a row with a `reserve:` id only while the tenant holds
+fewer than `DONATION_PENDING_LIMIT` (5) `pending` invoices whose `expires_at` is still ahead, so
+the count and the insert are one statement and two requests cannot both take the last place. A
+refusal is `429` whose `Retry-After` is the wait until the oldest `pending` invoice lapses, since
+paying one frees a place sooner. Both refusals reach neither PayPal nor the tenant's address.
+
+The place is taken before the invoice exists and renamed, not replaced, once the send is
+confirmed: `DONATION_FINALIZE` updates the `reserve:` row to PayPal's invoice id, so the pending
+count never dips between the two; the recorded row names its invoice only after the send is
+confirmed. A failed attempt gives its place back (`DONATION_RELEASE` deletes the reserved row)
+when the row was never renamed; a row that did become the invoice's keeps it, because the payer's
+invoice exists. A crash before either leaves an orphan: a `pending` `reserve:` row holding a place
+until its `expires_at` passes, counted against `DONATION_PENDING_LIMIT`, refused a read-back as
+above, and filtered out of the payment history.
 
 This route grants nothing. The boost is still extended only by `POST /paypal/webhook` when a
 fully paid invoice arrives.
@@ -244,12 +262,12 @@ created ──send confirmed──▶ pending ──paid delivery─────
                               └──expired and PayPal cancelled it──▶ cancelled
 ```
 
-| Move                    | Writer                                                         | Guard                                      |
-| ----------------------- | -------------------------------------------------------------- | ------------------------------------------ |
-| created → `pending`     | `POST /connect/donate`, after PayPal confirms the send         | duplicate id is a conflict                 |
-| `pending` → `paid`      | `POST /paypal/webhook`, batched with the grant                 | `status = 'pending'`                       |
-| `paid` → `reversed`     | `POST /paypal/webhook`, `INVOICING.INVOICE.REFUNDED`           | `status = 'paid'`                          |
-| `pending` → `cancelled` | the 15-minute sweep (`scheduled`), only after PayPal cancelled | `status = 'pending' AND expires_at <= now` |
+| Move                    | Writer                                                                             | Guard                                      |
+| ----------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------ |
+| created → `pending`     | `POST /connect/donate`: reserved before the send, renamed after PayPal confirms it | duplicate id is a conflict                 |
+| `pending` → `paid`      | `POST /paypal/webhook`, batched with the grant                                     | `status = 'pending'`                       |
+| `paid` → `reversed`     | `POST /paypal/webhook`, `INVOICING.INVOICE.REFUNDED`                               | `status = 'paid'`                          |
+| `pending` → `cancelled` | the 15-minute sweep (`scheduled`), only after PayPal cancelled                     | `status = 'pending' AND expires_at <= now` |
 
 `paid`, `reversed` and `cancelled` are final. `cancelled` means one thing: **expired unpaid**. It
 bought no days, and the statement says "Expired unpaid." with `days: 0`.
