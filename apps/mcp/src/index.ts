@@ -18,7 +18,7 @@ import {
   OAuthResourceServer,
   type OAuthResourceTokenValidation,
 } from '@cloudflare/workers-oauth-provider';
-import { usageDay, usageNotice } from '@zmcp/core';
+import { boostNotice, usageDay, usageNotice } from '@zmcp/core';
 import { handleConnect } from './connect';
 import { handleDonationWebhook } from './donations';
 import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
@@ -129,12 +129,17 @@ function noticeTarget(payload: unknown): ResultBlock | null {
 }
 
 /**
- * The usage sentence rides the result that succeeded, as its own paragraph at
- * the end of the first text block. It is written after the tool ran, because
- * the write is the announcement and a refused or failed call must not spend
- * it. A failed write is logged and the call goes out unchanged.
+ * One notice rides the result that succeeded, as its own paragraph at the end of
+ * the first text block: a boost that is running out if it has anything new to
+ * say, otherwise the allowance threshold the charge crossed. One sentence, never
+ * two — the family that did not speak records nothing, so it speaks on the next
+ * call instead of crowding this one.
+ *
+ * It is written after the tool ran, because the write is the announcement and a
+ * refused or failed call must not spend it. A failed write is logged and the
+ * call goes out unchanged.
  */
-async function appendUsageNotice(
+async function appendNotices(
   response: Response,
   gate: Extract<GateOutcome, { ok: true }>,
   env: Env,
@@ -145,19 +150,25 @@ async function appendUsageNotice(
     const payload: unknown = await response.clone().json();
     const block = noticeTarget(payload);
     if (block === null) return response;
-    const sentence = await usageNotice(env.DB, {
-      tenantId: charge.tenantId,
-      day: usageDay(charge.now),
-      used: charge.used,
-      limit: charge.limit,
-      resetAt: charge.resetAt,
-      now: charge.now,
-    });
+    const sentence =
+      (await boostNotice(env.DB, {
+        tenantId: charge.tenantId,
+        boostUntil: gate.boostUntil ?? null,
+        now: charge.now,
+      })) ??
+      (await usageNotice(env.DB, {
+        tenantId: charge.tenantId,
+        day: usageDay(charge.now),
+        used: charge.used,
+        limit: charge.limit,
+        resetAt: charge.resetAt,
+        now: charge.now,
+      }));
     if (sentence === null) return response;
     block.text = `${block.text}\n\n${sentence}`;
     return Response.json(payload, { status: response.status });
   } catch (failure) {
-    console.error('usage notice: could not announce, the result goes out without it', failure);
+    console.error('notice: could not announce, the result goes out without it', failure);
     return response;
   }
 }
@@ -169,7 +180,7 @@ async function dispatchTenantPost(
   gate: Extract<GateOutcome, { ok: true }>,
 ): Promise<Response> {
   const response = await respondWithLease(gate, () => handleMcpPost(request, env, gate.access));
-  return appendUsageNotice(response, gate, env);
+  return appendNotices(response, gate, env);
 }
 
 /**

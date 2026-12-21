@@ -73,6 +73,14 @@ allowance. Calls are refused until 2026-12-20T00:00:00.000Z.` Each threshold spe
 and a call that jumps several at once speaks only the most urgent. The mechanism and its reasoning
 are in `packages/core/docs/06-notices.md`.
 
+The result can also carry a sentence about a donation instead of the allowance: with a live boost,
+the call that reaches its last week, then its last three days, then its last day appends
+`Your donor boost ends on 2026-12-26. Limits return to the base rate after that.` once per window per
+boost (issue #109). The boost is asked first, so the two can never both speak on one call: the
+allowance threshold that did not get the sentence records nothing and speaks on the next call. The
+date is UTC, because the server has no visitor zone; the dashboard's own line (`docs/11-usage-display.md`
+below, and `apps/dashboard/AGENTS.md`) carries the local date and the day count.
+
 The sentence is added to the result that succeeded and to nothing else. A refusal (`429`), a gate
 `403` (no key, wrong scope), a gate `502`, a result with `isError: true`, `initialize`,
 `tools/list`, `ping` and the operator's shared token carry none, and `resultType` and every other

@@ -51,7 +51,10 @@ async function searched(): Promise<{ text: string; notice: string | null }> {
   expect(outcome.isError).toBe(false);
   const at = outcome.text.lastIndexOf('\n\n');
   const tail = at === -1 ? '' : outcome.text.slice(at + 2);
-  const isNotice = tail.startsWith('You have used') || tail.startsWith('That used the last');
+  const isNotice =
+    tail.startsWith('You have used') ||
+    tail.startsWith('That used the last') ||
+    tail.startsWith('Your donor boost ends on');
   return { text: outcome.text, notice: isNotice ? tail : null };
 }
 
@@ -184,7 +187,7 @@ describe('usage notice on a successful tool call', () => {
       const outcome = await toolOutcome(await search());
 
       expect(outcome).toEqual({ isError: false, text: baseline });
-      expect(logged.lines.some((line) => line.startsWith('usage notice:'))).toBe(true);
+      expect(logged.lines.some((line) => line.startsWith('notice:'))).toBe(true);
     } finally {
       logged.restore();
     }
@@ -254,5 +257,59 @@ describe('no sentence on anything but the success', () => {
     const outcome = await toolOutcome(await runTool('zotero_search', {}, OPERATOR_TOKEN, operator));
 
     expect(outcome.text).not.toContain("today's allowance");
+  });
+});
+
+/**
+ * The boost half of #109 at the Worker: the sentence is the end date, it rides
+ * the call that succeeded, and two families crossing at once still spend one
+ * sentence. `boost_until` is written straight into the row, because the grant
+ * itself is `donations.test.ts`.
+ */
+describe('a donated boost', () => {
+  const WEEK = 7 * 86_400_000;
+  const ENDS = DAY_ONE.getTime() + WEEK;
+
+  function boost(instant: number): Promise<unknown> {
+    return db().prepare('UPDATE tenants SET boost_until = ? WHERE id = ?').bind(instant, TENANT.id).run();
+  }
+
+  it('carries the end date once, on the call that reaches the last week', async () => {
+    await seed(TENANT);
+    stubWorld([TENANT], { library: () => Response.json(ITEMS) });
+    await boost(ENDS);
+
+    expect((await searched()).notice).toBe(
+      'Your donor boost ends on 2026-12-26. Limits return to the base rate after that.',
+    );
+    expect((await searched()).notice).toBeNull();
+    expect(await noticeRows()).toEqual([WEEK]);
+  });
+
+  it('says nothing about a boost that has already ended', async () => {
+    await seed(TENANT);
+    stubWorld([TENANT], { library: () => Response.json(ITEMS) });
+    await boost(DAY_ONE.getTime() - 86_400_000);
+
+    expect((await searched()).notice).toBeNull();
+    expect(await noticeRows()).toEqual([]);
+  });
+
+  it('spends one sentence when a boost and an allowance threshold cross on the same call', async () => {
+    await seed(TENANT);
+    stubWorld([TENANT], { library: () => Response.json(ITEMS) });
+    // A live boost doubles the cap, so half of it is 10,000, not 5,000: the pool
+    // is parked one read below that, which is also how this case would catch a
+    // notice computed against the base limit instead of the boosted one.
+    await repo().incrementUsage(TENANT.id, 9_999, DAY_ONE);
+    await boost(DAY_ONE.getTime() + 3_600_000);
+
+    // The boost is further along, so it speaks and the allowance records nothing.
+    const first = await searched();
+    expect(first.notice).toMatch(/^Your donor boost ends on 2026-12-19\./u);
+    const second = await searched();
+    expect(second.notice).toMatch(/^You have used 50% of today.s allowance/u);
+    // Three boost windows and the 50% row, each once.
+    expect(await noticeRows()).toEqual([WEEK, 3 * 86_400_000, 86_400_000, 50].sort((a, b) => a - b));
   });
 });
