@@ -4,9 +4,11 @@ import {
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
   DONATION_RESUME_WINDOW_MS,
+  RATE_BURST,
   TenantsRepository,
 } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DONATION_PENDING_LIMIT } from '../src/connect';
 import worker from '../src/index';
 import { db, resetSchema, TEST_ENV } from './helpers/isolation';
 
@@ -170,6 +172,13 @@ async function tenantOf(accountId: number): Promise<string> {
   return row.id;
 }
 
+/** The tenant row the route's own `ensureTenant` would make for this account, made before the first request. */
+async function tenantFor(accountId: number): Promise<string> {
+  const id = `acct_${accountId}`;
+  await new TenantsRepository(db()).createTenant({ id, accountId });
+  return id;
+}
+
 async function invoiceRows(): Promise<{ invoice_id: string; tenant_id: string; amount: string; status: string }[]> {
   const result = await db()
     .prepare('SELECT invoice_id, tenant_id, amount, status FROM donation_invoices ORDER BY created_at ASC')
@@ -179,6 +188,24 @@ async function invoiceRows(): Promise<{ invoice_id: string; tenant_id: string; a
 
 function createCalls(): PayPalCall[] {
   return paypal.calls.filter((call) => call.method === 'POST' && call.path === '/v2/invoicing/invoices');
+}
+
+/** The tenant's rate bucket balance, or null when nothing has charged it. */
+async function rateTokens(tenantId: string): Promise<number | null> {
+  const row = await db()
+    .prepare('SELECT tokens FROM usage_rate WHERE tenant_id = ?')
+    .bind(tenantId)
+    .first<{ tokens: number }>();
+  return row === null ? null : row.tokens;
+}
+
+/** How many places the tenant's pending set holds right now. */
+async function pendingCount(tenantId: string): Promise<number> {
+  const row = await db()
+    .prepare("SELECT COUNT(*) AS held FROM donation_invoices WHERE tenant_id = ? AND status = 'pending'")
+    .bind(tenantId)
+    .first<{ held: number }>();
+  return row?.held ?? 0;
 }
 
 async function donate(
@@ -406,6 +433,91 @@ describe('POST /connect/donate', () => {
     expect(sent.status).toBe(200);
     expect(await invoiceRows()).toHaveLength(1);
     expect(createCalls()).toHaveLength(2);
+  });
+
+  it('9: a new invoice is charged once against the tenant bucket; a resume is charged nothing (#206)', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const tenantId = await tenantFor(accountId);
+    expect(await rateTokens(tenantId)).toBeNull();
+
+    const first = await donate(LIVE_SESSION, { amount: '3.00' }, env);
+    expect(first.status).toBe(200);
+    const charged = await rateTokens(tenantId);
+    expect(charged).toBe(RATE_BURST - 1);
+
+    // A double-click inside the resume window reads the same invoice back, and
+    // the bucket is not touched: the charge is for a create, not for a request.
+    const resumed = (await (await donate(LIVE_SESSION, { amount: '3.00' }, env)).json()) as Record<string, unknown>;
+    expect(resumed).toMatchObject({ invoiceId: 'INV2-TEST-1', reused: true });
+    expect(await rateTokens(tenantId)).toBe(charged);
+
+    // A different amount is a different invoice, so it is a second create and a
+    // second charge — one token, not a burst.
+    const different = (await (await donate(LIVE_SESSION, { amount: '4.00' }, env)).json()) as Record<string, unknown>;
+    expect(different.reused).toBe(false);
+    const after = await rateTokens(tenantId);
+    expect(after).not.toBeNull();
+    expect(after ?? 0).toBeLessThan(charged ?? 0);
+    expect(after ?? 0).toBeGreaterThan((charged ?? 0) - 2);
+    expect(createCalls()).toHaveLength(2);
+  });
+
+  it('10: a tenant holding the pending limit is refused before PayPal sees a create (#206)', async () => {
+    expect(DONATION_PENDING_LIMIT).toBe(5);
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const tenantId = await tenantFor(accountId);
+
+    const amounts = ['2.00', '3.00', '4.00', '5.00', '6.00'];
+    expect(amounts).toHaveLength(DONATION_PENDING_LIMIT);
+    for (const amount of amounts) {
+      expect((await donate(LIVE_SESSION, { amount }, env)).status, amount).toBe(200);
+    }
+    expect(await pendingCount(tenantId)).toBe(DONATION_PENDING_LIMIT);
+
+    const calls = paypal.calls.length;
+    const refused = await donate(LIVE_SESSION, { amount: '7.00' }, env);
+
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ error: expect.stringContaining('unpaid donation invoices') });
+    // The wait is the soonest the oldest place lapses, and it is a real number of
+    // seconds, not a fixed one: the refusal comes from the row, not from a guess.
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+    // Nothing reached PayPal and the refusal reserved no place of its own.
+    expect(paypal.calls).toHaveLength(calls);
+    expect(await pendingCount(tenantId)).toBe(DONATION_PENDING_LIMIT);
+    expect(await invoiceRows()).toHaveLength(DONATION_PENDING_LIMIT);
+
+    // Paying one frees its place at once, which is what the refusal's sentence says.
+    await payInvoice('INV2-TEST-1', tenantId, '2.00');
+    const afterPaying = await donate(LIVE_SESSION, { amount: '7.00' }, env);
+    expect(afterPaying.status).toBe(200);
+    expect(await pendingCount(tenantId)).toBe(DONATION_PENDING_LIMIT);
+  });
+
+  it('11: a request that arrives while its invoice is being created is told to wait, not given a second one', async () => {
+    const accountId = await account();
+    const tenantId = await tenantFor(accountId);
+    const now = Date.now();
+    // The row a first request leaves behind between reserving a place and PayPal
+    // naming the invoice: a place held, no id to read back yet.
+    await db()
+      .prepare(
+        "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at) VALUES ('reserve:in-flight', ?, '9.00', 'USD', ?, ?)",
+      )
+      .bind(tenantId, now, now + DONATION_INVOICE_TTL_MS)
+      .run();
+
+    const response = await donate(LIVE_SESSION, { amount: '9.00' }, envFor({ accountId }));
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('retry-after')).toBe('2');
+    expect(createCalls()).toHaveLength(0);
+    // The second click is free, like any resume, and it did not take the first
+    // request's place.
+    expect(await rateTokens(tenantId)).toBeNull();
+    expect(await pendingCount(tenantId)).toBe(1);
   });
 });
 
