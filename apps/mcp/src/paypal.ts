@@ -128,10 +128,62 @@ export function recipientViewUrl(body: unknown): string | null {
 }
 
 /**
+ * One minted token per credential, held in module scope for its lifetime.
+ *
+ * An isolate serves many requests, so a token rebuilt on every call is a
+ * `client_credentials` POST somebody else pays for — and the donation webhook
+ * is unauthenticated until its signature check, which makes that mint a cost a
+ * stranger can force. The key carries the API base and the client id, so two
+ * envs in one isolate (sandbox beside live, or a test fixture beside both)
+ * never hand each other a token.
+ */
+const tokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+/** How long before its stated expiry a token stops being used. */
+const TOKEN_STALE_MARGIN_MS = 60_000;
+
+/**
+ * Lifetime assumed when the answer carries no usable `expires_in`. The
+ * documented answer always carries one (nine hours), so this is a guard rather
+ * than a path: it still bounds a token's reuse to one mint a minute instead of
+ * one a request, and never serves a token long past a lifetime nobody stated.
+ */
+const TOKEN_UNKNOWN_LIFETIME_MS = 60_000;
+
+function tokenCacheKey(env: Env): string {
+  return `${base(env)}\u0000${env.PAYPAL_CLIENT_ID}`;
+}
+
+/** The answer's `expires_in`, in seconds, as milliseconds of life. */
+function lifetimeMs(body: Record<string, unknown>): number {
+  const raw = body.expires_in;
+  const seconds = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : TOKEN_UNKNOWN_LIFETIME_MS;
+}
+
+/**
+ * Drop the cached token, so the next caller mints a fresh one. Called when
+ * PayPal answers a bearer with `401`: the token died before the expiry PayPal
+ * declared, and serving it until that expiry would refuse every delivery
+ * until the margin passed.
+ */
+export function forgetAccessToken(env: Env): void {
+  tokenCache.delete(tokenCacheKey(env));
+}
+
+/**
  * A client-credentials token. The request is form-encoded; PayPal rejects the
  * JSON body its reference implies with `400 invalid_client` (measured).
+ *
+ * The cached token is returned until it reaches its stated lifetime; a mint is
+ * the only thing that can fail here, and a failure to *write* the cache is
+ * logged rather than raised, because the token in hand is already valid.
  */
 export async function accessToken(env: Env): Promise<string> {
+  const key = tokenCacheKey(env);
+  const cached = tokenCache.get(key);
+  if (cached !== undefined && cached.expiresAt > Date.now()) return cached.token;
+
   const response = await request(`${base(env)}/v1/oauth2/token`, {
     method: 'POST',
     headers: {
@@ -146,7 +198,20 @@ export async function accessToken(env: Env): Promise<string> {
   if (typeof body.access_token !== 'string' || body.access_token === '') {
     throw new PayPalError('token response carried no access_token', response.status, null);
   }
-  return body.access_token;
+
+  const token = body.access_token;
+  try {
+    tokenCache.set(key, {
+      token,
+      expiresAt: Date.now() + Math.max(lifetimeMs(body) - TOKEN_STALE_MARGIN_MS, 0),
+    });
+  } catch (failure) {
+    // Bookkeeping, never the token: a cache we cannot write must not refuse a
+    // mint that already succeeded.
+    console.error('paypal: could not cache the access token', failure);
+    tokenCache.delete(key);
+  }
+  return token;
 }
 
 /**
