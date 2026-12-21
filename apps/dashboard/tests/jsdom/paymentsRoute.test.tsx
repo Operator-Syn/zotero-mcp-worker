@@ -80,4 +80,15 @@ describe('the payments routes', () => {
     expect(screen.queryByText('Reading your payments…')).toBeNull();
     expect(stub.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/connect/payments/INV2-TEST-1']);
   });
+
+  it('gives the receipt tab the product name and nothing else', async () => {
+    stubFetch();
+    await visit('/connect/payments/INV2-TEST-1');
+
+    await screen.findByRole('heading', { name: 'Receipt' });
+    // The owner removed the "Receipt | " prefix from the tab: the page's own heading already says what it is,
+    // and a tab title that repeats it is noise. A title of nothing at all would leave the browser showing the URL.
+    expect(document.title).toBe('Eisora');
+    expect(document.title).not.toContain('Receipt');
+  });
 });
