@@ -1967,6 +1967,25 @@ describe('welcome mail on connect', () => {
     expect((await logRows()).map((row) => row.recipient)).toEqual([ADDRESS]);
   });
 
+  it('5: when the credential write fails no welcome is claimed or sent', async () => {
+    const accountId = await accountWithEmail();
+    const real = db();
+    // D1 down for the credential transaction only: `replaceCredential` is the one caller of `batch`.
+    const failing = {
+      prepare: (query: string) => real.prepare(query),
+      batch: async () => {
+        throw new Error('d1: batch failed');
+      },
+    };
+    const env = envFor({ accountId }, () => {}, { ...MAIL_ENV, DB: failing });
+
+    await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX).catch(() => null);
+
+    expect(await credentialCount(accountId)).toBe(0);
+    expect(mailjet).not.toHaveBeenCalled();
+    expect(await logRows()).toEqual([]);
+  });
+
   it('4: a failed send still answers 200 with the credential stored', async () => {
     const accountId = await accountWithEmail();
     mailjet.mockImplementation(async () => new Response('{}', { status: 500 }));
