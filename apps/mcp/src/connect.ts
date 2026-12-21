@@ -28,11 +28,12 @@ import {
   DONATION_INVOICE_TTL_MS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
-  DONATION_RESUME_WINDOW_MS,
+  type DonationIntentRow,
   DonationInvoiceRepository,
   dashboardPreflight,
   decryptKey,
   donationAmountAccepted,
+  donationIdempotencyKeyAccepted,
   donationInvoice,
   effectiveLimits,
   encryptKey,
@@ -888,9 +889,9 @@ async function handleTokenRevoke(request: Request, env: Env): Promise<Response> 
 /**
  * How many unpaid invoices one tenant may hold at once (issue #206).
  *
- * Five: a person deciding what to give may leave a link or two open, and
- * `DONATION_RESUME_WINDOW_MS` already absorbs a double-click on one of them, so
- * a handful is intent. Past that the requests are a loop, and every miss costs a
+ * Five: a person deciding what to give may leave a link or two open, and the
+ * idempotency key already absorbs a double-click on one of them, so a handful
+ * is intent. Past that the requests are a loop, and every miss costs a
  * PayPal token, a create, a send, a read and an email to the account's own
  * address. A place frees when its invoice is paid or lapses, so the count is the
  * tenant's outstanding intent, not a permanent allowance.
@@ -903,18 +904,28 @@ export const DONATION_PENDING_LIMIT = 5;
  * `?7` pending invoices whose expiry is still ahead. `createAccessToken` reserves
  * its token's place the same way.
  *
+ * The row carries the intent's idempotency key (`?8`), and the partial unique
+ * index on `(tenant_id, idempotency_key)` is the mutex for one intent: when
+ * another request already holds the key the insert does nothing
+ * (`ON CONFLICT ... DO NOTHING`) instead of throwing, so a double-click is an
+ * ordinary zero-row answer and not an error. Zero rows is therefore ambiguous
+ * (the cap refused, or the key is taken) and the caller reads the key to tell
+ * which (`reserveForIntent`). The conflict target repeats the index's `WHERE`
+ * because SQLite only matches a partial index when it is spelled out.
+ *
  * The id inserted here is a reservation, not an invoice: PayPal assigns the real
  * one, so the row is renamed once the send is confirmed (`DONATION_FINALIZE`).
  * The prefix carries a colon, which `INVOICE_ID` refuses, so the receipt route
  * cannot read a row that does not name an invoice yet.
  */
 const DONATION_RESERVE = `
-  INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at)
-  SELECT ?1, ?2, ?3, ?4, ?5, ?6
+  INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at, idempotency_key)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8
   WHERE (
     SELECT COUNT(*) FROM donation_invoices
     WHERE tenant_id = ?2 AND status = 'pending' AND expires_at > ?5
   ) < ?7
+  ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
   RETURNING invoice_id
 `;
 
@@ -922,6 +933,7 @@ const DONATION_RESERVE = `
  * The reserved row becomes the invoice's own row, in place. Renaming rather than
  * deleting and inserting is what keeps the pending count from dipping between
  * the two: a concurrent request could otherwise take the place this one holds.
+ * The key stays on the row through the rename, so one intent stays one row.
  */
 const DONATION_FINALIZE = `
   UPDATE donation_invoices SET invoice_id = ?1 WHERE invoice_id = ?2 AND status = 'pending'
@@ -931,12 +943,13 @@ const DONATION_FINALIZE = `
 const DONATION_RELEASE = "DELETE FROM donation_invoices WHERE invoice_id = ? AND status = 'pending'";
 
 /**
- * When the oldest live pending invoice lapses. A refused tenant is told that
- * wait, which is the soonest a place must free of its own accord — paying one
- * frees it sooner, and the sentence says so.
+ * How many live pending places the tenant holds, and when the oldest lapses. A
+ * refused tenant is told that wait, which is the soonest a place must free of
+ * its own accord — paying one frees it sooner, and the sentence says so. The
+ * count is what tells a cap refusal from a lost race when the insert is empty.
  */
 const DONATION_NEXT_FREE = `
-  SELECT MIN(expires_at) AS next FROM donation_invoices
+  SELECT COUNT(*) AS held, MIN(expires_at) AS next FROM donation_invoices
   WHERE tenant_id = ? AND status = 'pending' AND expires_at > ?
 `;
 
@@ -951,12 +964,19 @@ function donationReservationId(): string {
  * `POST /connect/donate`: turn one signed-in click into one PayPal invoice
  * naming the caller's own tenant, and answer the URL they pay at.
  *
- * The body is `{ "amount": "25.00" }` and nothing else. Tenant and email come
- * from the session — the tenant resolved by the same lookup the tenant gate
- * uses, the email from `accounts.email` — so a request carrying either is
- * ignored rather than honoured. A double-click inside `DONATION_RESUME_WINDOW_MS`
- * reads the pending invoice back and answers `reused: true`; PayPal sees one
- * create, and the bucket is charged nothing for that resume.
+ * The body is `{ "amount": "25.00", "idempotencyKey": "<uuid>" }` and nothing
+ * else. Tenant and email come from the session — the tenant resolved by the
+ * same lookup the tenant gate uses, the email from `accounts.email` — so a
+ * request carrying either is ignored rather than honoured.
+ *
+ * The key names the intent (issue #165): the client mints one per press and
+ * resends it on a retry or a double-click, and the row stores it, unique per
+ * tenant. A key that already has a row is answered from that row, whatever its
+ * status and whatever amount the retry carries (`answerIntent`); PayPal sees
+ * one create, and the bucket and the pending set are charged nothing for that
+ * resume. A new key always makes a new invoice, so a second deliberate
+ * donation of the same amount is never suppressed. The key is never logged,
+ * echoed or returned.
  *
  * A new invoice costs one charge from the tenant's own rate bucket and one place
  * in its pending set, both taken before PayPal is called: the charge paces the
@@ -969,6 +989,43 @@ function donationReservationId(): string {
  * `POST /paypal/webhook`, which reads the `eisora-tenant:` reference off the
  * invoice that was actually paid.
  */
+/** `429` with a `Retry-After`, the shape of every refusal on this route that is a wait. */
+function donationWait(error: string, seconds: number): Response {
+  const wait = json({ error }, 429);
+  wait.headers.set('retry-after', String(seconds));
+  return wait;
+}
+
+/**
+ * The answer for an intent that already has a row: what the stored row says,
+ * never what the request says. `amount` is the row's, so a retried intent that
+ * carries another amount is still the same invoice.
+ *
+ * A pending invoice is handed back with its payer URL, read from PayPal. A paid
+ * or reversed one has had its money move and a cancelled one is closed, so none
+ * of them gets a URL: there is nothing left to pay. A `reserve:` row is an
+ * invoice still being created, which PayPal does not know yet, so it is answered
+ * with the wait; the same row left behind after it lapsed is a creation that
+ * never finished, and it is not an invoice to name.
+ */
+async function answerIntent(env: Env, row: DonationIntentRow): Promise<Response> {
+  if (row.invoiceId.startsWith(DONATION_RESERVATION_PREFIX)) {
+    if (row.status === 'pending') {
+      return donationWait('This invoice is still being created. Try again in a moment.', 2);
+    }
+    return json({ error: 'That donation attempt did not finish. Start again.' }, 409);
+  }
+  if (row.status !== 'pending') {
+    return json({ invoiceId: row.invoiceId, amount: row.amount, status: row.status, reused: true });
+  }
+  const payUrl = recipientViewUrl(await readInvoice(env, row.invoiceId));
+  if (payUrl === null) {
+    console.error(`donate: PayPal returned no payer URL for ${row.invoiceId}`);
+    return json({ error: 'paypal_unavailable' }, 502);
+  }
+  return json({ invoiceId: row.invoiceId, amount: row.amount, payUrl, status: 'pending', reused: true });
+}
+
 async function handleDonate(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
 
@@ -979,16 +1036,27 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
   try {
     body = await request.json();
   } catch {
-    return json({ error: 'Send a JSON object with an "amount" field.' }, 400);
+    return json({ error: 'Send a JSON object with "amount" and "idempotencyKey" fields.' }, 400);
   }
 
-  // Only `amount` is read. Anything else in the body — an email, a tenant — has
-  // no path into the invoice.
+  // Only `amount` and `idempotencyKey` are read. Anything else in the body — an
+  // email, a tenant — has no path into the invoice.
   const amount = donationAmountAccepted(asRecord(body)?.amount);
   if (amount === null) {
     return json(
       {
         error: `Give an amount from ${DONATION_MIN_AMOUNT} to ${DONATION_MAX_AMOUNT} as a plain decimal with at most two fractional digits, for example 25.00.`,
+      },
+      422,
+    );
+  }
+  // The refusal names the field and never repeats the value: a key is not echoed anywhere.
+  const idempotencyKey = donationIdempotencyKeyAccepted(asRecord(body)?.idempotencyKey);
+  if (idempotencyKey === null) {
+    return json(
+      {
+        error:
+          'Give an idempotencyKey as a lowercase UUID of 36 characters, as crypto.randomUUID() makes, for example 3f2b8c1e-9a4d-4e7b-8c21-5d6e7f809a1b.',
       },
       422,
     );
@@ -1008,28 +1076,13 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
   const clock = new Date(now);
 
   try {
-    // Resume before create: the invoice already sent is the one intent. A row
-    // that names an invoice was only ever written after a confirmed send, so it
-    // is safe to hand back; the one row that does not name one yet is the
-    // reservation answered below.
-    const pending = await invoices.pendingFor(tenant.id, amount, now - DONATION_RESUME_WINDOW_MS, now);
-    if (pending !== null) {
-      // A reservation is an invoice being created right now, not one to read
-      // back: PayPal does not know the id yet, so reading it would report a
-      // failure that is not one. The second click is answered with the wait
-      // instead — and, like any resume, it charges the bucket nothing.
-      if (pending.invoiceId.startsWith(DONATION_RESERVATION_PREFIX)) {
-        const creating = json({ error: 'This invoice is still being created. Try again in a moment.' }, 429);
-        creating.headers.set('retry-after', '2');
-        return creating;
-      }
-      const payUrl = recipientViewUrl(await readInvoice(env, pending.invoiceId));
-      if (payUrl === null) {
-        console.error(`donate: PayPal returned no payer URL for ${pending.invoiceId}`);
-        return json({ error: 'paypal_unavailable' }, 502);
-      }
-      return json({ invoiceId: pending.invoiceId, amount, payUrl, reused: true });
-    }
+    // Resume before create: an intent that already has a row is answered from
+    // it. This read is the fast path for the common retry — it spares the rate
+    // charge on a press that already has its invoice — and it is not what makes
+    // the route idempotent: the reservation below is, because two requests can
+    // both miss this read.
+    const existing = await invoices.forIntent(tenant.id, idempotencyKey);
+    if (existing !== null) return await answerIntent(env, existing);
 
     // One charge, for a new invoice only, before PayPal is called: this is the
     // only thing that paces four upstream calls and an email. It is the tenant's
@@ -1047,20 +1100,58 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
     // a burst: the count and the insert are one statement, as an access token's
     // place is.
     const reserved = donationReservationId();
-    const placed = await env.DB.prepare(DONATION_RESERVE)
-      .bind(reserved, tenant.id, amount, DONATION_CURRENCY, now, now + DONATION_INVOICE_TTL_MS, DONATION_PENDING_LIMIT)
-      .first<{ invoice_id: string }>();
-    if (placed === null) {
-      const next = await env.DB.prepare(DONATION_NEXT_FREE).bind(tenant.id, now).first<{ next: number | null }>();
-      const freeAt = next?.next ?? now + DONATION_INVOICE_TTL_MS;
-      const capped = json(
-        {
-          error: `You already have ${DONATION_PENDING_LIMIT} unpaid donation invoices. Pay one, or wait for it to expire, before starting another.`,
-        },
-        429,
+    const reserve = () =>
+      env.DB.prepare(DONATION_RESERVE)
+        .bind(
+          reserved,
+          tenant.id,
+          amount,
+          DONATION_CURRENCY,
+          now,
+          now + DONATION_INVOICE_TTL_MS,
+          DONATION_PENDING_LIMIT,
+          idempotencyKey,
+        )
+        .first<{ invoice_id: string }>();
+    // The cap refusal: how many places are held, and the wait until the oldest lapses.
+    const held = async () =>
+      (await env.DB.prepare(DONATION_NEXT_FREE)
+        .bind(tenant.id, now)
+        .first<{ held: number; next: number | null }>()) ?? {
+        held: 0,
+        next: null,
+      };
+    const capped = (next: number | null) =>
+      donationWait(
+        `You already have ${DONATION_PENDING_LIMIT} unpaid donation invoices. Pay one, or wait for it to expire, before starting another.`,
+        Math.max(1, Math.ceil(((next ?? now + DONATION_INVOICE_TTL_MS) - now) / 1000)),
       );
-      capped.headers.set('retry-after', String(Math.max(1, Math.ceil((freeAt - now) / 1000))));
-      return capped;
+
+    let placed = await reserve();
+    if (placed === null) {
+      // An empty insert is ambiguous: the cap refused it, or another request
+      // holding this key won the race. One read of the key tells which.
+      const winner = await invoices.forIntent(tenant.id, idempotencyKey);
+      if (winner !== null) return await answerIntent(env, winner);
+
+      // No row for the key: the cap refused, unless the winner released its place
+      // between our insert and our read. Tell them apart by the count.
+      const places = await held();
+      if (places.held >= DONATION_PENDING_LIMIT) return capped(places.next);
+
+      // The place is free and the key is free: try once more, never in a loop.
+      placed = await reserve();
+      if (placed === null) {
+        const latest = await invoices.forIntent(tenant.id, idempotencyKey);
+        if (latest !== null) return await answerIntent(env, latest);
+        const again = await held();
+        if (again.held >= DONATION_PENDING_LIMIT) return capped(again.next);
+        // Neither a row nor a full set explains the refusal. Inventing an invoice is worse than saying so.
+        console.error('donate: the reservation was refused and nothing explains it');
+        const unavailable = json({ error: 'Could not start this donation. Try again shortly.' }, 503);
+        unavailable.headers.set('retry-after', '2');
+        return unavailable;
+      }
     }
 
     let recorded = false;
@@ -1107,7 +1198,7 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
         console.error(`donate: PayPal returned no payer URL for ${invoiceId}`);
         return json({ error: 'paypal_unavailable' }, 502);
       }
-      return json({ invoiceId, amount, payUrl, reused: false });
+      return json({ invoiceId, amount, payUrl, status: 'pending', reused: false });
     } catch (error) {
       // A row that never became the invoice's own row gives its place back, so a
       // failed attempt does not hold a slot for the whole invoice lifetime. A
