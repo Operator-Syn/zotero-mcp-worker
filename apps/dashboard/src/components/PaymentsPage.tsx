@@ -21,6 +21,8 @@ type Statement =
       readonly kind: 'listed';
       readonly payments: readonly Payment[];
       readonly nextCursor: string | null;
+      /** Whose statement it is; null when the server named nobody. */
+      readonly email: string | null;
     }
   | { readonly kind: 'signed-out'; readonly message: string };
 
@@ -33,6 +35,7 @@ type View =
       readonly phase: 'listed';
       readonly payments: readonly Payment[];
       readonly nextCursor: string | null;
+      readonly email: string | null;
       readonly more: 'idle' | 'working' | { readonly failed: string };
     };
 
@@ -120,7 +123,14 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
       return {
         kind: 'listed',
         payments: mergeRows(before?.payments ?? [], result.payments),
-        nextCursor: olderCursor(before, { kind: 'listed', payments: result.payments, nextCursor: result.nextCursor }),
+        // The cursor arithmetic reads only rows; the account travels with the answer.
+        nextCursor: olderCursor(before, {
+          kind: 'listed',
+          payments: result.payments,
+          nextCursor: result.nextCursor,
+          email: result.email,
+        }),
+        email: result.email,
       };
     },
     // Only while something is waiting; a settled statement costs no requests.
@@ -137,7 +147,13 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
 
   const view: View =
     query.data?.kind === 'listed'
-      ? { phase: 'listed', payments: query.data.payments, nextCursor: query.data.nextCursor, more }
+      ? {
+          phase: 'listed',
+          payments: query.data.payments,
+          nextCursor: query.data.nextCursor,
+          email: query.data.email,
+          more,
+        }
       : query.data?.kind === 'signed-out'
         ? { phase: 'signed-out', message: query.data.message }
         : query.isError
@@ -151,7 +167,12 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
     if (result.kind === 'listed') {
       client.setQueryData<Statement>(QUERY_KEY, (current) => {
         const held = current?.kind === 'listed' ? current.payments : [];
-        return { kind: 'listed', payments: mergeRows(held, result.payments), nextCursor: result.nextCursor };
+        return {
+          kind: 'listed',
+          payments: mergeRows(held, result.payments),
+          nextCursor: result.nextCursor,
+          email: result.email,
+        };
       });
       setMore('idle');
     } else if (result.kind === 'signed-out') {
@@ -163,7 +184,8 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
 
   return (
     <div className="flex min-h-dvh flex-col">
-      <Masthead />
+      {/* The statement names the account for the same reason the connect page does. */}
+      <Masthead email={view.phase === 'listed' ? view.email : null} />
       <main className="mx-auto w-full max-w-[44rem] flex-1 px-5 py-14 lg:py-20">
         <Sheet className="[--tilt:0.4deg] px-6 pb-10 pt-10 sm:px-10" tape={['top-right']}>
           <div key={view.phase} className="animate-rise" aria-busy={view.phase === 'checking'}>
