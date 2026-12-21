@@ -295,10 +295,12 @@ What is built:
 - **Admission stays an operator action** (#30). The allow-list decides who is in the product; a
   donation decides only how much allowance they get while they are.
 
-What the customer is told today: **nothing automatic.** `/connect/usage` answers `boostUntil` and
-`UsagePanel` says the allowance is doubled while the boost is live, but never when it ends; when it
-lapses the sentence vanishes and the limits halve with no word to the person. Told properly is #28 — a week before, three days before, and the day it ends (#109, #110) —
-alongside the allowance thresholds at 50/75/90/when it is spent (#113, #115, #116).
+What the customer is told today: **the dashboard says it.** `/connect/usage` answers `boostUntil` and
+`UsagePanel` names the day the boost ends and the days left, says `Donor boost ends today.` on its last
+day, and says the day it ended once it has lapsed (#110) — so an allowance halving is explained rather
+than silent. What is still missing is the timed warning (#28: a week before, three days before, and the
+day it ends) and the tool-result half of it (#109), alongside the allowance thresholds at
+50/75/90/when it is spent (#113, #115, #116).
 
 Still open before M6 is finished:
 
