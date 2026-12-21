@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { useEffect, useState } from 'react';
 import { allowanceWarning } from '~/lib/allowance';
 import type { ConnectApi, Usage } from '~/lib/api';
+import { BoostThanks } from './BoostThanks';
 import { Drawer } from './Drawer';
 
 /** How often the meter is asked for again. The counter only moves when the person's own assistant calls arrive. */
@@ -65,6 +66,7 @@ function Meter({ api }: UsagePanelProps) {
     refetchOnWindowFocus: true,
   });
   const now = useNow();
+  const boosted = query.data !== undefined && query.data.boostUntil !== null && query.data.boostUntil > now;
   const summary = query.isError
     ? 'Could not read it'
     : query.data === undefined
@@ -79,6 +81,8 @@ function Meter({ api }: UsagePanelProps) {
       label="allowance"
       tag={query.data === undefined ? '…' : `${percentUsed(query.data)}%`}
       folders={query.data === undefined ? 0 : Math.round((percentUsed(query.data) / 100) * 6)}
+      badge={boosted ? '2×' : undefined}
+      doubledBy
       defaultOpen
     >
       <section aria-labelledby="usage-title">
@@ -111,10 +115,13 @@ interface FiguresProps {
 /** What the person can act on: the share used, the two kinds of spend apart, and how many scanned pages are left. */
 function Figures({ usage, now }: FiguresProps) {
   const percent = percentUsed(usage);
+  const boosted = usage.boostUntil !== null && usage.boostUntil > now;
   const boost = boostLine(usage.boostUntil, now);
   const warning = allowanceWarning(usage);
   return (
     <>
+      {/* The note decides for itself whether there is anything to thank: it returns nothing once a boost has ended. */}
+      <BoostThanks usage={usage} now={now} />
       <p className="text-[1.05rem] text-ink">
         <span className="font-bold">{percent}%</span> of today&rsquo;s allowance used
       </p>
@@ -143,7 +150,7 @@ function Figures({ usage, now }: FiguresProps) {
       <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
         One request is one question to your assistant. Looking at a scanned page counts as 20 requests.
       </p>
-      {boost === null ? null : <p className="mt-2 text-[0.95rem] text-ink">{boost}</p>}
+      {boosted || boost === null ? null : <p className="mt-2 text-[0.95rem] text-ink">{boost}</p>}
     </>
   );
 }

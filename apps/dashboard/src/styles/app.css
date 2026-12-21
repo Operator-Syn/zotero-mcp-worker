@@ -87,6 +87,7 @@
   --dur-slow: 560ms;
 
   --animate-stamp: stamp 460ms var(--ease-snap) both;
+  --animate-seal: seal 480ms var(--ease-snap) both;
   --animate-rise: rise 420ms var(--ease-spring) both;
 
   @keyframes stamp {
@@ -446,6 +447,128 @@
     outline: 2px dashed var(--color-blue-pen);
     outline-offset: -5px;
     background-color: rgb(255 229 102 / 0.3);
+  }
+  /*
+   * The thank-you a donation earns (issue #131). A note on gold-edged paper, tilted like the rest of the desk, with a wax
+   * seal stamped "2 x" that strikes once as it appears. It sits inside the allowance drawer, above the figures, so a
+   * donor meets it before the meter. Every duration is the page's own motion scale, and the reduced-motion rules below
+   * flatten the strike; nothing here runs again after it lands.
+   */
+  @keyframes seal {
+    0% {
+      scale: 2.2;
+      opacity: 0;
+    }
+    55% {
+      scale: 0.94;
+      opacity: 1;
+    }
+    100% {
+      scale: 1;
+      opacity: 1;
+    }
+  }
+  .thanks {
+    position: relative;
+    margin: 1.2rem 0 0.6rem;
+    padding: 1.15rem 1.25rem 1rem;
+    border: 2px solid var(--color-ink);
+    background-color: var(--color-paper-old);
+    box-shadow: inset 0 0 0 3px rgb(199 162 77 / 0.5);
+    rotate: var(--thanks-tilt, -0.7deg);
+    outline: 3px double rgb(176 141 52);
+    outline-offset: -0.95rem;
+  }
+  .thanks-seal {
+    position: absolute;
+    top: -1.35rem;
+    right: 1.3rem;
+    display: grid;
+    place-items: center;
+    width: 4.1rem;
+    height: 4.1rem;
+    /* Wax: a red that darkens to the edge, an edge that is not a circle, and a stamped ring. */
+    background: radial-gradient(circle at 34% 28%, #e2564a, #b32a20 58%, #7d1a13);
+    color: #fff4e6;
+    font-family: var(--font-pen);
+    font-size: 2rem;
+    line-height: 1;
+    border-radius: 46% 54% 52% 48% / 52% 46% 54% 48%;
+    rotate: -9deg;
+    text-shadow: 0 1px 0 rgb(90 20 14 / 0.55);
+    box-shadow:
+      0 3px 6px rgb(29 27 24 / 0.32),
+      inset 0 0 0 2px rgb(255 255 255 / 0.22),
+      inset 0 0 0 0.45rem rgb(125 26 19 / 0.4);
+    animation: var(--animate-seal);
+  }
+  /* Its ribbon, tucked behind the wax. */
+  .thanks-seal::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: 50%;
+    top: 62%;
+    width: 2.1rem;
+    height: 2.4rem;
+    translate: -50% 0;
+    background: linear-gradient(#a8261c, #7a1912);
+    clip-path: polygon(0 0, 100% 0, 78% 100%, 50% 74%, 22% 100%);
+    rotate: 9deg;
+  }
+  .thanks-kicker {
+    margin: 0;
+    font-family: var(--font-serif);
+    font-size: 0.72rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: rgb(154 122 43);
+  }
+  .thanks-title {
+    margin: 0.2rem 0 0;
+    font-family: var(--font-pen);
+    font-size: 2.7rem;
+    line-height: 1;
+    font-weight: 400;
+    color: var(--color-blue-pen);
+  }
+  .thanks-body {
+    margin: 0.5rem 0 0;
+    max-width: 34rem;
+    font-family: var(--font-serif);
+    font-size: 1.02rem;
+    color: var(--color-ink);
+  }
+  .thanks-body strong {
+    font-weight: 700;
+  }
+  .thanks-sign {
+    margin: 0.5rem 0 0;
+    font-family: var(--font-pen);
+    font-size: 1.5rem;
+    line-height: 1;
+    text-align: right;
+    color: var(--color-blue-pen);
+  }
+  .thanks-when {
+    margin: 0.55rem 0 0;
+    font-family: var(--font-serif);
+    font-size: 0.95rem;
+    color: var(--color-ink-soft);
+  }
+  /* The chip on a shut drawer's answer: a fact that changes what the number means. */
+  .drawer-badge {
+    display: inline-block;
+    margin-left: 0.55rem;
+    padding: 0.05rem 0.45rem;
+    border: 2px solid rgb(154 122 43);
+    border-radius: 999px;
+    background-color: rgb(255 229 102 / 0.55);
+    font-family: var(--font-pen);
+    font-size: 1.2rem;
+    line-height: 1.15;
+    color: rgb(112 86 24);
+    rotate: -3deg;
   }
   /* A rubber stamp striking the page. */
   .stamp {
