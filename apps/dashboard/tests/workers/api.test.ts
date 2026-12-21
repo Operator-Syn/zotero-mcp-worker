@@ -377,8 +377,11 @@ describe('the receipt id before a request is built (issue #204)', () => {
 
 describe('where a payment may send the person (issue #205)', () => {
   const donation = (payUrl: string) => () =>
-    Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl, reused: false });
+    Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl, status: 'pending', reused: false });
   const UNREADABLE = 'The server answered, but not in a shape this page can read.';
+  // A key of the shape the route accepts (issue #165): this case is about where an invoice may send someone, so the key
+  // only has to be one the client passes through untouched.
+  const INTENT = '3f1c0a52-9c4b-4f18-8a2d-6b7e5c4d3a21';
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -390,7 +393,12 @@ describe('where a payment may send the person (issue #205)', () => {
     'https://pay.paypal.com/x',
   ])('accepts %s', async (payUrl) => {
     const { api } = clientAnswering(donation(payUrl));
-    await expect(api.donate('25')).resolves.toEqual({ kind: 'started', payUrl, reused: false });
+    await expect(api.donate('25', INTENT)).resolves.toEqual({
+      kind: 'started',
+      status: 'pending',
+      payUrl,
+      reused: false,
+    });
   });
 
   it.each([
@@ -401,14 +409,19 @@ describe('where a payment may send the person (issue #205)', () => {
     'https://notpaypal.com/x',
   ])('refuses %s, with no navigation to offer', async (payUrl) => {
     const { api } = clientAnswering(donation(payUrl));
-    await expect(api.donate('25')).resolves.toEqual({ kind: 'failed', message: UNREADABLE });
+    await expect(api.donate('25', INTENT)).resolves.toEqual({ kind: 'failed', message: UNREADABLE });
   });
 
   it('accepts the sandbox host in the dev build', async () => {
     vi.stubEnv('DEV', true);
     const payUrl = 'https://www.sandbox.paypal.com/invoice/payerView/details/INV2-TEST';
     const { api } = clientAnswering(donation(payUrl));
-    await expect(api.donate('25')).resolves.toEqual({ kind: 'started', payUrl, reused: false });
+    await expect(api.donate('25', INTENT)).resolves.toEqual({
+      kind: 'started',
+      status: 'pending',
+      payUrl,
+      reused: false,
+    });
   });
 
   it.each([
@@ -418,6 +431,6 @@ describe('where a payment may send the person (issue #205)', () => {
   ])('refuses %s in the production build', async (payUrl) => {
     vi.stubEnv('DEV', false);
     const { api } = clientAnswering(donation(payUrl));
-    await expect(api.donate('25')).resolves.toEqual({ kind: 'failed', message: UNREADABLE });
+    await expect(api.donate('25', INTENT)).resolves.toEqual({ kind: 'failed', message: UNREADABLE });
   });
 });
