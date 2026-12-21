@@ -23,9 +23,43 @@
 
 import { BOOST_NOTICE_WINDOWS, type SpokenNotice, USAGE_NOTICE_SPENT, utcDate } from '@zmcp/core';
 import { isMailAddress, type MailResult, sendMail } from './mail';
+import { longDate } from './mail-templates/policy-updated';
 
 /** The last day of a boost: the smallest window, the one nearest its end. */
 const BOOST_LAST_DAY = Math.min(...BOOST_NOTICE_WINDOWS);
+
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+/**
+ * An instant as a letter states it: `22 December 2026 at 16:00 UTC`.
+ *
+ * The in-product sentence prints the charge's own `resetAt`, which is an ISO
+ * timestamp because it is data riding a tool result. A mail is a letter, and the
+ * same instant has to be readable there: `2026-12-22T16:00:00.000Z` between two
+ * words of a sentence is a log line, not a fact a person can act on. One
+ * instant, two renderings, chosen by where it is read — never two different
+ * moments.
+ */
+function letterInstant(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) throw new Error(`letterInstant: not an instant: ${iso}`);
+  const hours = String(at.getUTCHours()).padStart(2, '0');
+  const minutes = String(at.getUTCMinutes()).padStart(2, '0');
+  return `${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]} ${at.getUTCFullYear()} at ${hours}:${minutes} UTC`;
+}
 
 export interface NoticeMailInput {
   tenantId: string;
@@ -68,14 +102,15 @@ export async function mailNotice(env: Env, input: NoticeMailInput): Promise<Mail
           tenantId,
           to,
           template: 'allowance-spent',
-          vars: { resetAt },
+          vars: { resetAt: letterInstant(resetAt) },
           idempotencyKey,
         })
       : await sendMail(env.DB, env, {
           tenantId,
           to,
           template: 'boost-ending',
-          vars: { endsOn: utcDate(Number(notice.cycleKey)) },
+          // The day, spelled the way the policy notice spells a day: one fact, one format.
+          vars: { endsOn: longDate(utcDate(Number(notice.cycleKey))) },
           idempotencyKey,
         });
     return result;
