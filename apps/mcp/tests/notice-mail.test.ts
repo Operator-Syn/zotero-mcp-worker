@@ -133,7 +133,9 @@ describe('which notices earn a mail', () => {
     const message = sentBody();
     expect(message.To).toEqual([{ Email: ADDRESS }]);
     expect(message.Subject).toBe('Your Eisora allowance for today is used up');
-    expect(message.TextPart).toContain(`Until ${RESET_ONE}`);
+    // The charge's ISO instant is spelled before it reaches the letter: the tool result prints
+    // the machine form, the mail prints words, and both name the same moment.
+    expect(message.TextPart).toContain('Until 20 December 2026 at 00:00 UTC');
   });
 
   it('mails the last day of a boost once, as boost-ending, with the UTC date', async () => {
@@ -151,7 +153,7 @@ describe('which notices earn a mail', () => {
       },
     ]);
     expect(sentBody().Subject).toBe('Your Eisora donor boost is ending');
-    expect(sentBody().TextPart).toContain('ends on 2026-12-19 (UTC)');
+    expect(sentBody().TextPart).toContain('ends on 19 December 2026');
   });
 
   it('builds both keys from the constants, so a changed constant moves the key with it', () => {
