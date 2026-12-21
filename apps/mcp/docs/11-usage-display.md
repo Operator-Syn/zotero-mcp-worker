@@ -32,6 +32,10 @@ The dashboard shows a signed-in person their daily allowance, what they have spe
 
 The clock is read once per request, so the eight fields describe one instant. The tenant is found by the same lookup `/connect/state` uses (`tenantForAccount`). An account that has signed in but never stored a key has no tenant, and the route answers `404` with a sentence saying so rather than inventing a zero; the dashboard only asks once a key is stored.
 
+## `/connect/state` is the only route that names a suspension
+
+A valid session may read **its own** tenant's state, and only `GET /connect/state` answers `{"connected": true, "suspended": true, "suspendedAt": …, "reason": …, "permissions": null, "libraries": []}` for a suspended tenant (issue #111). It returns before any Zotero call or key decryption, so it is not a way to test a stored key. `/mcp`, `/connect/key`, `/connect/usage` and every other route answer exactly as before, and `/mcp` stays the same opaque `401`: the gate's opacity is what stops a credential being used to probe whether a tenant exists, and telling a person their own state reveals nothing about anyone else. A session that names no account is still `401`.
+
 ## Units, and why the two rows are reported apart
 
 Any admitted call costs 1; a page render costs `USAGE_RENDER_WEIGHT` (20), because the renderer is the scarce resource. The charge and the meter both work over one pool: reads are stored under the plain day key and renders under `<day>:render` (`usageCounterKey`), and `usageToday` returns the two apart (`{ readCalls, renderUnits }`) from one statement, with conditional sums over `day = ?2` and `day = ?2 || ':render'` rather than a `LIKE`. The Worker turns them into `used`, `pages` and the two remainders using `USAGE_RENDER_WEIGHT` from `@zmcp/core`, never a literal 20.

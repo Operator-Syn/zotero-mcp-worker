@@ -35,6 +35,7 @@ type View =
   | { readonly phase: 'unavailable'; readonly message: string }
   | { readonly phase: 'signed-out'; readonly message: string | null }
   | { readonly phase: 'no-key'; readonly form: FormStatus }
+  | { readonly phase: 'suspended'; readonly reason: string }
   | { readonly phase: 'connected'; readonly account: Account; readonly disconnect: DisconnectStatus };
 
 const IDLE_FORM: FormStatus = { status: 'idle' };
@@ -55,6 +56,8 @@ function viewFor(result: StateResult): View {
       return { phase: 'no-key', form: IDLE_FORM };
     case 'connected':
       return { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT };
+    case 'suspended':
+      return { phase: 'suspended', reason: result.reason };
     case 'failed':
       return { phase: 'unavailable', message: result.message };
   }
@@ -180,6 +183,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
             {view.phase === 'unavailable' && <Unavailable message={view.message} onRetry={retry} />}
             {view.phase === 'signed-out' && <SignedOut message={view.message} signInHref={signInHref} />}
             {view.phase === 'no-key' && <NoKey form={view.form} onSubmit={submitKey} />}
+            {view.phase === 'suspended' && <Suspended reason={view.reason} />}
             {view.phase === 'connected' && (
               <Connected
                 account={view.account}
@@ -192,7 +196,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
                 onSignedOut={(message) => setView({ phase: 'signed-out', message })}
               />
             )}
-            {(view.phase === 'no-key' || view.phase === 'connected') && (
+            {(view.phase === 'no-key' || view.phase === 'connected' || view.phase === 'suspended') && (
               <SignOut status={signOut} onSignOut={signOutNow} />
             )}
           </div>
@@ -264,6 +268,18 @@ function Checking({ signInHref }: { readonly signInHref: string }) {
           ; pasting a key needs script too.
         </p>
       </noscript>
+    </>
+  );
+}
+
+/** A paused account. The server's sentence is the whole message: no key form, no meter, nothing that needs a working key. */
+function Suspended({ reason }: { readonly reason: string }) {
+  return (
+    <>
+      <Heading>Your access is paused</Heading>
+      <p role="status" className="mt-6 max-w-xl text-[1.1rem] text-ink-soft">
+        {reason}
+      </p>
     </>
   );
 }
