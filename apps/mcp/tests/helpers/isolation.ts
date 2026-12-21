@@ -21,6 +21,7 @@ import migration0016 from '../../../../packages/core/migrations/0016_tenant_susp
 import migration0017 from '../../../../packages/core/migrations/0017_audit_suspension.sql?raw';
 import migration0018 from '../../../../packages/core/migrations/0018_donation_invoices_currency_and_state.sql?raw';
 import migration0019 from '../../../../packages/core/migrations/0019_donation_invoice_expiry.sql?raw';
+import migration0020 from '../../../../packages/core/migrations/0020_donation_idempotency_key.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -175,6 +176,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0017),
     ...statements(migration0018),
     ...statements(migration0019),
+    ...statements(migration0020),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }
