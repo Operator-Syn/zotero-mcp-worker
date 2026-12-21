@@ -13,6 +13,8 @@
  *   wrangler secret put PAYPAL_CLIENT_ID
  *   wrangler secret put PAYPAL_CLIENT_SECRET
  *   wrangler secret put PAYPAL_WEBHOOK_ID (the webhook registered for /paypal/webhook)
+ *   wrangler secret put MAILJET_API_KEY
+ *   wrangler secret put MAILJET_SECRET_KEY
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
@@ -137,7 +139,9 @@
       "ZOTERO_KEYRING",
       "PAYPAL_CLIENT_ID",
       "PAYPAL_CLIENT_SECRET",
-      "PAYPAL_WEBHOOK_ID"
+      "PAYPAL_WEBHOOK_ID",
+      "MAILJET_API_KEY",
+      "MAILJET_SECRET_KEY"
     ]
   }
 }
