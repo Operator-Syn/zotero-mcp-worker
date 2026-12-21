@@ -178,7 +178,7 @@ export function AccessTokens({ api, address, onSignedOut }: AccessTokensProps) {
         : !load.connected
           ? 'Connect a key first'
           : load.tokens.length === 0
-            ? `None yet · up to ${load.limit}`
+            ? `None yet, up to ${load.limit}`
             : `${load.tokens.length} of ${load.limit} tokens`;
 
   return (
@@ -375,8 +375,7 @@ function Row({ token, revoking, onAsk, onCancel, onConfirm }: RowProps) {
     <li className="py-4">
       <p className="font-serif text-[1.15rem] font-bold">{token.label}</p>
       <p className="mt-1 text-[0.95rem] text-ink-soft">
-        Made {day(token.createdAt)}
-        {' · '}
+        Made {day(token.createdAt)},{' '}
         {token.lastUsedAt === null ? 'never used' : `last used around ${moment(token.lastUsedAt)}`}
       </p>
       {revoking === null ? (

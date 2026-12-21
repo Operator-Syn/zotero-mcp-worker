@@ -71,6 +71,10 @@ describe('the list', () => {
     expect(screen.getByText(/last used around/)).toBeTruthy();
     expect(screen.getByText('2 of 5 tokens.')).toBeTruthy();
     expect(screen.getByText(ADDRESS)).toBeTruthy();
+    // The row's own line, whole: `Made …, never used` (issue #123 replaced a middle dot here with a comma).
+    const madeLine = screen.getByText(/never used/).closest('p');
+    expect(madeLine?.textContent).toMatch(/^Made .+, never used$/);
+    expect(madeLine?.textContent).not.toMatch(/\u00b7/);
   });
 
   it('says there are none, and offers to make one', async () => {
@@ -79,6 +83,8 @@ describe('the list', () => {
 
     expect(await screen.findByText('You have no access tokens.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Make a token' })).toBeTruthy();
+    // The shut drawer's answer, whole, with no separator glyph in it.
+    expect(screen.getByText(/^None yet, up to 5$/)).toBeTruthy();
   });
 
   it('shows the server’s words and no form when the list cannot be had', async () => {

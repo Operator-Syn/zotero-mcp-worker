@@ -144,7 +144,7 @@ export function Hero() {
               <CoffeeRing className="pointer-events-none absolute -bottom-12 -left-10 size-44 rotate-12 mix-blend-multiply" />
 
               <header className="flex items-baseline justify-between gap-4 border-b border-ink/20 pb-3 text-[0.72rem] uppercase tracking-[0.16em] text-ink-soft sm:tracking-[0.24em]">
-                <span className="min-w-0">Chapter 3 · Methods · draft 4</span>
+                <span className="min-w-0">Chapter 3: Methods (draft 4)</span>
                 <span className="shrink-0">47</span>
               </header>
 

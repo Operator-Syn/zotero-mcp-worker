@@ -68,7 +68,7 @@ function Meter({ api }: UsagePanelProps) {
     ? 'Could not read it'
     : query.data === undefined
       ? 'Reading…'
-      : `${percentUsed(query.data)}% used · ${resetLine(query.data.resetAt, now).toLowerCase()}`;
+      : `${percentUsed(query.data)}% used, ${resetLine(query.data.resetAt, now).toLowerCase()}`;
 
   return (
     <Drawer
@@ -123,7 +123,7 @@ function Figures({ usage, now }: FiguresProps) {
         value={Math.min(usage.used, usage.limit)}
       />
       <p className="mt-2 text-[1.05rem] text-ink">
-        {plural(usage.readCalls, 'request')} &middot; {plural(usage.pages, 'scanned page')}
+        {plural(usage.readCalls, 'request')}, {plural(usage.pages, 'scanned page')}
       </p>
       <p className="mt-2 text-[1.05rem] text-ink">
         {usage.pagesRemaining > 0

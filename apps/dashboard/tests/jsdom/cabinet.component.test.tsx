@@ -84,7 +84,7 @@ const drawer = (id: string) => document.getElementById(`drawer-${id}`) as HTMLDe
 const tab = (id: string) => drawer(id).firstElementChild as HTMLElement;
 const settle = () => act(async () => {});
 const ready = async () => {
-  await screen.findByText(/used · resets in/);
+  await screen.findByText(/used, resets in/);
   await within(drawer('tokens')).findByText('1 of 5 tokens');
   await settle();
 };
@@ -460,7 +460,7 @@ describe('the real tabs answer too', () => {
 
 describe('the cabinet is withheld, and the page is whole without it', () => {
   async function withheldFor(reason: string) {
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
     await settle();
     expect(scene.startCabinet).not.toHaveBeenCalled();
     expect(strip().dataset.cabinet).toBe(reason);
@@ -495,7 +495,7 @@ describe('the cabinet is withheld, and the page is whole without it', () => {
   it('when the GPU refuses a context', async () => {
     scene.state.refuse = true;
     mount();
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
     await settle();
     expect(scene.startCabinet).toHaveBeenCalledTimes(1);
     expect(strip().dataset.cabinet).toBe('load-failed');
@@ -512,7 +512,7 @@ describe('the cabinet is withheld, and the page is whole without it', () => {
 
   it('is not drawn at all until every drawer exists, so a partial page never gets a cabinet with a hole in it', async () => {
     mount({ ...CONNECTED, libraries: null });
-    await screen.findByText(/used · resets in/);
+    await screen.findByText(/used, resets in/);
     await settle();
     expect(document.querySelector('.cabinet')).toBeNull();
     expect(scene.startCabinet).not.toHaveBeenCalled();

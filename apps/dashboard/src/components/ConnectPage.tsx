@@ -525,7 +525,7 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
                     >
                       <span className="font-bold">{libraryName(library)}</span>
                       <span className="text-[0.9rem] text-ink-soft">
-                        {libraryKind(library)} · {libraryAccess(library)}
+                        {libraryKind(library)}, {libraryAccess(library).toLowerCase()}
                       </span>
                     </li>
                   ))}
