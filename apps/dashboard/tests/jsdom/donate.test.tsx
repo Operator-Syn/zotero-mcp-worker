@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectPage } from '~/components/ConnectPage';
@@ -18,6 +18,10 @@ import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
  * #157): the amount as the exact string typed, the route's own sentence on a refusal with no navigation, both `reused`
  * answers reaching the `payUrl` in a tab of its own, the control absent when signed out, the mirrored bounds, and no
  * inline `style` attribute (the CSP forbids it).
+ *
+ * The intent's key (issue #165) is here too: one press sends one key, a retry of that press sends the same one, a press
+ * after the invoice has been settled sends a new one, and an invoice that has already gone through or expired is said
+ * rather than presented as something to pay.
  *
  * The journey is two replaced windows: `window.open` answers a fake tab that records the address it was sent to, was
  * closed or had its `opener` severed, and `window.location.assign` records instead of driving jsdom to a real URL.
@@ -140,15 +144,17 @@ describe('the amount', () => {
     // Leading zeros and the spaces around a pasted value survive: the route decides what an amount is, and the string it
     // judges has to be the one the person gave it.
     const { sent } = await pressed(' 007.00 ', () =>
-      Response.json({ invoiceId: 'INV2-1', amount: '007.00', payUrl: SHOP, reused: false }),
+      Response.json({ invoiceId: 'INV2-1', amount: '007.00', payUrl: SHOP, status: 'pending', reused: false }),
     );
     expect(invoices(sent)).toHaveLength(1);
-    expect(invoices(sent)[0]?.body).toBe('{"amount":" 007.00 "}');
+    // Read out of the JSON rather than off the raw bytes: the body now carries the intent's key beside the amount, and
+    // what this case holds is that the amount reaches the route exactly as typed, never that the body has one field.
+    expect(JSON.parse(invoices(sent)[0]?.body ?? '{}').amount).toBe(' 007.00 ');
   });
 
   it('is posted with the cookie, asking for JSON, and never in the query string', async () => {
     const { sent } = await pressed('25', () =>
-      Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }),
+      Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused: false }),
     );
     const [call] = invoices(sent);
     expect(call?.search).toBe('');
@@ -202,7 +208,9 @@ describe('an invoice', () => {
     ['a new invoice', false],
     ['a resumed one', true],
   ])('opens the payUrl in a new tab for %s and leaves this page where it is', async (_label, reused) => {
-    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused }));
+    await pressed('25', () =>
+      Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused }),
+    );
 
     // `reused: true` is ordinary success: the pending invoice came back instead of a second one.
     expect(tabs).toHaveLength(1);
@@ -214,19 +222,25 @@ describe('an invoice', () => {
   });
 
   it('opens the tab blank, inside the click, so a popup blocker has nothing to refuse', async () => {
-    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }));
+    await pressed('25', () =>
+      Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused: false }),
+    );
     // The address is assigned once the route has answered, but the window itself is opened at the press: opened after
     // the `await` it would have lost the gesture and been blocked.
     expect(tabs[0]?.url).toBe('');
   });
 
   it('severs the new tab from this window before the invoice loads', async () => {
-    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }));
+    await pressed('25', () =>
+      Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused: false }),
+    );
     expect(tabs[0]?.opener).toBeNull();
   });
 
   it('says this page updates itself, and never tells the donor to come back and reload', async () => {
-    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }));
+    await pressed('25', () =>
+      Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused: false }),
+    );
 
     const status = screen.getByRole('status');
     expect(status.textContent).toMatch(/PayPal opened in another tab/);
@@ -238,7 +252,9 @@ describe('an invoice', () => {
 
   it('falls back to this tab when the browser blocks the popup, so the invoice stays reachable', async () => {
     popupsBlocked = true;
-    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }));
+    await pressed('25', () =>
+      Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused: false }),
+    );
 
     expect(tabs).toEqual([]);
     expect(assigned).toEqual([SHOP]);
@@ -254,7 +270,13 @@ describe('an invoice', () => {
 
   it('refuses a payUrl that is not an address to pay at, closes the tab and navigates nowhere', async () => {
     await pressed('25', () =>
-      Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: 'javascript:alert(1)', reused: false }),
+      Response.json({
+        invoiceId: 'INV2-1',
+        amount: '25',
+        payUrl: 'javascript:alert(1)',
+        status: 'pending',
+        reused: false,
+      }),
     );
     expect(assigned).toEqual([]);
     expect(tabs[0]?.sent).toEqual([]);
@@ -267,6 +289,154 @@ describe('an invoice', () => {
     expect(screen.getByRole('alert').textContent).toBe('paypal_unavailable');
     expect(assigned).toEqual([]);
     expect(tabs[0]?.shut()).toBe(true);
+  });
+});
+
+/**
+ * The intent, and what the route says became of it (issue #165).
+ *
+ * The route used to decide "this is a retry" from the amount and the clock, which refused a person who genuinely wanted
+ * to give twice in fifteen minutes. The key is the intent itself: it is minted on the press, held across a retry of
+ * that press, and released once the invoice it belongs to has been settled, so the next press is a new intent.
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+const PENDING = { invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused: false };
+
+function sentBody(call: Sent | undefined): { amount?: unknown; idempotencyKey?: unknown } {
+  return JSON.parse(call?.body ?? '{}') as { amount?: unknown; idempotencyKey?: unknown };
+}
+
+/** The submit button, whatever it is called right now: a new press, or reopening the invoice that is still waiting. */
+async function press(): Promise<void> {
+  await userEvent.click(screen.getByRole('button', { name: /^(?:Donate|Open PayPal again)$/ }));
+}
+
+function mounted(answer: () => Response) {
+  const { api, sent } = stub({ 'POST /connect/donate': answer });
+  render(<DonateControl api={api} />);
+  return { sent };
+}
+
+describe('the key that names the intent', () => {
+  it('is sent beside the amount, as the 36-character lowercase UUID the route accepts', async () => {
+    const { sent } = mounted(() => Response.json(PENDING));
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
+    await press();
+
+    const body = sentBody(invoices(sent)[0]);
+    expect(body.amount).toBe('25');
+    expect(typeof body.idempotencyKey).toBe('string');
+    expect(body.idempotencyKey).toMatch(UUID);
+  });
+
+  it('comes from crypto.randomUUID rather than a string this page composed', () => {
+    // The route validates the shape, and a key assembled by hand is the one way to get it wrong quietly: this reads the
+    // source, because a regex on a random value cannot tell the browser's generator from a lookalike.
+    const source = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../src/components/DonateControl.tsx'),
+      'utf8',
+    );
+    expect(source).toMatch(/crypto\.randomUUID\(\)/);
+    expect(source).toMatch(/useRef/);
+  });
+
+  it('is the same key when the same press is retried, because that is one intent', async () => {
+    let calls = 0;
+    const { sent } = mounted(() => {
+      calls += 1;
+      return Response.json({ ...PENDING, reused: calls > 1 });
+    });
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
+    await press();
+    // The invoice is still waiting, so the button offers it again rather than starting a second one.
+    await screen.findByRole('button', { name: 'Open PayPal again' });
+    await press();
+    await waitFor(() => expect(invoices(sent)).toHaveLength(2));
+
+    expect(sentBody(invoices(sent)[0]).idempotencyKey).toBe(sentBody(invoices(sent)[1]).idempotencyKey);
+    // Both presses reached the same invoice, in a tab of its own.
+    expect(tabs.map((tab) => tab.sent)).toEqual([[SHOP], [SHOP]]);
+  });
+
+  it('is a new key for a new press once the invoice has been settled, so a second gift is never suppressed', async () => {
+    let calls = 0;
+    const { sent } = mounted(() => {
+      calls += 1;
+      return calls === 1
+        ? Response.json({ invoiceId: 'INV2-1', amount: '25', status: 'cancelled', reused: true })
+        : Response.json(PENDING);
+    });
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
+    await press();
+    await screen.findByRole('status');
+    await press();
+    await waitFor(() => expect(invoices(sent)).toHaveLength(2));
+
+    const first = sentBody(invoices(sent)[0]).idempotencyKey;
+    const second = sentBody(invoices(sent)[1]).idempotencyKey;
+    expect(first).toMatch(UUID);
+    expect(second).toMatch(UUID);
+    expect(second).not.toBe(first);
+  });
+
+  it('keeps the key across a 429, which says the invoice is still being made under it', async () => {
+    const RETRY = 'An invoice for this gift is still being made. Try again in a moment.';
+    const { sent } = mounted(() => Response.json({ error: RETRY }, { status: 429, headers: { 'retry-after': '2' } }));
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
+    await press();
+    expect(screen.getByRole('alert').textContent).toBe(RETRY);
+    await press();
+    await waitFor(() => expect(invoices(sent)).toHaveLength(2));
+
+    expect(sentBody(invoices(sent)[1]).idempotencyKey).toBe(sentBody(invoices(sent)[0]).idempotencyKey);
+  });
+});
+
+describe('an invoice that cannot be paid', () => {
+  it.each([
+    ['paid', /already gone through/i],
+    ['reversed', /already gone through/i],
+  ])('opens no tab for one the route says is %s, and says it went through', async (status, sentence) => {
+    const { sent } = mounted(() => Response.json({ invoiceId: 'INV2-1', amount: '25', status, reused: true }));
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
+    await press();
+
+    // No `payUrl` came with it, because there is nothing left to pay: the tab the press opened is closed again and this
+    // page does not navigate.
+    expect(sent).toHaveLength(1);
+    expect(tabs[0]?.sent).toEqual([]);
+    expect(tabs[0]?.shut()).toBe(true);
+    expect(assigned).toEqual([]);
+    const news = await screen.findByRole('status');
+    expect(news.textContent).toMatch(sentence);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says a cancelled invoice expired unpaid, and that pressing again starts a new one', async () => {
+    mounted(() => Response.json({ invoiceId: 'INV2-1', amount: '25', status: 'cancelled', reused: true }));
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
+    await press();
+
+    expect(tabs[0]?.sent).toEqual([]);
+    expect(tabs[0]?.shut()).toBe(true);
+    expect(assigned).toEqual([]);
+    const news = await screen.findByRole('status');
+    expect(news.textContent).toMatch(/expired/i);
+    expect(news.textContent).toMatch(/again starts a new one/i);
+    // It was news, not a refusal: the person may press the same button once more.
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Donate' })).toBeTruthy();
+  });
+
+  it('opens the tab for a pending invoice answered to a reused key, which is the same journey', async () => {
+    mounted(() => Response.json({ ...PENDING, reused: true }));
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
+    await press();
+
+    expect(tabs[0]?.sent).toEqual([SHOP]);
+    expect(assigned).toEqual([]);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 
@@ -402,7 +572,8 @@ describe('the page it is drawn on', () => {
 describe('the floating button', () => {
   function mount() {
     const { api, sent } = stub({
-      'POST /connect/donate': () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }),
+      'POST /connect/donate': () =>
+        Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused: false }),
     });
     render(
       <>
@@ -495,7 +666,7 @@ describe('the floating button', () => {
     await userEvent.keyboard('{Escape}');
     await userEvent.click(trigger);
     await userEvent.click(screen.getByRole('button', { name: 'Donate' }));
-    expect(invoices(sent)[0]?.body).toBe('{"amount":" 25 "}');
+    expect(JSON.parse(invoices(sent)[0]?.body ?? '{}').amount).toBe(' 25 ');
     // The press reaches the invoice from behind the button too; it now opens a tab of its own rather than taking
     // this page with it (issue #157), and the exact string above is what it asked PayPal for.
     expect(tabs[0]?.sent).toEqual([SHOP]);
