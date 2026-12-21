@@ -34,6 +34,34 @@ import { compose, type RenderedMail } from './shared';
 /** Where the two legal pages live. Pinned to the landing routes by `mail.test.ts`. */
 export const POLICY_PAGES = ['https://eisora.syn-forge.com/privacy', 'https://eisora.syn-forge.com/terms'] as const;
 
+/**
+ * The day, spelled the way the pages spell it: `2026-12-21` becomes
+ * "21 December 2026". It lives here rather than in each caller so the mail, the
+ * endpoint the deploy calls and the script an operator runs cannot print three
+ * different days for the same version.
+ */
+export function longDate(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  const months = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+  const month = match ? months[Number(match[2]) - 1] : undefined;
+  const day = match ? Number(match[3]) : 0;
+  if (!match || month === undefined || day < 1 || day > 31) throw new Error(`not a date: ${iso}`);
+  return `${day} ${month} ${match[1]}`;
+}
+
 export type PolicyUpdatedVars = {
   /** The day the text changed, as the pages print it: "21 December 2026". */
   changedOn: string;

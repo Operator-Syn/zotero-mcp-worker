@@ -24,6 +24,7 @@ import { sweepExpiredInvoices } from './donation-expiry';
 import { handleDonationWebhook } from './donations';
 import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
 import { handleMcpPost, methodNotAllowed } from './mcp';
+import { handlePolicyNotice, POLICY_NOTICE_ROUTE } from './notices';
 import {
   authorized,
   authorizeOAuthRequest,
@@ -250,6 +251,15 @@ export default {
     // bearer and tenancy branches like `/connect` does.
     if (url.pathname === '/paypal/webhook') {
       return handleDonationWebhook(request, env);
+    }
+
+    // The deploy's own notice to customers: the landing workflow calls this after
+    // publishing the legal pages. Its credential is `POLICY_NOTICE_TOKEN`, a shared
+    // secret rather than a customer bearer or a signature, so it sits outside the
+    // tenancy branches like `/connect` and `/paypal/webhook` do. It names no tenant
+    // and reaches none of the tool surface.
+    if (url.pathname === POLICY_NOTICE_ROUTE) {
+      return handlePolicyNotice(request, env);
     }
 
     // Spec: reject a foreign Origin to defeat DNS-rebinding style abuse. Server-to-

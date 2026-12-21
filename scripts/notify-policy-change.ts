@@ -54,6 +54,7 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { LAST_UPDATED } from '../apps/landing/src/content/legal';
+import { longDate } from '../apps/mcp/src/mail-templates/policy-updated';
 
 const ROOT = join(import.meta.dir, '..');
 const WRANGLER_CWD = join(ROOT, 'apps', 'mcp');
@@ -131,29 +132,6 @@ function query(sql: string, remote: boolean): Record<string, unknown>[] {
   return rows;
 }
 
-/** "21 December 2026" — the pages' own spelling, so the mail and the page agree. */
-function longDate(iso: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) fail(`--version must be YYYY-MM-DD, not "${iso}"`);
-  const [year, month, day] = iso.split('-').map(Number);
-  const months = [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ];
-  const name = months[(month ?? 0) - 1];
-  if (name === undefined || !day || day > 31) fail(`--version is not a real date: ${iso}`);
-  return `${day} ${name} ${year}`;
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -165,7 +143,12 @@ async function main(): Promise<void> {
   // The pages' own constant, so the mail and the page cannot name different days.
   if (!args.version) args.version = LAST_UPDATED;
 
-  const changedOn = longDate(args.version);
+  let changedOn: string;
+  try {
+    changedOn = longDate(args.version);
+  } catch (error) {
+    fail(`${error instanceof Error ? error.message : String(error)}: pass --version YYYY-MM-DD.`);
+  }
   const key = `policy:${args.version}`;
   const apiKey = process.env.MAILJET_API_KEY ?? '';
   const apiSecret = process.env.MAILJET_SECRET_KEY ?? '';

@@ -183,20 +183,27 @@ copy is the one that stays wrong after the page is corrected; a change big enoug
 of its own, and this message points at it. That is also what keeps it a template: the copy serves every
 future change and nothing is composed per version — the only var is the day.
 
-- **It is sent by `scripts/notify-policy-change.ts`, not by a route.** There is no request that
-  corresponds to "the policy changed", and nothing in the Worker should be able to trigger a message to
-  every customer. The script renders the real template (so the notice is exactly what `mail.test.ts`
-  exercises), mails only accounts that have an address and a connected key, and claims each send in
-  `email_log` as `policy-updated` / `policy:<version>` — the version being the day the text changed.
-  Run it twice and nobody is mailed twice; run it next month with a new version and everybody is.
-- **The deploy runs it, so changing the pages is the whole act.** The `landing` workflow's deploy job
-  calls the script with `--remote` after the smoke test: publishing the pages is what tells the people
-  they bind, and nobody has to remember a second step. The trigger can be that dumb because the key is
-  the page's own day — a deploy that did not move `LAST_UPDATED` finds every recipient already claimed
-  and sends nothing, so a copy fix, a dependency bump or a redeploy of unchanged text mails nobody. The
-  step runs after the smoke test because a failed notice must not leave the site unpublished; a red run
-  is the page somebody reads. Its secrets are `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` on the
-  `landing-production` environment, and the Cloudflare token needs D1 write on this database.
+- **It is sent by a request only a deploy can make, and by a script for an operator.** `/notices/policy`
+  requires `POLICY_NOTICE_TOKEN` and nothing else reaches it; `scripts/notify-policy-change.ts` does the
+  same work from a terminal for a day that was already published. There is still no customer-facing
+  request that means "the policy changed": no tenant bearer opens this route, and the shared secret is
+  not one the product ever issues. Both paths render the real template (so the notice is exactly what
+  `mail.test.ts` exercises), mail only accounts that have an address and a connected key, and claim each
+  send in `email_log` as `policy-updated` / `policy:<version>` — the version being the day the text
+  changed. Run either twice and nobody is mailed twice; next month's version mails everybody again.
+- **The deploy sends it, so changing the pages is the whole act.** The `landing` workflow's deploy job
+  posts to `/notices/policy` on this Worker after the smoke test: publishing the pages is what tells the
+  people they bind, and nobody has to remember a second step. The trigger can be that dumb because the
+  key is the page's own day — a deploy that did not move `LAST_UPDATED` finds every recipient already
+  claimed and answers `duplicate` for each, so a copy fix, a dependency bump or a redeploy of unchanged
+  text mails nobody. The step runs after the smoke test because a failed notice must not leave the site
+  unpublished; a red run is the page somebody reads.
+- **The endpoint is on this Worker, not in the workflow.** A workflow that wrote `email_log` would need a
+  Cloudflare token that can write the customer database, and the repo's rule is that the deploy token
+  stays scoped to `wrangler deploy`. The Worker already holds the database and the Mailjet pair, so the
+  notice lives here behind `POLICY_NOTICE_TOKEN` — a shared secret, not a customer credential, compared
+  in constant time, refused the same way whether it is absent, wrong or unset. What a holder can do is
+  bounded by the same claim as every other message: once per customer per published day.
 - **The version is read, not supplied.** `LAST_UPDATED` is imported from the pages themselves, so the
   notice cannot name a day the page does not state, and the two can only disagree if `--version`
   overrides it deliberately — which exists for backfilling a day that was already published.
