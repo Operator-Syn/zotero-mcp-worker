@@ -58,9 +58,37 @@ must be called only for a charge that was allowed and a tool that ran: the write
 announcement, so one made for a result that never carried it is lost. A refused charge is never an
 input, which is why no state of the pool can make a refusal speak.
 
+## The second family: a boost that is running out
+
+`kind = 'boost'` is the same mechanism asked about a donation instead of a day (issue #109). It was
+reserved by `0014` from the start — **there is no `boost_notices` table and there must not be one**:
+the row key already carries `kind`, so two families share one table without either silencing the
+other, and a second table would be two copies of one rule.
+
+The windows are `BOOST_NOTICE_WINDOWS` in `src/notices.ts`: seven days, three days, the last day,
+stored in milliseconds of remaining time because that is what `threshold` already holds.
+
+- **The cycle is the end instant**, `String(boostUntil)`. A new donation extends `boost_until`, which
+  is a different cycle, so the same three questions can be asked again about a new date. Two boosts
+  ending on the same instant are the same cycle, which is correct: nobody had two of them.
+- **Urgency runs the other way.** The usage family speaks its _highest_ fresh percentage; the boost
+  family speaks its _smallest_ fresh window. Which end of the list is urgent belongs to the family,
+  so `recordNotices` returns the fresh rows and each caller picks.
+- **A boost that has ended crosses nothing.** `boost_until` in the past is a fact the dashboard reports
+  (#110) and a reminder about it would be a sentence about the wrong thing, so the guard is
+  `remaining <= 0`.
+- **One sentence, and it is the date**: `Your donor boost ends on 2026-12-26. Limits return to the base
+  rate after that.` All three windows say the same thing, because the threshold decides _when_ it
+  speaks rather than what it says, and a countdown in two places would be two ways to be wrong. The
+  date is UTC, `toISOString().slice(0, 10)`: the server has no visitor zone, and the dashboard's own
+  line already carries the local calendar date and the day count.
+
 ## Where it is tested
 
 `packages/core/tests/notices.test.ts` drives the real `consumeUsage` into the notice on an explicit
 clock: silence at 40%, the 50% boundary, a second call, the 40% to 92% collapse, the spent sentence
 and the refusal after it, a pool with 3 left, the day rollover and a boost mid-day.
-`apps/mcp/tests/notices.test.ts` proves the same through the Worker.
+`apps/mcp/tests/notices.test.ts` proves the same through the Worker, and the boost family adds: eight
+days out silent and exactly seven days speaking, one sentence per window across many calls, a tenant
+returning with hours left hearing one sentence and having all three recorded, a second donation
+speaking again, an ended boost silent, and the two families not silencing each other.

@@ -347,6 +347,12 @@ export type GateOutcome =
       release?: () => Promise<void>;
       /** What the daily charge left behind; present exactly when a tool call was charged. */
       charge?: UsageCharge;
+      /**
+       * The tenant's own `boost_until`, carried so the notice can speak about it
+       * without a second read. Present on the tenant path, absent for the
+       * operator's shared token, which names no tenant and is never boosted.
+       */
+      boostUntil?: number | null;
     }
   | { ok: false; response: Response };
 
@@ -512,11 +518,12 @@ async function continueWithTenant(
       resetAt: decision.resetAt,
       now,
     };
-    if (reservation === null) return { ok: true, access, charge };
+    if (reservation === null) return { ok: true, access, charge, boostUntil: tenant.boostUntil };
     return {
       ok: true,
       access,
       charge,
+      boostUntil: tenant.boostUntil,
       release: () => releaseRender(env, tenant.id, reservation.lease),
       releaseHost: () => releaseHostSlot(env, reservation.host),
     };
