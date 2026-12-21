@@ -81,14 +81,14 @@ describe('the payments routes', () => {
     expect(stub.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/connect/payments/INV2-TEST-1']);
   });
 
-  it('gives the receipt tab the product name and nothing else', async () => {
+  it("gives the receipt tab its own title, not the root page's", async () => {
     stubFetch();
     await visit('/connect/payments/INV2-TEST-1');
 
     await screen.findByRole('heading', { name: 'Receipt' });
-    // The owner removed the "Receipt | " prefix from the tab: the page's own heading already says what it is,
-    // and a tab title that repeats it is noise. A title of nothing at all would leave the browser showing the URL.
-    expect(document.title).toBe('Eisora');
-    expect(document.title).not.toContain('Receipt');
+    // The owner asked for this text to go twice, believing it was page content, then reverted it once he saw it was
+    // the browser tab's name. It stays as an assertion so a later pass cannot quietly change what a person reads in
+    // their tab strip, and so the failure names the title rather than a missing element.
+    expect(document.title).toBe('Receipt | Eisora');
   });
 });
