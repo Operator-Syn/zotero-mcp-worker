@@ -19,7 +19,9 @@
  */
 
 import { EmailLogRepository } from '@zmcp/core';
-import { type RenderedMail, welcome } from './mail-templates/welcome';
+import { keyAdded } from './mail-templates/key-added';
+import { keyRemoved } from './mail-templates/key-removed';
+import type { RenderedMail } from './mail-templates/shared';
 
 const MAILJET_SEND_URL = 'https://api.mailjet.com/v3.1/send';
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -35,7 +37,7 @@ export const MAIL_FROM = { Email: 'notices@eisora.syn-forge.com', Name: 'Eisora'
 
 /**
  * `service` is a message the recipient's own action caused (they connected a
- * key), which is why it carries no unsubscribe link. A message the customer
+ * key, or took one away), which is why it carries no unsubscribe link. A message the customer
  * did not cause is a different class and needs its own rules before it exists.
  */
 export type MailClass = 'service';
@@ -49,12 +51,16 @@ export interface TemplateDefinition<Vars> {
 
 /** The closed set of registered messages, each with the vars it declares. */
 export interface TemplateVars {
-  welcome: Parameters<typeof welcome.render>[0];
+  'key-added': Parameters<typeof keyAdded.render>[0];
+  'key-removed': Parameters<typeof keyRemoved.render>[0];
 }
 
 export type MailTemplate = keyof TemplateVars;
 
-const TEMPLATES: { [K in MailTemplate]: TemplateDefinition<TemplateVars[K]> } = { welcome };
+const TEMPLATES: { [K in MailTemplate]: TemplateDefinition<TemplateVars[K]> } = {
+  'key-added': keyAdded,
+  'key-removed': keyRemoved,
+};
 
 export type MailFailureReason =
   /** No credentials set, an unknown template, or vars the template does not declare. Nothing was claimed. */

@@ -124,6 +124,24 @@ describe('audit vocabulary', () => {
 });
 
 describe('audit repository', () => {
+  it('answers the id of the row it inserted, one fresh id per event (#247)', async () => {
+    const repo = new AuditRepository(db);
+    const event = {
+      tenantId: TENANT_A,
+      actorKind: 'account' as const,
+      actorId: '1',
+      action: 'connect' as const,
+      field: 'credential' as const,
+      at: 1,
+    };
+    const first = await repo.record(event);
+    const second = await repo.record(event);
+    expect(Number.isInteger(first)).toBe(true);
+    expect(second).toBeGreaterThan(first);
+    const stored = await db.prepare('SELECT id FROM audit_events ORDER BY id').all<{ id: number }>();
+    expect(stored.results.map((row) => row.id)).toEqual([first, second]);
+  });
+
   it.each([...AUDIT_ACTIONS])('round-trips %s with its actor and instant', async (action: AuditAction) => {
     const repo = new AuditRepository(db);
     await repo.record({

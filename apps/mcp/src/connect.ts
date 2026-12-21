@@ -426,11 +426,13 @@ async function replaceCredential(
  * condition of it: if the write fails the customer's request has already done
  * what it was asked, so the failure is logged and the primary operation stands.
  * It is logged rather than swallowed so a gap in the audit is visible, and it
- * never changes the response the customer gets.
+ * never changes the response the customer gets. It answers the id of the row it wrote,
+ * or `null` when the write failed: the mails are keyed on that id, so no row means no
+ * event to key a mail on, and the caller sends nothing.
  */
-async function audit(env: Env, tenantId: string, accountId: number, action: AuditAction): Promise<void> {
+async function audit(env: Env, tenantId: string, accountId: number, action: AuditAction): Promise<number | null> {
   try {
-    await new AuditRepository(env.DB).record({
+    return await new AuditRepository(env.DB).record({
       tenantId,
       actorKind: 'account',
       actorId: String(accountId),
@@ -440,6 +442,7 @@ async function audit(env: Env, tenantId: string, accountId: number, action: Audi
     });
   } catch (error) {
     console.error(`audit: could not record ${action}`, error);
+    return null;
   }
 }
 
@@ -454,7 +457,7 @@ async function accountEmail(env: Env, accountId: number): Promise<string> {
     const account = await env.DB.prepare(ACCOUNT_EMAIL).bind(accountId).first<{ email: string | null }>();
     return account?.email?.trim() ?? '';
   } catch (error) {
-    console.error('connect: could not read the account email for the welcome', error);
+    console.error('connect: could not read the account email for a mail', error);
     return '';
   }
 }
@@ -510,14 +513,14 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
   // the same key still replaces the row, so it is a rotation.
   const replacing = (await new TenantsRepository(env.DB).getCredential(tenant.id)) !== null;
   await replaceCredential(env, tenant.id, lookup.userID, key, lookup.permissions, masterKeys);
-  await audit(env, tenant.id, accountId, replacing ? 'credential_rotated' : 'connect');
+  const auditId = await audit(env, tenant.id, accountId, replacing ? 'credential_rotated' : 'connect');
 
   // Admitted here, not before the paste: an admission is a fact about a working
   // account, so a key Zotero rejects creates neither a tenant row nor a row in
   // `tenant_admissions`, and the two still appear together or not at all.
   await admitIfNeeded(env, tenant.id);
 
-  // The welcome. Ordering, as found above: every refusal (session, body, key shape,
+  // The mail for this event. Ordering, as found above: every refusal (session, body, key shape,
   // Zotero's answer, personal-library access, keyring) returned before `ensureTenant`;
   // `replaceCredential` has stored the key and `audit` has recorded the connection, so
   // this line is reached only on a path that actually stored a credential.
@@ -528,15 +531,19 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
   // provider. The result is deliberately not read: a failed send was already logged by
   // the mailer and must never change what the customer is told.
   //
-  // `idempotencyKey: 'welcome'` is a literal: `email_log` is unique on (tenant,
-  // template, key), so a tenant gets one welcome ever and a rotation answers duplicate.
-  await sendMail(env.DB, env, {
-    tenantId: tenant.id,
-    to: await accountEmail(env, accountId),
-    template: 'welcome',
-    vars: { endpoint: env.MCP_RESOURCE },
-    idempotencyKey: 'welcome',
-  });
+  // The key is the audit row's id, not a literal: `email_log` is unique on (tenant,
+  // template, key), so one recorded event is one mail, and a second connect, with the
+  // same key or another, is a second event and a second mail (issue #247). With no audit
+  // row there is no event to key on, so nothing is sent.
+  if (auditId !== null) {
+    await sendMail(env.DB, env, {
+      tenantId: tenant.id,
+      to: await accountEmail(env, accountId),
+      template: 'key-added',
+      vars: { endpoint: env.MCP_RESOURCE },
+      idempotencyKey: `key-added:${auditId}`,
+    });
+  }
 
   return json({
     connected: true,
@@ -1296,8 +1303,24 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
     // has been deleted yet and the customer can retry.
     await new TenantsRepository(env.DB).deleteAccessTokens(tenant.id);
     await new FileLinksRepository(env.DB).deleteForTenant(tenant.id);
+    // Whether there was a key to remove decides the mail below, so it is read before the delete:
+    // a repeat disconnect finds none, and "your key was removed" would then be false.
+    const hadCredential = (await new TenantsRepository(env.DB).getCredential(tenant.id)) !== null;
     await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenant.id).run();
-    await audit(env, tenant.id, accountId, 'disconnect');
+    const auditId = await audit(env, tenant.id, accountId, 'disconnect');
+
+    // The mail for this event, keyed on its audit row like `key-added` (issue #247). The address
+    // comes from `accounts`, which this handler never touches, so reading it after the deletes
+    // is the same read as before them. Awaited inline and unread, as in `handleKey`.
+    if (hadCredential && auditId !== null) {
+      await sendMail(env.DB, env, {
+        tenantId: tenant.id,
+        to: await accountEmail(env, accountId),
+        template: 'key-removed',
+        vars: {},
+        idempotencyKey: `key-removed:${auditId}`,
+      });
+    }
   }
 
   // The key and the copies are gone, so the disconnect has happened. Ending the

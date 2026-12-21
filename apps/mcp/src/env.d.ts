@@ -33,7 +33,7 @@ interface Env {
   PAYPAL_WEBHOOK_ID: string;
   /**
    * The Mailjet API key and secret `src/mail.ts` builds its Basic header from.
-   * REQUIRED: the welcome is sent on every first connect, so a deployment
+   * REQUIRED: a mail is sent on every key added or removed, so a deployment
    * without them must refuse to deploy (`secrets.required` in `wrangler.jsonc`)
    * rather than quietly send nothing. Set with `wrangler secret put
    * MAILJET_API_KEY` and `wrangler secret put MAILJET_SECRET_KEY`.

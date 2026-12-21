@@ -1822,11 +1822,12 @@ describe('GET /connect/payments/{invoiceId} (issue #170)', () => {
 });
 
 /**
- * Issue #135: the welcome mail, with Mailjet stubbed next to Zotero. The send log
- * is read straight from the D1 binding, and the provider is a counter: "no second
- * send" is asserted on both.
+ * Issues #135 and #247: the mail a key added or removed sends, with Mailjet stubbed next
+ * to Zotero. One mail per recorded event, keyed on the audit row. The send log is read
+ * straight from the D1 binding, and the provider is a counter: "no second send" is
+ * asserted on both.
  */
-describe('welcome mail on connect', () => {
+describe('key mails on connect and disconnect', () => {
   const MAIL_ENV = { MAILJET_API_KEY: 'mj-test-api-key', MAILJET_SECRET_KEY: 'mj-test-secret-key' };
   const ADDRESS = 'reader@example.com';
   const MAILJET_SUCCESS =
@@ -1901,22 +1902,38 @@ describe('welcome mail on connect', () => {
     vi.restoreAllMocks();
   });
 
-  it('1: connecting twice sends exactly one welcome: a rotation is a duplicate with no second call', async () => {
+  /** Every message the provider was asked to send, as one string: subject, text and HTML. */
+  function sentBodies(): string {
+    return mailjet.mock.calls.map(([, init]) => String(init?.body)).join('\n');
+  }
+
+  async function auditIds(): Promise<{ id: number; action: string }[]> {
+    return (await db().prepare('SELECT id, action FROM audit_events ORDER BY id').all<{ id: number; action: string }>())
+      .results;
+  }
+
+  function disconnect(env: Env): Promise<Response> {
+    return worker.fetch(connectRequest('/connect/disconnect', LIVE_SESSION, 'POST'), env, CTX);
+  }
+
+  it('a: a key added sends one key-added to the account address, with no part of the key', async () => {
     const accountId = await accountWithEmail();
     const env = envFor({ accountId }, () => {}, MAIL_ENV);
 
     const first = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX);
     expect(first.status).toBe(200);
 
-    const rows = await logRows();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({
-      tenant_id: `acct_${accountId}`,
-      template: 'welcome',
-      idempotency_key: 'welcome',
-      recipient: ADDRESS,
-      status: 'sent',
-    });
+    const [event] = await auditIds();
+    expect(event?.action).toBe('connect');
+    expect(await logRows()).toEqual([
+      {
+        tenant_id: `acct_${accountId}`,
+        template: 'key-added',
+        idempotency_key: `key-added:${event?.id}`,
+        recipient: ADDRESS,
+        status: 'sent',
+      },
+    ]);
     expect(mailjet).toHaveBeenCalledTimes(1);
 
     const [url, init] = mailjet.mock.calls[0] as [string, RequestInit];
@@ -1928,15 +1945,57 @@ describe('welcome mail on connect', () => {
     expect(message.To).toEqual([{ Email: ADDRESS }]);
     expect(message.From).toEqual({ Email: 'notices@eisora.syn-forge.com', Name: 'Eisora' });
     expect(String(message.TextPart)).toContain(RESOURCE);
-
-    // A rotation: a different key replaces the stored one.
-    const second = await worker.fetch(postKey(LIVE_SESSION, SECOND_KEY), env, CTX);
-    expect(second.status).toBe(200);
-    expect(await logRows()).toHaveLength(1);
-    expect(mailjet).toHaveBeenCalledTimes(1);
+    expectNoKeyMaterial(sentBodies());
   });
 
-  it('2: a key Zotero refuses, or one without library access, sends nothing and logs nothing', async () => {
+  it('b: connect, rotate and disconnect make three rows under three distinct keys, one per template and audit id', async () => {
+    const accountId = await accountWithEmail();
+    const env = envFor({ accountId }, () => {}, MAIL_ENV);
+
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(200);
+    expect((await worker.fetch(postKey(LIVE_SESSION, SECOND_KEY), env, CTX)).status).toBe(200);
+    expect((await disconnect(env)).status).toBe(200);
+
+    const events = await auditIds();
+    expect(events.map((event) => event.action)).toEqual(['connect', 'credential_rotated', 'disconnect']);
+    const rows = await logRows();
+    expect(rows.map((row) => [row.template, row.idempotency_key])).toEqual([
+      ['key-added', `key-added:${events[0]?.id}`],
+      ['key-added', `key-added:${events[1]?.id}`],
+      ['key-removed', `key-removed:${events[2]?.id}`],
+    ]);
+    expect(new Set(rows.map((row) => row.idempotency_key)).size).toBe(3);
+    expect(mailjet).toHaveBeenCalledTimes(3);
+    expectNoKeyMaterial(sentBodies());
+  });
+
+  it('c: a second connect with a different key sends a second key-added, not a duplicate', async () => {
+    const accountId = await accountWithEmail();
+    const env = envFor({ accountId }, () => {}, MAIL_ENV);
+
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(200);
+    expect((await worker.fetch(postKey(LIVE_SESSION, SECOND_KEY), env, CTX)).status).toBe(200);
+
+    const rows = await logRows();
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.template)).toEqual(['key-added', 'key-added']);
+    expect(rows.map((row) => row.status)).toEqual(['sent', 'sent']);
+    expect(mailjet).toHaveBeenCalledTimes(2);
+  });
+
+  it('c2: the same key pasted again is a second recorded event, so it is a second mail', async () => {
+    const accountId = await accountWithEmail();
+    const env = envFor({ accountId }, () => {}, MAIL_ENV);
+
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(200);
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(200);
+
+    expect(await auditIds()).toHaveLength(2);
+    expect(await logRows()).toHaveLength(2);
+    expect(mailjet).toHaveBeenCalledTimes(2);
+  });
+
+  it('d: a refused key and a key without personal-library access send nothing and claim nothing', async () => {
     const accountId = await accountWithEmail();
     const env = envFor({ accountId }, () => {}, MAIL_ENV);
 
@@ -1954,7 +2013,7 @@ describe('welcome mail on connect', () => {
     expect(await credentialCount(accountId)).toBe(0);
   });
 
-  it('3: the address is the account row, not anything the request carried', async () => {
+  it('the address is the account row, not anything the request carried', async () => {
     const accountId = await accountWithEmail();
     const env = envFor({ accountId }, () => {}, MAIL_ENV);
     const request = new Request(new URL('/connect/key', RESOURCE), {
@@ -1967,7 +2026,7 @@ describe('welcome mail on connect', () => {
     expect((await logRows()).map((row) => row.recipient)).toEqual([ADDRESS]);
   });
 
-  it('5: when the credential write fails no welcome is claimed or sent', async () => {
+  it('d2: when the credential write fails no mail is claimed or sent', async () => {
     const accountId = await accountWithEmail();
     const real = db();
     // D1 down for the credential transaction only: `replaceCredential` is the one caller of `batch`.
@@ -1986,7 +2045,7 @@ describe('welcome mail on connect', () => {
     expect(await logRows()).toEqual([]);
   });
 
-  it('4: a failed send still answers 200 with the credential stored', async () => {
+  it('a failed send still answers 200 with the credential stored', async () => {
     const accountId = await accountWithEmail();
     mailjet.mockImplementation(async () => new Response('{}', { status: 500 }));
 
@@ -2000,5 +2059,18 @@ describe('welcome mail on connect', () => {
     expect(await response.json()).toMatchObject({ connected: true, zoteroUserId: String(USER_ID) });
     expect(await credentialCount(accountId)).toBe(1);
     expect((await logRows()).map((row) => row.status)).toEqual(['failed']);
+  });
+
+  it('e: disconnecting a tenant with no credential, the idempotent repeat, sends no second key-removed', async () => {
+    const accountId = await accountWithEmail();
+    const env = envFor({ accountId }, () => {}, MAIL_ENV);
+
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(200);
+    expect((await disconnect(env)).status).toBe(200);
+    expect((await logRows()).map((row) => row.template)).toEqual(['key-added', 'key-removed']);
+
+    expect((await disconnect(env)).status).toBe(200);
+    expect((await logRows()).map((row) => row.template)).toEqual(['key-added', 'key-removed']);
+    expect(mailjet).toHaveBeenCalledTimes(2);
   });
 });
