@@ -86,7 +86,9 @@ async function closeOne(
       .then((invoice) => (typeof invoice.status === 'string' ? invoice.status : null))
       .catch(() => null);
     if (status !== 'CANCELLED') {
-      console.error(`invoice sweep: ${invoiceId} cannot be cancelled (HTTP ${result.status}) and reads ${status ?? 'unknown'}`);
+      console.error(
+        `invoice sweep: ${invoiceId} cannot be cancelled (HTTP ${result.status}) and reads ${status ?? 'unknown'}`,
+      );
       return false;
     }
   }
