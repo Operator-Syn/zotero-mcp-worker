@@ -2074,3 +2074,243 @@ describe('key mails on connect and disconnect', () => {
     expect(mailjet).toHaveBeenCalledTimes(2);
   });
 });
+
+/**
+ * Issue #248: the mail an access token created or revoked sends. Mailjet is a counter next to the Zotero
+ * stub; the send log is read straight from D1. The label is the only customer text in any message, and the
+ * token value must appear in none.
+ */
+describe('token mails on create and revoke (issue #248)', () => {
+  const MAIL_ENV = { MAILJET_API_KEY: 'mj-test-api-key', MAILJET_SECRET_KEY: 'mj-test-secret-key' };
+  const ADDRESS = 'reader@example.com';
+  const MAILJET_SUCCESS =
+    '{"Messages":[{"Status":"success","To":[{"Email":"reader@example.com","MessageUUID":"u-1","MessageID":1152921512345678901,"MessageHref":"x"}]}]}';
+  const OTHER = 'other-session-id-000000000000000';
+
+  let mailjet: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+
+  interface LogRow {
+    tenant_id: string;
+    template: string;
+    idempotency_key: string;
+    recipient: string;
+    status: string;
+  }
+
+  async function logRows(): Promise<LogRow[]> {
+    return (
+      await db()
+        .prepare(
+          "SELECT tenant_id, template, idempotency_key, recipient, status FROM email_log WHERE template LIKE 'token-%' ORDER BY id",
+        )
+        .all<LogRow>()
+    ).results;
+  }
+
+  /** Every message the provider was asked to send since the last `mailjet.mockClear()`, parsed. */
+  function sentMessages(): { To: { Email: string }[]; Subject: string; TextPart: string; HTMLPart: string }[] {
+    return mailjet.mock.calls.map(
+      ([, init]) =>
+        (
+          JSON.parse(String(init?.body)) as {
+            Messages: { To: { Email: string }[]; Subject: string; TextPart: string; HTMLPart: string }[];
+          }
+        ).Messages[0] as { To: { Email: string }[]; Subject: string; TextPart: string; HTMLPart: string },
+    );
+  }
+
+  async function sha256Hex(value: string): Promise<string> {
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function tokenPost(path: string, body: unknown, cookie: string = LIVE_SESSION): Request {
+    return new Request(new URL(path, RESOURCE), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: `connect_session=${cookie}` },
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** An account with an address and a stored key. The key's own mail is cleared so only token mails are counted. */
+  async function connected(subject: string, session: string): Promise<{ env: Env; session: string; tenantId: string }> {
+    const created = await new TenantsRepository(db()).createAccount({
+      authIssuer: 'https://accounts.google.com',
+      authSubject: subject,
+    });
+    await db().prepare('UPDATE accounts SET email = ? WHERE id = ?').bind(ADDRESS, created.id).run();
+    await new AdmissionRepository(db()).admit({ tenantId: `acct_${created.id}`, at: Date.now(), by: 'test' });
+    const env = envFor({ accountId: created.id }, () => {}, { TENANCY_MODE: 'on', ...MAIL_ENV });
+    expect((await worker.fetch(postKey(session, ZOTERO_KEY), env, CTX)).status).toBe(200);
+    mailjet.mockClear();
+    return { env, session, tenantId: `acct_${created.id}` };
+  }
+
+  async function create(
+    who: { env: Env; session: string },
+    label = 'Claude Desktop',
+  ): Promise<{ id: string; label: string; token: string }> {
+    const response = await worker.fetch(tokenPost('/connect/tokens/create', { label }, who.session), who.env, CTX);
+    expect(response.status).toBe(201);
+    return (await response.json()) as { id: string; label: string; token: string };
+  }
+
+  beforeEach(async () => {
+    await db().prepare('DROP TABLE IF EXISTS email_log').run();
+    const sql = migration0021
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n')
+      .split(';')
+      .map((statement) => statement.trim())
+      .filter((statement) => statement.length > 0);
+    await db().batch(sql.map((statement) => db().prepare(statement)));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mailjet = vi.fn(async (_url: string, _init?: RequestInit) => new Response(MAILJET_SUCCESS));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url,
+        );
+        if (url.hostname === 'api.mailjet.com') return mailjet(url.href, init);
+        expect(url.hostname).toBe('api.zotero.org');
+        if (url.pathname === '/keys/current') {
+          return Response.json({ userID: USER_ID, username: 'Reader', access: zotero.access });
+        }
+        if (url.pathname === `/users/${USER_ID}/groups`) return Response.json(zotero.groups);
+        throw new Error(`unexpected fetch: ${url.href}`);
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('a: creating a token sends one token-created naming the label, to the account address', async () => {
+    const mine = await connected('owner', LIVE_SESSION);
+    const made = await create(mine, 'Claude Desktop');
+
+    expect(await logRows()).toEqual([
+      {
+        tenant_id: mine.tenantId,
+        template: 'token-created',
+        idempotency_key: `token-created:${made.id}`,
+        recipient: ADDRESS,
+        status: 'sent',
+      },
+    ]);
+    expect(mailjet).toHaveBeenCalledTimes(1);
+    const [message] = sentMessages();
+    expect(message?.To).toEqual([{ Email: ADDRESS }]);
+    expect(message?.TextPart).toContain('"Claude Desktop"');
+    expect(message?.TextPart).toContain('at most five');
+    expect(message?.TextPart).toContain('cannot be shown again');
+    expect(message?.TextPart).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+  });
+
+  it('b: revoking a token sends one token-revoked, keyed on the token id', async () => {
+    const mine = await connected('owner', LIVE_SESSION);
+    const made = await create(mine);
+    mailjet.mockClear();
+
+    const revoked = await worker.fetch(tokenPost('/connect/tokens/revoke', { id: made.id }), mine.env, CTX);
+    expect(revoked.status).toBe(200);
+
+    expect((await logRows()).filter((row) => row.template === 'token-revoked')).toEqual([
+      {
+        tenant_id: mine.tenantId,
+        template: 'token-revoked',
+        idempotency_key: `token-revoked:${made.id}`,
+        recipient: ADDRESS,
+        status: 'sent',
+      },
+    ]);
+    expect(mailjet).toHaveBeenCalledTimes(1);
+    expect(sentMessages()[0]?.TextPart).toContain('no longer works');
+  });
+
+  it('c: two tokens created back to back send two mails under two different keys', async () => {
+    const mine = await connected('owner', LIVE_SESSION);
+    const first = await create(mine, 'one');
+    const second = await create(mine, 'two');
+
+    const rows = await logRows();
+    expect(rows.map((row) => row.idempotency_key)).toEqual([`token-created:${first.id}`, `token-created:${second.id}`]);
+    expect(new Set(rows.map((row) => row.idempotency_key)).size).toBe(2);
+    expect(mailjet).toHaveBeenCalledTimes(2);
+  });
+
+  it("d: revoking a token that is not the caller's, the 404, sends nothing and claims nothing", async () => {
+    const mine = await connected('owner', LIVE_SESSION);
+    const stranger = await connected('stranger', OTHER);
+    const made = await create(mine);
+    mailjet.mockClear();
+    const before = await logRows();
+
+    const refused = await worker.fetch(tokenPost('/connect/tokens/revoke', { id: made.id }, OTHER), stranger.env, CTX);
+    expect(refused.status).toBe(404);
+    expect(await logRows()).toEqual(before);
+    expect(mailjet).not.toHaveBeenCalled();
+
+    // The owner's repeat of a revoke that already happened is the same 404 and the same silence.
+    expect((await worker.fetch(tokenPost('/connect/tokens/revoke', { id: made.id }), mine.env, CTX)).status).toBe(200);
+    mailjet.mockClear();
+    expect((await worker.fetch(tokenPost('/connect/tokens/revoke', { id: made.id }), mine.env, CTX)).status).toBe(404);
+    expect(mailjet).not.toHaveBeenCalled();
+    expect((await logRows()).filter((row) => row.template === 'token-revoked')).toHaveLength(1);
+  });
+
+  it('e: no message, and no log row, contains the token, its hash, or any prefix of either', async () => {
+    const mine = await connected('owner', LIVE_SESSION);
+    const made = await create(mine);
+    expect((await worker.fetch(tokenPost('/connect/tokens/revoke', { id: made.id }), mine.env, CTX)).status).toBe(200);
+
+    const hash = await sha256Hex(made.token);
+    const everything = `${mailjet.mock.calls.map(([, init]) => String(init?.body)).join('\n')}\n${JSON.stringify(
+      (await db().prepare('SELECT * FROM email_log').all()).results,
+    )}`;
+    expect(mailjet).toHaveBeenCalledTimes(2);
+    expect(everything).not.toContain(made.token);
+    expect(everything).not.toContain(hash);
+    // Every prefix of eight characters or more: shorter ones are common English or hex and prove nothing.
+    for (let length = 8; length <= made.token.length; length += 1) {
+      expect(everything).not.toContain(made.token.slice(0, length));
+    }
+    for (let length = 8; length <= hash.length; length += 1) {
+      expect(everything).not.toContain(hash.slice(0, length));
+    }
+  });
+
+  it('f: a label with <, & and " is escaped in the HTML part and unescaped in the text part', async () => {
+    const mine = await connected('owner', LIVE_SESSION);
+    await create(mine, '<b>R&D "lab"</b>');
+
+    const [message] = sentMessages();
+    expect(message?.HTMLPart).toContain('&lt;b&gt;R&amp;D &quot;lab&quot;&lt;/b&gt;');
+    expect(message?.HTMLPart).not.toContain('<b>');
+    expect(message?.TextPart).toContain('"<b>R&D "lab"</b>"');
+    expect(message?.Subject).not.toContain('R&D');
+  });
+
+  it('g: a long label is cut to forty characters with an ellipsis; the stored label is not changed', async () => {
+    const mine = await connected('owner', LIVE_SESSION);
+    const label = 'x'.repeat(60);
+    const made = await create(mine, label);
+
+    expect(made.label).toBe(label);
+    const [message] = sentMessages();
+    expect(message?.TextPart).toContain(`"${'x'.repeat(40)}..."`);
+    expect(message?.TextPart).not.toContain('x'.repeat(41));
+  });
+
+  it('a failed send never changes the 201 or the 200', async () => {
+    const mine = await connected('owner', LIVE_SESSION);
+    mailjet.mockImplementation(async () => new Response('{}', { status: 500 }));
+
+    const made = await create(mine);
+    expect((await worker.fetch(tokenPost('/connect/tokens/revoke', { id: made.id }), mine.env, CTX)).status).toBe(200);
+    expect((await logRows()).map((row) => row.status)).toEqual(['failed', 'failed']);
+  });
+});
