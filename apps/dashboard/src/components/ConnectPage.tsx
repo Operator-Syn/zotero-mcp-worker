@@ -5,6 +5,7 @@ import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/p
 import { AccessTokens } from './AccessTokens';
 import { Cabinet } from './Cabinet';
 import { Colophon } from './Colophon';
+import { DonateFab } from './DonateFab';
 import { Drawer } from './Drawer';
 import { Masthead } from './Masthead';
 import { DashMark, SquiggleMark, TickMark } from './marks';
@@ -457,6 +458,10 @@ function Connected({ api, account, mcpAddress, disconnect, onAsk, onCancel, onCo
         {ready && account.libraries !== null && <Cabinet />}
 
         {ready && <UsagePanel api={api} />}
+
+        {/* The entrance to a donation (issue #156): a floating button, portalled into the body. Rendered wherever the
+            meter is, and not gated by the cabinet's conditions. */}
+        {ready && <DonateFab api={api} />}
 
         {ready && <AccessTokens api={api} address={mcpAddress} onSignedOut={onSignedOut} />}
 
