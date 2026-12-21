@@ -122,8 +122,12 @@ function Figures({ usage, now }: FiguresProps) {
     <>
       {/* The note decides for itself whether there is anything to thank: it returns nothing once a boost has ended. */}
       <BoostThanks usage={usage} now={now} />
-      <p className="text-[1.05rem] text-ink">
-        <span className="font-bold">{percent}%</span> of today&rsquo;s allowance used
+      {/* One row: the share used on the left, when it resets on the right (it wraps under on a phone). */}
+      <p className="flex flex-wrap items-baseline justify-between gap-x-4 text-[1.05rem] text-ink">
+        <span>
+          <span className="font-bold">{percent}%</span> of today&rsquo;s allowance used
+        </span>{' '}
+        <span className="text-[0.95rem] text-ink-soft">{resetLine(usage.resetAt, now)}</span>
       </p>
       <progress
         className="meter mt-2"
@@ -138,17 +142,19 @@ function Figures({ usage, now }: FiguresProps) {
           {warning}
         </p>
       )}
-      <p className="mt-2 text-[1.05rem] text-ink">
-        {plural(usage.readCalls, 'request')}, {plural(usage.pages, 'scanned page')}
+      {/* What was spent and what is left, side by side: two facts about the same pool. */}
+      <p className="mt-2 flex flex-wrap gap-x-5 text-[1.05rem] text-ink">
+        <span>
+          {plural(usage.readCalls, 'request')}, {plural(usage.pages, 'scanned page')}
+        </span>{' '}
+        <span>
+          {usage.pagesRemaining > 0
+            ? `About ${usage.pagesRemaining.toLocaleString()} scanned ${usage.pagesRemaining === 1 ? 'page' : 'pages'} left today.`
+            : 'No scanned pages left today.'}
+        </span>
       </p>
-      <p className="mt-2 text-[1.05rem] text-ink">
-        {usage.pagesRemaining > 0
-          ? `About ${usage.pagesRemaining.toLocaleString()} scanned ${usage.pagesRemaining === 1 ? 'page' : 'pages'} left today.`
-          : 'No scanned pages left today.'}
-      </p>
-      <p className="mt-2 text-[0.95rem] text-ink-soft">{resetLine(usage.resetAt, now)}</p>
-      <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
-        One request is one question to your assistant. Looking at a scanned page counts as 20 requests.
+      <p className="mt-2 text-balance text-[0.95rem] text-ink-soft">
+        One request is one question to your assistant. A scanned page counts as 20 requests.
       </p>
       {boosted || boost === null ? null : <p className="mt-2 text-[0.95rem] text-ink">{boost}</p>}
     </>
