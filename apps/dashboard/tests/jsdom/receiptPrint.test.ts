@@ -31,4 +31,12 @@ describe('the print stylesheet', () => {
       expect(paper, rule).toContain(rule);
     }
   });
+
+  it('is one A4 sheet whose sizes are set in points, never in viewport units', () => {
+    expect(css).toMatch(/@page\s*\{[^}]*size:\s*A4/u);
+    const block = printBlock();
+    expect(block).not.toMatch(/\d\s*vw|clamp\(/u);
+    expect(/\.receipt-paper\s*\{([^}]*)\}/u.exec(block)?.[1] ?? '').toMatch(/height:\s*\d+mm/u);
+    expect(block).toMatch(/\.receipt-amount\s*\{[^}]*font-size:\s*\d+pt/u);
+  });
 });
