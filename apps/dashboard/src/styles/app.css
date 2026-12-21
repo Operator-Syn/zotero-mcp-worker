@@ -89,6 +89,7 @@
   --animate-stamp: stamp 460ms var(--ease-snap) both;
   --animate-strike: strike 480ms var(--ease-snap) both;
   --animate-rise: rise 420ms var(--ease-spring) both;
+  --animate-sheet: sheet-out 420ms var(--ease-out-expo) both;
 
   @keyframes stamp {
     0% {
@@ -119,6 +120,28 @@
     to {
       opacity: 1;
       translate: 0 0;
+    }
+  }
+  /*
+   * The donation panel arriving (issue #176). A sheet of paper is laid down rather than an overlay faded in: it lifts
+   * from behind the button that asked for it and flattens out of a touch of the desk's tilt. Transform and opacity
+   * only, so it composites on a phone; 420ms and `--ease-out-expo` because an overlay wants 300-500ms and a confident
+   * deceleration, not the elastic curve that belongs to buttons. It runs once on arrival and never loops, and the
+   * universal reduced-motion reset further down zeroes it through its `*` selector in both blocks, which is why nothing
+   * extra was needed for a visitor who asked for less.
+   */
+  @keyframes sheet-out {
+    from {
+      opacity: 0;
+      translate: 0 0.75rem;
+      scale: 0.97;
+      rotate: 0.8deg;
+    }
+    to {
+      opacity: 1;
+      translate: 0 0;
+      scale: 1;
+      rotate: 0deg;
     }
   }
 }
@@ -447,7 +470,15 @@
    * gutter. It is portalled into <body> for the cabinet's reason (the sheet leans), and unlike the cabinet nothing withholds
    * it: reduced motion, no WebGL and a small window are no reason to take away a way to donate. It sits above the cabinet
    * (z-index 20) and clear of the safe-area inset. The panel opens upward, is never wider than the window less a margin,
-   * and scrolls inside itself when it is taller than the space above the button. Nothing here animates.
+   * and scrolls inside itself when it is taller than the space above the button.
+   *
+   * Opening lays the panel down rather than fading an overlay in (issue #176): it rises from behind the button that asked
+   * for it and settles out of the desk's faint tilt, anchored at the button's corner through `transform-origin`. The
+   * arrival is `sheet-out` on the page's own scale — 420ms, `--ease-out-expo`, transform and opacity only — and takes no
+   * spring, because the one spring here belongs to buttons; it runs once and never loops. Closing stays instant on
+   * purpose: the panel is `hidden` whenever it is not on screen, and an exit animation would mean holding a dismissed
+   * dialog in the tree, which this surface is not allowed to do. The universal reduced-motion reset flattens the arrival
+   * for a visitor who asked for less, in the system block and in `data-motion="off"`, without hiding the panel.
    */
   .donate-fab {
     /* How far the button stands off the corner (issue #162). It was a flat 1rem, which read as a button glued to
@@ -477,6 +508,9 @@
     border: 2px solid var(--color-ink);
     background-color: var(--color-paper-old);
     box-shadow: 4px 4px 0 var(--color-ink);
+    /* The sheet comes out of the button's corner, not out of its own centre (issue #176). */
+    transform-origin: 100% 100%;
+    animation: var(--animate-sheet);
   }
   .donate-panel:focus-visible {
     outline: 3px solid var(--color-blue-pen);

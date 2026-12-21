@@ -532,6 +532,19 @@ describe('the floating button', () => {
     expect(fab).toMatch(/max-width: calc\(100vw - 2 \* var\(--donate-inset\)\)/);
     expect(panel).toMatch(/width: min\(24rem, calc\(100vw - 2 \* var\(--donate-inset\)\)\)/);
     expect(panel).toContain('overflow-y: auto');
+    // Opening lays the sheet down from the button's corner (issue #176): one authored arrival on the page's own motion
+    // scale, composited from transform and opacity only, and never a loop. `theme.test.ts` holds the scale itself; this
+    // holds that the panel is what carries it, that the origin is the corner the sheet comes out of, and that the
+    // reduced-motion reset reaches it (the universal `*` block, asserted by `theme.test.ts`).
+    expect(css).toMatch(/--animate-sheet: sheet-out 420ms var\(--ease-out-expo\) both/);
+    const sheet = /@keyframes sheet-out \{[\s\S]*?\n  \}/.exec(css)?.[0] ?? '';
+    expect(sheet).toContain('translate: 0 0.75rem');
+    expect(sheet).toContain('scale: 0.97');
+    expect(sheet).toContain('rotate: 0.8deg');
+    expect(sheet).toContain('opacity: 0');
+    expect(sheet).not.toContain('infinite');
+    expect(panel).toMatch(/animation: var\(--animate-sheet\)/);
+    expect(panel).toContain('transform-origin: 100% 100%');
   });
   it('draws the separator in the drawer and not at the head of its own panel', () => {
     // The border classes are Tailwind utilities, which sit in a later cascade layer than app.css, so a container
