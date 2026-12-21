@@ -1,14 +1,14 @@
 # Sending mail
 
 Issue #134. `src/mail.ts` is the only code in this repository that sends email, and it has one call
-site: the route that connects a key (issue #135, described at the end of this page). The table it
+two call sites, both in the connect routes (issues #135 and #247, described at the end of this page). The table it
 writes is documented in `packages/core/docs/07-email-log.md`.
 
 ## Consent comes first
 
 **A message that is not a direct answer to something the customer did may not be sent until the
-consent decision (issue #136) is recorded.** This page owns that prerequisite. The welcome is a
-`service` message: pasting a Zotero key is the customer's own action and the mail answers it, which is
+consent decision (issue #136) is recorded.** This page owns that prerequisite. `key-added` and `key-removed` are
+`service` messages: pasting or disconnecting a Zotero key is the customer's own action and the mail answers it, which is
 why issue #136 lists the connect-key slice as one that "may ship first". It is therefore not held by the
 decision. Any template that is not `service` is, and the mailer itself cannot know which is which, so the
 rule is stated here and a reviewer of the route that adds such a template checks it.
@@ -78,25 +78,45 @@ caused (connecting a key), which is why it carries no unsubscribe link. A messag
 (an announcement, a reminder) is not `service`, needs its own class with its own rules, and does not
 get added by giving a template the `service` label.
 
-## The welcome call site
+## The call sites
 
-`handleKey` in `src/connect.ts` (`POST /connect/key`) is the only caller. It sends the `welcome`
-template with `idempotencyKey: 'welcome'` and `vars: { endpoint: env.MCP_RESOURCE }`.
+Two, both in `src/connect.ts`, and both answer something the customer just did.
 
-- **When.** After the key passed every check and `replaceCredential` stored it, after the `connect` or
-  `credential_rotated` audit row, and after `admitIfNeeded`. Every refusal returns earlier, so a key
-  Zotero rejects, a key with no personal-library access and a failed credential write send nothing and
-  claim nothing. `tests/connect.test.ts` has a case for each.
-- **Who.** The address is `accounts.email`, read by the account id the session named. The request body
-  is never read for it.
-- **Why the key is the literal `welcome`.** `email_log` is unique on `(tenant, template, key)`, so the
-  literal makes a tenant's welcome a once-ever event. A timestamp, a random id or an invoice id would
-  make every connect a new key and send again. A rotation, a re-paste of the same key and a retry all
-  answer `duplicate` with no provider call. A first send that failed also keeps its key spent (see the
-  rules above): resending is a person's decision with a new key, not something connect does.
+| Route | Template | `idempotencyKey` | Vars |
+| --- | --- | --- | --- |
+| `POST /connect/key` (`handleKey`) | `key-added` | `` `key-added:${auditId}` `` | `{ endpoint: env.MCP_RESOURCE }` |
+| `POST /connect/disconnect` (`handleDisconnect`) | `key-removed` | `` `key-removed:${auditId}` `` | none |
+
+- **When, and the ordering.** `key-added` is sent after the key passed every check, `replaceCredential`
+  stored it, the `connect` or `credential_rotated` audit row was written and `admitIfNeeded` ran. Every
+  refusal returns earlier, so a key Zotero rejects, a key with no personal-library access and a failed
+  credential write send nothing and claim nothing. `key-removed` is sent after the stored file copies,
+  the tokens, the file links and the credential are deleted and the `disconnect` audit row is written.
+  `tests/connect.test.ts` has a case for each.
+- **Only a real removal is mailed.** The route records a `disconnect` for a repeat too. `key-removed` is
+  sent only if a credential row existed before the delete (revoked or not), so a repeat sends nothing:
+  "your key was removed" would be false.
+- **Who.** The address is `accounts.email`, read by the account id the session named. The request body is
+  never read for it. Disconnect never writes `accounts`, so reading it after the deletes is the same read.
+- **Why the key is the audit row's id.** `email_log` is unique on `(tenant, template, key)`, so the key
+  decides how many mails a tenant gets. A literal made the welcome once-ever, which is right for a welcome
+  and wrong for a change: a second or third change would be silent, and that is when a stranger's would
+  be. A hash of the key collides when someone re-adds the same key, an event this exists to report; a
+  timestamp or a random id makes a retried request send twice with nothing to show for it. The audit
+  row's id (`AuditRepository.record` answers it) gives one mail per **recorded event**, so the mail and
+  the history the customer can see agree. A retried request that writes a second audit row is honestly
+  two events, two rows and two mails, and `tests/connect.test.ts` says so (case `c2`).
+- **No audit row, no mail.** `audit()` answers `null` if the write failed (the request still stands). There
+  is then no event to key on, and falling back to a literal would bring back the silent second change, so
+  nothing is sent for it.
+- **What the messages never hold.** Any part of the key, its ciphertext, a library id or an item title. The
+  button names are the dashboard's own words ("Disconnect Zotero key", "Connect this key"). Neither mail
+  has a footer or an unsubscribe link: both are `service`.
 - **Awaited inline.** The handler has no `ctx` for `waitUntil`. The call never throws, so awaiting cannot
   fail the request, and awaiting keeps the log row settled before the response. The worst case is the
-  mailer's 10 s timeout (`REQUEST_TIMEOUT_MS`) on a slow provider, added to the connect response once per
-  tenant, because every later connect is a `duplicate` that makes no fetch.
+  mailer's 10 s timeout (`REQUEST_TIMEOUT_MS`) on a slow provider, added to the response once per event.
 - **The result is not read.** A failed send was already logged by the mailer and never changes what the
-  customer is told.
+  customer is told. A failed send keeps its key spent (see the rules above).
+- **The welcome is gone.** `welcome` was removed from the registry and its file deleted: nothing sends it,
+  and a registered template nothing sends is how the wrong copy gets wired to the wrong trigger. Issue
+  #249 reintroduces a signup welcome whose copy is different (next steps rather than what is stored).
