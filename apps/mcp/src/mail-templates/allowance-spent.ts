@@ -12,16 +12,17 @@
  * unsubscribe link, no footer and no invitation to reply. It makes no offer: the
  * remedy is that the allowance resets, and that is all it says.
  *
- * One var: `resetAt`, the instant the pool refills, exactly as the charge
- * returned it. It is passed through and never recomputed here, so this message
- * and the sentence in the tool result cannot name two different moments, and the
- * template reads no clock.
+ * One var: `resetAt`, the instant the pool refills, as words the caller wrote
+ * (`22 December 2026 at 16:00 UTC`). The caller holds the instant and formats it,
+ * so this template reads no clock and cannot name a moment the tool result did
+ * not name: the tool result prints the same instant as the ISO string the charge
+ * carries, because that is data in a machine's answer, and a letter spells it.
  */
 
 import { compose, type RenderedMail } from './shared';
 
 export interface AllowanceSpentVars {
-  /** When calls are accepted again, as `UsageAllowed.resetAt` states it. */
+  /** When calls are accepted again, in words: `22 December 2026 at 16:00 UTC`. */
   resetAt: string;
 }
 
@@ -34,6 +35,11 @@ export const allowanceSpent = {
   render(vars: AllowanceSpentVars): RenderedMail {
     if (typeof vars.resetAt !== 'string' || vars.resetAt.trim() === '') {
       throw new Error('allowance-spent: resetAt must be a non-empty string');
+    }
+    // A timestamp here means the caller forgot to spell it, and this message would
+    // go out with a machine's date in the middle of a sentence.
+    if (/^\d{4}-\d{2}-\d{2}T/.test(vars.resetAt)) {
+      throw new Error('allowance-spent: resetAt must be words, not an ISO timestamp');
     }
     return compose('Your Eisora allowance for today is used up', [
       `Your assistant has used the last of today’s Eisora allowance. Until ${vars.resetAt}, its calls to your library will be refused.`,
