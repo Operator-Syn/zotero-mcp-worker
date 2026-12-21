@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 import { BOOST_MULTIPLIER } from '~/lib/allowance';
 import type { ConnectApi } from '~/lib/api';
 import { boostDaysAfter, DONATION_BOOST_DAYS, DONATION_MAX_AMOUNT, DONATION_MIN_AMOUNT } from '~/lib/donations';
@@ -25,6 +25,20 @@ interface DonateControlProps {
  * to still be there when they return to the tab.
  */
 type Phase = 'ready' | 'starting' | 'waiting';
+
+/**
+ * What the page says about an invoice that is already over (issue #165).
+ *
+ * None of these answers carries a `payUrl`, because there is nothing left to pay: the route sends `paid`, `reversed` or
+ * `cancelled` when the key names an invoice that has moved on. `paid` and `reversed` are the money having gone through
+ * and, in the second case, PayPal having taken it back; `cancelled` is an invoice that expired unpaid, which is the one
+ * case where pressing the button again is exactly what the person should do.
+ */
+const SETTLED_NEWS: Readonly<Record<'paid' | 'reversed' | 'cancelled', string>> = {
+  paid: 'That invoice had already gone through, so there is nothing left to pay.',
+  reversed: 'That invoice had already gone through and PayPal has since reversed it, so there is nothing left to pay.',
+  cancelled: 'That link expired before it was paid. Pressing Donate again starts a new one.',
+};
 
 /**
  * Sends the tab the press opened to `payUrl`, and says whether that worked.
@@ -60,10 +74,26 @@ function sendToInvoice(tab: Window | null, payUrl: string): boolean {
  * PayPal never sends the donor back to rebuild it. The page now stays and its own poll is what announces the
  * donation. A blocked popup, or a tab the visitor closed before the route answered, falls back to this tab: the
  * invoice has to stay reachable either way.
+ *
+ * A press is one intent, and the key it mints is what says so (issue #165). The invoice that key names is the answer to
+ * the press and to any retry of it; once the route says that invoice is over — paid, reversed or expired unpaid — there
+ * is no `payUrl` to open and the page says what became of it, because handing someone an address that takes no money is
+ * the failure this replaced.
  */
 export function DonateControl({ api, topRule = true }: DonateControlProps) {
   const [phase, setPhase] = useState<Phase>('ready');
   const [problem, setProblem] = useState<string | null>(null);
+  const [news, setNews] = useState<string | null>(null);
+  /**
+   * The key naming the intent behind the press in flight (issue #165).
+   *
+   * A ref, and minted on the press rather than during a render: a value minted in a render is a new value on every
+   * render, which would make a retry of the same press look like a second donation — the exact defect the key exists to
+   * remove. Nothing is drawn from it, so nothing breaks when it changes without a render. It is released only once the
+   * invoice it names has been settled, because until then the invoice *is* the intent: a second press reopens it rather
+   * than asking PayPal for another one.
+   */
+  const intent = useRef<string | null>(null);
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,15 +101,19 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
     const field = event.currentTarget.elements.namedItem('amount');
     if (!(field instanceof HTMLInputElement)) return;
 
+    if (intent.current === null) intent.current = crypto.randomUUID();
+    const idempotencyKey = intent.current;
+
     setPhase('starting');
     setProblem(null);
+    setNews(null);
     // Opened here, inside the click, and pointed at the invoice only once the route has answered: a window opened
     // after an `await` has lost the gesture that allows it, and the browser blocks it as a popup.
     const tab = window.open('', '_blank');
-    const result = await api.donate(field.value);
-    if (result.kind === 'started') {
+    const result = await api.donate(field.value, idempotencyKey);
+    if (result.kind === 'started' && result.status === 'pending') {
       // A resumed invoice (`reused: true`) reaches exactly this: the pending invoice is the intent, and the person
-      // pays the same way.
+      // pays the same way. The key stays held, so the next press reopens this invoice instead of making another.
       if (sendToInvoice(tab, result.payUrl)) {
         setPhase('waiting');
         return;
@@ -87,7 +121,17 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
       window.location.assign(result.payUrl);
       return;
     }
-    // Nothing was started, so the blank tab this press opened is closed rather than left on screen.
+    if (result.kind === 'started') {
+      // The invoice is over, so the intent is over: the key is released and the next press is a new donation rather
+      // than a second look at this one. There was no address to pay at, so the tab the press opened is closed again.
+      intent.current = null;
+      tab?.close();
+      setPhase('ready');
+      setNews(SETTLED_NEWS[result.status]);
+      return;
+    }
+    // Nothing was started, so the blank tab this press opened is closed rather than left on screen. The key is kept:
+    // a refusal or a failure made no invoice, so the next press is still the same intent and must not become a second.
     tab?.close();
     setPhase('ready');
     setProblem(result.message);
@@ -140,9 +184,20 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
           enough.
         </p>
       )}
-      <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
-        PayPal opens in a new tab with the invoice already made out. Nothing is charged until you pay it there.
-      </p>
+      {/* The news that this intent's invoice is already over. `role="status"` is what makes it spoken on arrival rather
+          than a paragraph that quietly appeared, and it is not an alert: nothing failed and there is nothing to correct. */}
+      {news !== null && (
+        <p role="status" className="mt-3 max-w-xl text-[1.05rem] text-ink">
+          {news}
+        </p>
+      )}
+      {/* Said only while a press can still open an invoice: once the route has answered that the invoice is over, no tab
+          opened and this sentence would describe something that did not happen. */}
+      {news === null && (
+        <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
+          PayPal opens in a new tab with the invoice already made out. Nothing is charged until you pay it there.
+        </p>
+      )}
     </div>
   );
 }
