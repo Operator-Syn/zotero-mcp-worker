@@ -12,6 +12,21 @@ interface DoodleProps {
   readonly children: ReactNode;
 }
 
+/** The pen's start delay as a class; the page uses these and no others, and an unlisted one starts at once. */
+const DRAW_DELAY_CLASS: Readonly<Record<number, string>> = {
+  110: '[--draw-delay:110ms]',
+  120: '[--draw-delay:120ms]',
+  160: '[--draw-delay:160ms]',
+  220: '[--draw-delay:220ms]',
+  240: '[--draw-delay:240ms]',
+  250: '[--draw-delay:250ms]',
+  350: '[--draw-delay:350ms]',
+  360: '[--draw-delay:360ms]',
+  450: '[--draw-delay:450ms]',
+  650: '[--draw-delay:650ms]',
+  800: '[--draw-delay:800ms]',
+};
+
 /** A pen stroke that draws itself each time it scrolls into view. Decorative, so it is hidden from assistive tech. */
 function Doodle({ viewBox, className, delay = 0, strokeWidth = 3.2, stretch = false, children }: DoodleProps) {
   const { ref, inView } = useInView<SVGSVGElement>({ threshold: 0.25 });
@@ -29,8 +44,7 @@ function Doodle({ viewBox, className, delay = 0, strokeWidth = 3.2, stretch = fa
       strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={className}
-      style={{ '--draw-delay': `${delay}ms` }}
+      className={`${DRAW_DELAY_CLASS[delay] ?? ''} ${className ?? ''}`.trim()}
     >
       {children}
     </svg>
