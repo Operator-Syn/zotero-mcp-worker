@@ -50,7 +50,7 @@ export const policyUpdated = {
       'A change to Eisora’s privacy policy and terms of service',
       [
         `Eisora’s privacy policy and terms of service are updated as of ${vars.changedOn}. Both are on the slips below, and the one that changed carries that date at the top of its page.`,
-        'This message does not summarise the change, on purpose: a summary is a second copy of the policy, and a second copy is the version that goes out of date. The pages are the text.',
+        'Thank you for being someone who reads this. The page is the whole of it, word for word, which is why this note sends you there rather than a shortened version that could drift away from the real thing.',
         {
           text: 'Nothing here needs doing. If you would rather not carry on, disconnect your key in the dashboard, or write to us to have your account record deleted.',
           marked: true,
