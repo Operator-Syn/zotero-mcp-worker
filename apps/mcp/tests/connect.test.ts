@@ -577,6 +577,52 @@ describe('connect CORS: the dashboard origin only', () => {
     expect(foreign.headers.get('access-control-allow-origin')).toBeNull();
   });
 
+  it('11b: the receipt route answers the same preflight, and only to the dashboard (#209)', async () => {
+    // The receipt path is matched by a pattern rather than by a key of
+    // `ROUTE_METHODS`, so its preflight is the case that used to land in
+    // `handlePayment` and answer `405`.
+    const preflight = await worker.fetch(
+      new Request(new URL('/connect/payments/INV2-TEST-1', RESOURCE), {
+        method: 'OPTIONS',
+        headers: { origin: DASHBOARD, 'access-control-request-method': 'GET' },
+      }),
+      envFor(null),
+      CTX,
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+    expect(preflight.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(preflight.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS');
+    expect(preflight.headers.get('access-control-allow-headers')).toMatch(/Content-Type/i);
+    // A preflight is answered before the session is read, so no cookie was needed.
+    expect(preflight.headers.get('vary')).toContain('Origin');
+
+    const foreign = await worker.fetch(
+      new Request(new URL('/connect/payments/INV2-TEST-1', RESOURCE), {
+        method: 'OPTIONS',
+        headers: { origin: 'https://evil.example', 'access-control-request-method': 'GET' },
+      }),
+      envFor(null),
+      CTX,
+    );
+    expect(foreign.status).toBe(403);
+    expect(foreign.headers.get('access-control-allow-origin')).toBeNull();
+    expect(foreign.headers.get('access-control-allow-credentials')).toBeNull();
+    expect(foreign.headers.get('access-control-allow-methods')).toBeNull();
+
+    // The dispatch itself is unchanged: `OPTIONS` reached the handler before the
+    // fix only because no preflight answered it, and a foreign path is still 404.
+    const notReceipt = await worker.fetch(
+      new Request(new URL('/connect/payments/a/b', RESOURCE), {
+        method: 'OPTIONS',
+        headers: { origin: DASHBOARD, 'access-control-request-method': 'GET' },
+      }),
+      envFor(null),
+      CTX,
+    );
+    expect(notReceipt.status).toBe(404);
+  });
+
   it('12: a request with no Origin gets no CORS headers, and never a wildcard', async () => {
     const response = await worker.fetch(
       connectRequest('/connect/state', LIVE_SESSION),
@@ -1469,6 +1515,19 @@ describe('GET /connect/payments (issue #168)', () => {
     expect(response.status).toBe(200);
     return (await response.json()) as Page;
   }
+
+  it('a place reserved for an invoice PayPal has not named yet is not history (#206)', async () => {
+    await seed(tenantA());
+    await invoiceRow('tenant-a', 'INV-1', 2_000, 'paid', '10.00');
+    // The row `POST /connect/donate` holds while it mints the invoice: a place
+    // taken, no id to pay and no receipt to read.
+    await invoiceRow('tenant-a', 'reserve:00000000000000000000000000000000', 3_000, 'pending', '10.00');
+
+    const body = await page(await accountOf('tenant-a'));
+
+    expect(body.payments.map((row) => row.invoiceId)).toEqual(['INV-1']);
+    expect(body.nextCursor).toBeNull();
+  });
 
   it('answers the contract shape, newest first, with no extra field on a row', async () => {
     await seed(tenantA());
