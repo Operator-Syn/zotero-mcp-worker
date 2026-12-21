@@ -87,7 +87,7 @@
   --dur-slow: 560ms;
 
   --animate-stamp: stamp 460ms var(--ease-snap) both;
-  --animate-seal: seal 480ms var(--ease-snap) both;
+  --animate-strike: strike 480ms var(--ease-snap) both;
   --animate-rise: rise 420ms var(--ease-spring) both;
 
   @keyframes stamp {
@@ -449,12 +449,12 @@
     background-color: rgb(255 229 102 / 0.3);
   }
   /*
-   * The thank-you a donation earns (issue #131). A note on gold-edged paper, tilted like the rest of the desk, with a wax
-   * seal stamped "2 x" that strikes once as it appears. It sits inside the allowance drawer, above the figures, so a
+   * The thank-you a donation earns (issue #131). A note on gold-edged paper, tilted like the rest of the desk, with a printed
+   * stamp ("2×", flat red ink, issue #143) that strikes once as it appears. It sits inside the allowance drawer, above the figures, so a
    * donor meets it before the meter. Every duration is the page's own motion scale, and the reduced-motion rules below
    * flatten the strike; nothing here runs again after it lands.
    */
-  @keyframes seal {
+  @keyframes strike {
     0% {
       scale: 2.2;
       opacity: 0;
@@ -479,42 +479,57 @@
     outline: 3px double rgb(176 141 52);
     outline-offset: -0.95rem;
   }
-  .thanks-seal {
+  /* The stamp: flat red ink on paper, which is what an impression is. It multiplies into the page like the other stamp. */
+  .thanks-stamp {
     position: absolute;
-    top: -1.35rem;
-    right: 1.3rem;
-    display: grid;
-    place-items: center;
-    width: 4.1rem;
-    height: 4.1rem;
-    /* Wax: a red that darkens to the edge, an edge that is not a circle, and a stamped ring. */
-    background: radial-gradient(circle at 34% 28%, #e2564a, #b32a20 58%, #7d1a13);
-    color: #fff4e6;
-    font-family: var(--font-pen);
-    font-size: 2rem;
-    line-height: 1;
-    border-radius: 46% 54% 52% 48% / 52% 46% 54% 48%;
+    top: -1.9rem;
+    right: 0.9rem;
+    width: 6.4rem;
+    height: 6.4rem;
+    color: var(--color-red-pen);
+    mix-blend-mode: multiply;
+    opacity: 0.93;
     rotate: -9deg;
-    text-shadow: 0 1px 0 rgb(90 20 14 / 0.55);
-    box-shadow:
-      0 3px 6px rgb(29 27 24 / 0.32),
-      inset 0 0 0 2px rgb(255 255 255 / 0.22),
-      inset 0 0 0 0.45rem rgb(125 26 19 / 0.4);
-    animation: var(--animate-seal);
+    animation: var(--animate-strike);
   }
-  /* Its ribbon, tucked behind the wax. */
-  .thanks-seal::before {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    left: 50%;
-    top: 62%;
-    width: 2.1rem;
-    height: 2.4rem;
-    translate: -50% 0;
-    background: linear-gradient(#a8261c, #7a1912);
-    clip-path: polygon(0 0, 100% 0, 78% 100%, 50% 74%, 22% 100%);
-    rotate: 9deg;
+  /* On a phone the title runs nearly to the stamp, so the stamp is smaller and tucked closer to the corner. */
+  @media (max-width: 30rem) {
+    .thanks-stamp {
+      top: -1.5rem;
+      right: 0.55rem;
+      width: 4.8rem;
+      height: 4.8rem;
+    }
+  }
+  .thanks-stamp svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .thanks-stamp-ring {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 3.4;
+  }
+  .thanks-stamp-ring-thin {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.2;
+  }
+  .thanks-stamp-mark {
+    fill: currentColor;
+    font-family: var(--font-serif);
+    font-size: 34px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .thanks-stamp-word {
+    fill: currentColor;
+    font-family: var(--font-serif);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
   }
   .thanks-kicker {
     margin: 0;
