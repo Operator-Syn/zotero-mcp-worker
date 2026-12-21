@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NO_SCRIPT_CSS } from '~/lib/noScript';
 import { LOCAL_ORIGINS, ORIGINS, PRODUCTION_ORIGINS } from '~/lib/origins';
-import { contentSecurityPolicy, currentCspNonce, NO_SCRIPT_CSS_HASH } from '~/lib/security';
+import { contentSecurityPolicy, currentCspNonce, NO_SCRIPT_CSS_HASH, withSecurityHeaders } from '~/lib/security';
+import assetHeadersSource from '../../public/_headers?raw';
 
 /**
  * The response the Worker serves, driven through its real entry (`src/server.ts`) with only Start's renderer replaced.
@@ -166,5 +167,106 @@ describe('the security headers on a Worker response', () => {
     expect(directives(csp).get('connect-src')).toBe(`${LOCAL_ORIGINS.auth} ${LOCAL_ORIGINS.mcp}`);
     expect(csp).not.toContain(PRODUCTION_ORIGINS.auth);
     expect(csp).not.toContain(PRODUCTION_ORIGINS.mcp);
+  });
+});
+
+/**
+ * The assets layer serves `public/` and the built bundle before the Worker, so `src/lib/security.ts` never runs
+ * for them (issue #225). `public/_headers` is the file that layer reads; `_headers` syntax has no named
+ * placeholders in Workers assets, only a path or a trailing `*`, so this parses that subset.
+ */
+interface HeaderRule {
+  readonly pattern: string;
+  readonly headers: (readonly [string, string])[];
+}
+
+function headerRules(source: string): HeaderRule[] {
+  const rules: HeaderRule[] = [];
+  let current: HeaderRule | undefined;
+  for (const line of source.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    if (!/^\s/.test(line)) {
+      current = { pattern: trimmed, headers: [] };
+      rules.push(current);
+      continue;
+    }
+    const colon = trimmed.indexOf(':');
+    if (colon === -1 || current === undefined) throw new Error(`malformed _headers line: ${line}`);
+    current.headers.push([trimmed.slice(0, colon).trim().toLowerCase(), trimmed.slice(colon + 1).trim()]);
+  }
+  return rules;
+}
+
+function matchesAsset(pattern: string, path: string): boolean {
+  return pattern.endsWith('*') ? path.startsWith(pattern.slice(0, -1)) : pattern === path;
+}
+
+/** The headers the assets layer would apply to `path`: matching blocks in order, later values winning. */
+function headersForAsset(path: string): Map<string, string> {
+  const applied = new Map<string, string>();
+  for (const rule of headerRules(assetHeadersSource)) {
+    if (!matchesAsset(rule.pattern, path)) continue;
+    for (const [name, value] of rule.headers) applied.set(name, value);
+  }
+  return applied;
+}
+
+const ASSET_PATHS = ['/assets/index-abc123.js', '/assets/app-abc123.css', '/fonts/libre-caslon-text-400-latin.woff2'];
+
+const ASSET_HEADER_NAMES = [
+  'x-content-type-options',
+  'referrer-policy',
+  'strict-transport-security',
+  'x-frame-options',
+];
+
+const builtAssetHeaders = import.meta.glob<string>('/dist/client/*', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
+describe('the security headers on static assets (issue #225)', () => {
+  it('gives every asset path the same four headers the Worker sets, by exact value', () => {
+    for (const path of ASSET_PATHS) {
+      const headers = headersForAsset(path);
+      expect(headers.get('x-content-type-options'), path).toBe('nosniff');
+      expect(headers.get('referrer-policy'), path).toBe('no-referrer');
+      expect(headers.get('strict-transport-security'), path).toBe('max-age=31536000; includeSubDomains');
+      expect(headers.get('x-frame-options'), path).toBe('DENY');
+    }
+  });
+
+  it('keeps the asset values equal to the ones withSecurityHeaders sets, so the two cannot drift', () => {
+    const workerHeaders = withSecurityHeaders(new Response('asset'), ORIGINS).headers;
+    for (const path of ASSET_PATHS) {
+      const headers = headersForAsset(path);
+      for (const name of ASSET_HEADER_NAMES) {
+        expect(headers.get(name), `${name} on ${path}`).toBe(workerHeaders.get(name));
+      }
+    }
+  });
+
+  it('does not restate the document CSP on assets, and sets no detached or unknown security header', () => {
+    for (const path of ASSET_PATHS) {
+      const headers = headersForAsset(path);
+      expect(headers.has('content-security-policy'), path).toBe(false);
+      expect([...headers.keys()].sort()).toEqual([...ASSET_HEADER_NAMES].sort());
+    }
+    for (const rule of headerRules(assetHeadersSource)) {
+      for (const [name] of rule.headers) {
+        expect(name).not.toBe('content-security-policy');
+      }
+    }
+  });
+
+  it('ships the file unchanged in the built client directory, so the assets layer receives it', () => {
+    // CI's `bun run check` does not build, so dist/ exists only in a checkout that ran the dashboard build. When
+    // it does, the copy in dist/client/ must be byte-identical to public/_headers.
+    const copies = Object.entries(builtAssetHeaders)
+      .filter(([path]) => path.endsWith('/_headers'))
+      .map(([, source]) => source);
+    expect(copies).toEqual(copies.map(() => assetHeadersSource));
   });
 });
