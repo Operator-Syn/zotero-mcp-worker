@@ -169,6 +169,21 @@ function sameDay(a: number, b: number): boolean {
 }
 
 /**
+ * Whole days between two instants' local midnights.
+ *
+ * Counted on the calendar rather than as elapsed time divided by 24 hours: a boost that crosses a daylight-saving
+ * change is seven calendar days apart but 167 or 169 hours, and dividing would print eight or six while the date
+ * beside it said otherwise. The round absorbs the hour.
+ */
+function calendarDays(from: number, to: number): number {
+  const start = new Date(from);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(to);
+  end.setHours(0, 0, 0, 0);
+  return Math.round((end.getTime() - start.getTime()) / DAY_MS);
+}
+
+/**
  * What to say about a donation boost, from the clock the panel already runs.
  *
  * Null is a tenant that was never boosted, which is why it says nothing; a boost in the past is a different fact
@@ -180,6 +195,6 @@ export function boostLine(boostUntil: number | null, now: number): string | null
   if (boostUntil === null) return null;
   if (boostUntil <= now) return `Boost ended on ${calendarDate(boostUntil)}. Limits are back to the base rate.`;
   if (sameDay(boostUntil, now)) return 'Donor boost ends today.';
-  const days = Math.ceil((boostUntil - now) / DAY_MS);
+  const days = calendarDays(now, boostUntil);
   return `Donor boost until ${calendarDate(boostUntil)} — ${plural(days, 'day')} left.`;
 }

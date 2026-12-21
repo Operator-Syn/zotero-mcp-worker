@@ -373,9 +373,11 @@ describe('boostLine', () => {
     expect(boostLine(T, T - 1)).toBe('Donor boost ends today.');
   });
 
-  it('counts a part-day as a day, so the last full day is not called a day short', () => {
-    expect(boostLine(T + 5.2 * 86_400_000, T)).toBe('Donor boost until 2026-12-25 — 6 days left.');
+  it('counts calendar days, so the number matches the date beside it', () => {
+    expect(boostLine(T + 5.2 * 86_400_000, T)).toBe('Donor boost until 2026-12-25 — 5 days left.');
     expect(boostLine(T + 1 * 86_400_000, T)).toBe('Donor boost until 2026-12-21 — 1 day left.');
+    // Seven days apart, though a daylight-saving change makes it 167 or 169 hours: the date rules, not the hours.
+    expect(boostLine(T + 7 * 86_400_000 + 3_600_000, T)).toBe('Donor boost until 2026-12-27 — 7 days left.');
   });
 
   it('says nothing for a tenant that was never boosted', () => {
