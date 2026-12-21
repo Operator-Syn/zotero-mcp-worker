@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createConnectApi } from '~/lib/api';
 
 /**
@@ -358,5 +358,66 @@ describe('the access token calls', () => {
       kind: 'failed',
       message: 'The server could not be reached.',
     });
+  });
+});
+
+describe('the receipt id before a request is built (issue #204)', () => {
+  it.each(['..', '.', 'a'.repeat(200), 'INV/1', 'INV%2F1', ''])('refuses %s without sending anything', async (id) => {
+    const { api, sent } = clientAnswering(() => Response.json({}));
+    await expect(api.getReceipt(id)).resolves.toMatchObject({ kind: 'gone' });
+    expect(sent).toEqual([]);
+  });
+
+  it('asks for a receipt whose id has the shape this page builds', async () => {
+    const { api, sent } = clientAnswering(() => Response.json({ error: 'no such receipt' }, { status: 404 }));
+    await expect(api.getReceipt('INV2-1')).resolves.toMatchObject({ kind: 'gone' });
+    expect(sent.map((call) => `${call.init.method} ${call.url}`)).toEqual([`GET ${MCP}/connect/payments/INV2-1`]);
+  });
+});
+
+describe('where a payment may send the person (issue #205)', () => {
+  const donation = (payUrl: string) => () =>
+    Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl, reused: false });
+  const UNREADABLE = 'The server answered, but not in a shape this page can read.';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    'https://www.paypal.com/invoice/payerView/details/INV2-TEST',
+    'https://paypal.com/invoice/payerView/details/INV2-TEST',
+    'https://pay.paypal.com/x',
+  ])('accepts %s', async (payUrl) => {
+    const { api } = clientAnswering(donation(payUrl));
+    await expect(api.donate('25')).resolves.toEqual({ kind: 'started', payUrl, reused: false });
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'http://paypal.com/x',
+    'https://evil.example/x',
+    'https://paypal.com.evil.example/x',
+    'https://notpaypal.com/x',
+  ])('refuses %s, with no navigation to offer', async (payUrl) => {
+    const { api } = clientAnswering(donation(payUrl));
+    await expect(api.donate('25')).resolves.toEqual({ kind: 'failed', message: UNREADABLE });
+  });
+
+  it('accepts the sandbox host in the dev build', async () => {
+    vi.stubEnv('DEV', true);
+    const payUrl = 'https://www.sandbox.paypal.com/invoice/payerView/details/INV2-TEST';
+    const { api } = clientAnswering(donation(payUrl));
+    await expect(api.donate('25')).resolves.toEqual({ kind: 'started', payUrl, reused: false });
+  });
+
+  it.each([
+    'https://www.sandbox.paypal.com/invoice/payerView/details/INV2-TEST',
+    'https://sandbox.paypal.com/x',
+    'https://other.sandbox.paypal.com/x',
+  ])('refuses %s in the production build', async (payUrl) => {
+    vi.stubEnv('DEV', false);
+    const { api } = clientAnswering(donation(payUrl));
+    await expect(api.donate('25')).resolves.toEqual({ kind: 'failed', message: UNREADABLE });
   });
 });
