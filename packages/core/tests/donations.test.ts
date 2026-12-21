@@ -1,9 +1,11 @@
 import { env } from 'cloudflare:test';
 import {
   DONATION_CURRENCY,
+  DONATION_INVOICE_SQL,
   DONATION_INVOICE_TTL_MS,
   DonationInvoiceRepository,
   DonationRepository,
+  donationIdempotencyKeyAccepted,
   donationInvoice,
   invoiceAmount,
   invoiceTenantId,
@@ -20,6 +22,7 @@ import migration0011 from '../migrations/0011_donation_invoices.sql?raw';
 import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 import migration0018 from '../migrations/0018_donation_invoices_currency_and_state.sql?raw';
 import migration0019 from '../migrations/0019_donation_invoice_expiry.sql?raw';
+import migration0020 from '../migrations/0020_donation_idempotency_key.sql?raw';
 
 /**
  * Issue #64: the donation idempotency record and the invoice arithmetic. The
@@ -32,6 +35,8 @@ const db = env.DB;
 const TENANT = 'tenant-a';
 const NOW = 1_700_000_000_000;
 const PAID_AT = NOW + 60_000;
+const KEY_A = '3f2b8c1e-9a4d-4e7b-8c21-5d6e7f809a1b';
+const KEY_B = '0b1c2d3e-4f50-4a61-b072-8394a5b6c7d8';
 
 function statements(sql: string): string[] {
   return sql
@@ -106,6 +111,7 @@ beforeEach(async () => {
     migration0017,
     migration0018,
     migration0019,
+    migration0020,
   );
   await seedTenant(TENANT);
 });
@@ -193,13 +199,13 @@ describe('DonationInvoiceRepository.markPaid', () => {
     await expect(repo.markPaid('INV2-NOPE', PAID_AT)).resolves.toBe(false);
   });
 
-  it('does not hand a paid invoice back to the resume lookup', async () => {
+  it('answers a paid invoice to its key as paid, never as pending', async () => {
     const repo = new DonationInvoiceRepository(db);
-    await send(repo, 'INV2-C');
-    await expect(repo.pendingFor(TENANT, '2.00', NOW, NOW)).resolves.toMatchObject({ invoiceId: 'INV2-C' });
+    await repo.record({ invoiceId: 'INV2-C', tenantId: TENANT, amount: '2.00', createdAt: NOW, idempotencyKey: KEY_A });
+    await expect(repo.forIntent(TENANT, KEY_A)).resolves.toMatchObject({ invoiceId: 'INV2-C', status: 'pending' });
 
     await repo.markPaid('INV2-C', PAID_AT);
-    await expect(repo.pendingFor(TENANT, '2.00', NOW, NOW)).resolves.toBeNull();
+    await expect(repo.forIntent(TENANT, KEY_A)).resolves.toMatchObject({ invoiceId: 'INV2-C', status: 'paid' });
   });
 });
 
@@ -570,13 +576,6 @@ describe('invoice expiry (#182)', () => {
     await expect(row('E-1')).resolves.toEqual({ status: 'pending', expires_at: NOW + 86_400_000 });
   });
 
-  it('the resume lookup refuses an expired invoice even inside the resume window', async () => {
-    await send('E-2');
-    await expect(repo().pendingFor(TENANT, '2.00', 0, LATER - 1)).resolves.toMatchObject({ invoiceId: 'E-2' });
-    await expect(repo().pendingFor(TENANT, '2.00', 0, LATER)).resolves.toBeNull();
-    await expect(repo().pendingFor(TENANT, '2.00', 0, LATER + 1)).resolves.toBeNull();
-  });
-
   it('expired() returns only pending rows past their expiry, oldest first, capped', async () => {
     await send('OLD-1', NOW);
     await send('OLD-2', NOW + 1000);
@@ -672,5 +671,131 @@ describe('0019 expiry column', () => {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'donation_invoices_tenant'")
       .all();
     expect(indexes.results).toHaveLength(1);
+  });
+});
+
+describe('the intent key (#165)', () => {
+  const repo = () => new DonationInvoiceRepository(db);
+
+  async function send(invoiceId: string, tenantId: string, key?: string): Promise<void> {
+    await repo().record({
+      invoiceId,
+      tenantId,
+      amount: '2.00',
+      createdAt: NOW,
+      ...(key === undefined ? {} : { idempotencyKey: key }),
+    });
+  }
+
+  it('forIntent finds the row in every status, and nothing for a key it has not seen', async () => {
+    for (const [id, key] of [
+      ['I-PEND', '00000000-0000-4000-8000-000000000001'],
+      ['I-CANC', '00000000-0000-4000-8000-000000000002'],
+      ['I-PAID', '00000000-0000-4000-8000-000000000003'],
+      ['I-REV', '00000000-0000-4000-8000-000000000004'],
+    ] as const) {
+      await send(id, TENANT, key);
+    }
+    await db.prepare("UPDATE donation_invoices SET status = 'cancelled' WHERE invoice_id = 'I-CANC'").run();
+    await repo().markPaid('I-PAID', PAID_AT);
+    await repo().markPaid('I-REV', PAID_AT);
+    await repo().markReversed('I-REV');
+
+    const found = await Promise.all(
+      [1, 2, 3, 4].map((n) => repo().forIntent(TENANT, `00000000-0000-4000-8000-00000000000${n}`)),
+    );
+    expect(found.map((row) => [row?.invoiceId, row?.status])).toEqual([
+      ['I-PEND', 'pending'],
+      ['I-CANC', 'cancelled'],
+      ['I-PAID', 'paid'],
+      ['I-REV', 'reversed'],
+    ]);
+    expect(found[0]).toEqual({ invoiceId: 'I-PEND', amount: '2.00', status: 'pending', createdAt: NOW });
+    await expect(repo().forIntent(TENANT, KEY_B)).resolves.toBeNull();
+  });
+
+  it('many rows with no key coexist, and a keyless row is never found by a key', async () => {
+    await send('N-1', TENANT);
+    await send('N-2', TENANT);
+    await send('N-3', TENANT);
+    const rows = await db.prepare('SELECT COUNT(*) AS n FROM donation_invoices WHERE idempotency_key IS NULL').first();
+    expect(rows).toEqual({ n: 3 });
+    await expect(repo().forIntent(TENANT, KEY_A)).resolves.toBeNull();
+  });
+
+  it('refuses a second row for one tenant and key, and allows the same key for two tenants', async () => {
+    await seedTenant('tenant-b');
+    await send('K-1', TENANT, KEY_A);
+    await expect(send('K-2', TENANT, KEY_A)).rejects.toThrow();
+    await send('K-3', 'tenant-b', KEY_A);
+
+    await expect(repo().forIntent(TENANT, KEY_A)).resolves.toMatchObject({ invoiceId: 'K-1' });
+    await expect(repo().forIntent('tenant-b', KEY_A)).resolves.toMatchObject({ invoiceId: 'K-3' });
+  });
+
+  it('the key is the 36-character lowercase UUID shape, and nothing else', () => {
+    expect(donationIdempotencyKeyAccepted(crypto.randomUUID())).not.toBeNull();
+    expect(donationIdempotencyKeyAccepted(KEY_A)).toBe(KEY_A);
+    for (const bad of [
+      KEY_A.toUpperCase(),
+      KEY_A.slice(1),
+      `${KEY_A}0`,
+      ` ${KEY_A}`,
+      KEY_A.replace(/-/g, ''),
+      KEY_A.replace('3f2b', 'zz2b'),
+      '',
+      null,
+      undefined,
+      12,
+      {},
+    ]) {
+      expect(donationIdempotencyKeyAccepted(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+
+  it('the resume window and its lookup are retired', async () => {
+    const core = (await import('@zmcp/core')) as Record<string, unknown>;
+    expect('DONATION_RESUME_WINDOW_MS' in core).toBe(false);
+    expect('pending' in DONATION_INVOICE_SQL).toBe(false);
+    expect('pendingFor' in repo()).toBe(false);
+  });
+});
+
+describe('0020 intent column', () => {
+  it('adds a nullable key, keeps existing rows NULL and indexes only keyed rows', async () => {
+    await dropSchema();
+    await apply(
+      migration0001,
+      migration0003,
+      migration0007,
+      migration0008,
+      migration0011,
+      migration0017,
+      migration0018,
+      migration0019,
+    );
+    await seedTenant(TENANT);
+    await db
+      .prepare("INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at) VALUES ('H-1', ?, '1.25', 1)")
+      .bind(TENANT)
+      .run();
+    await db
+      .prepare("INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at) VALUES ('H-2', ?, '1.25', 2)")
+      .bind(TENANT)
+      .run();
+
+    await apply(migration0020);
+
+    const rows = await db
+      .prepare('SELECT invoice_id, idempotency_key FROM donation_invoices ORDER BY invoice_id')
+      .all();
+    expect(rows.results).toEqual([
+      { invoice_id: 'H-1', idempotency_key: null },
+      { invoice_id: 'H-2', idempotency_key: null },
+    ]);
+    const index = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'donation_invoices_tenant_intent'")
+      .first<{ sql: string }>();
+    expect(index?.sql).toContain('WHERE idempotency_key IS NOT NULL');
   });
 });

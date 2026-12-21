@@ -4,8 +4,9 @@
  * bought a full boost, and the payload builder that creates the invoice naming
  * the tenant (issue #72).
  *
- * The invoices this service itself sent are recorded in `donation_invoices`, so
- * a double-click resumes the pending invoice instead of mailing a second one.
+ * The invoices this service itself sent are recorded in `donation_invoices`, each
+ * under the idempotency key of the intent that made it, so a double-click or a retry
+ * of one intent reads that invoice back instead of mailing a second one (#165).
  * That table is written only after PayPal confirms the send; the webhook does
  * not touch it, and the grant still comes only from the webhook.
  *
@@ -359,18 +360,23 @@ export const DONATION_MIN_AMOUNT = '1.25';
 export const DONATION_MAX_AMOUNT = '500.00';
 
 /**
- * How long a pending invoice is offered back instead of creating another one.
- * A donor who double-clicks, or whose first request timed out after PayPal
- * accepted it, must not receive two invoices for one intent.
+ * The shape of an idempotency key: the 36-character lowercase form `crypto.randomUUID()` emits. The
+ * client mints one per press and resends it on a retry; the server only checks that it is that shape,
+ * because a key is a name for an intent and anything else is not one.
  */
-export const DONATION_RESUME_WINDOW_MS = 15 * 60 * 1000;
+const IDEMPOTENCY_KEY_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The key when it is one, or null. Null rather than an exception: the caller answers HTTP. */
+export function donationIdempotencyKeyAccepted(key: unknown): string | null {
+  return typeof key === 'string' && IDEMPOTENCY_KEY_SHAPE.test(key) ? key : null;
+}
 
 /**
  * How long an unpaid invoice lives before the sweep cancels it (#182). An invoice here is a checkout
  * link, not a bill: the person who asked to donate is in the browser, and the email PayPal sends is a
  * courtesy copy of the same link. Twenty-four hours honours a same-day intent and that email, and is
  * short enough that an abandoned attempt does not read "waiting" for ever. It is the one number: the row's
- * `expires_at`, the resume lookup, the sweep and PayPal's due date all come from it.
+ * `expires_at`, the sweep and PayPal's due date all come from it.
  */
 export const DONATION_INVOICE_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -401,15 +407,14 @@ export const DONATION_CURRENCY = 'USD';
 
 export const DONATION_INVOICE_SQL = {
   insert:
-    'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, expires_at, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
   /**
-   * The newest pending invoice this tenant sent for this amount at or after `since` (`?3`) and not yet
-   * expired at `?4`. The expiry is checked here and not only by the sweep, so a lapsed link is never
-   * handed back in the quarter hour before the sweep runs.
+   * The row for one intent, in any status: `?1` the tenant, `?2` the idempotency key. The pair is unique
+   * (the partial index `donation_invoices_tenant_intent`), so there is at most one. The status is not a
+   * filter: a paid, reversed or cancelled intent is still that intent, and the caller answers by it.
    */
-  pending: `SELECT invoice_id, amount, created_at FROM donation_invoices
-     WHERE tenant_id = ? AND status = 'pending' AND amount = ? AND created_at >= ? AND expires_at > ?
-     ORDER BY created_at DESC LIMIT 1`,
+  forIntent: `SELECT invoice_id, amount, status, created_at FROM donation_invoices
+     WHERE tenant_id = ?1 AND idempotency_key = ?2`,
   /** Pending invoices whose expiry is at or before `?1`, oldest first, at most `?2`. */
   expired: `SELECT invoice_id FROM donation_invoices
      WHERE status = 'pending' AND expires_at <= ?1
@@ -449,12 +454,15 @@ export interface DonationInvoiceInput {
   amount: string;
   /** Epoch milliseconds, supplied by the caller. */
   createdAt: number;
+  /** The intent this invoice answers (#165), or absent for a row written without one. */
+  idempotencyKey?: string;
 }
 
-/** The row a resumable invoice answers with: the id to read back from PayPal. */
-export interface PendingDonationInvoice {
+/** The row an intent resolves to, in whatever status it is in: what the route answers a retry from. */
+export interface DonationIntentRow {
   invoiceId: string;
   amount: string;
+  status: string;
   createdAt: number;
 }
 
@@ -462,8 +470,7 @@ export interface PendingDonationInvoice {
  * The invoices this service sent, keyed by PayPal's id.
  *
  * `record` is called once, after the send is confirmed, and a duplicate id is a
- * conflict rather than a second row. `pendingFor` is the resume lookup: pending,
- * the same amount, inside the window. `markPaid` is the one transition in: the paid
+ * conflict rather than a second row. `forIntent` is the lookup by idempotency key, in any status (#165). `markPaid` is the one transition in: the paid
  * delivery moves `pending` to `paid` with its `paid_at`, so `pending` means unpaid and a paid
  * invoice is never offered back (#164). `markReversed` is the one move out of `paid`, and only the
  * refund delivery makes it (#166).
@@ -481,6 +488,7 @@ export class DonationInvoiceRepository {
         DONATION_CURRENCY,
         invoice.createdAt,
         invoice.createdAt + DONATION_INVOICE_TTL_MS,
+        invoice.idempotencyKey ?? null,
       )
       .run();
   }
@@ -563,17 +571,17 @@ export class DonationInvoiceRepository {
     return (result.meta.changes ?? 0) > 0;
   }
 
-  /** The resume lookup: pending, same amount, created at or after `since`, and not expired at `now`. */
-  async pendingFor(
-    tenantId: string,
-    amount: string,
-    since: number,
-    now: number,
-  ): Promise<PendingDonationInvoice | null> {
+  /**
+   * The row this tenant holds for one intent, whatever its status, or null. The key belongs to the tenant:
+   * the same key from another tenant is another intent and never matches.
+   */
+  async forIntent(tenantId: string, idempotencyKey: string): Promise<DonationIntentRow | null> {
     const row = await this.db
-      .prepare(DONATION_INVOICE_SQL.pending)
-      .bind(tenantId, amount, since, now)
-      .first<{ invoice_id: string; amount: string; created_at: number }>();
-    return row === null ? null : { invoiceId: row.invoice_id, amount: row.amount, createdAt: row.created_at };
+      .prepare(DONATION_INVOICE_SQL.forIntent)
+      .bind(tenantId, idempotencyKey)
+      .first<{ invoice_id: string; amount: string; status: string; created_at: number }>();
+    return row === null
+      ? null
+      : { invoiceId: row.invoice_id, amount: row.amount, status: row.status, createdAt: row.created_at };
   }
 }
