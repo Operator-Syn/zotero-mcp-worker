@@ -18,15 +18,16 @@ import {
 } from './helpers/isolation';
 
 /**
- * Beta admission: the operator's allow-list at the request boundary (issue #30).
+ * Beta admission, which used to be an allow-list (issue #30) and is now a record.
  *
- * Before this slice `ensureTenant` created a tenant on first sign-in, so anyone
- * with a Google account was inside the product. These cases pin the two halves
- * of the fix: an unadmitted tenant gets `403 not_admitted` on every path that
- * hands it a capability, and spends nothing on the way out; an admitted tenant
- * behaves exactly as before; `/connect/state` is the one route that answers an
- * unadmitted account, with `admitted: false`; and a missing or unknown
- * credential is still the `401` it was.
+ * The beta is open (Yashindo, 2026-12-21), so nothing is refused for not being on
+ * a list: a tenant seen for the first time is written into `tenant_admissions`
+ * and the request continues. These cases pin what replaced the gate — that a
+ * tenant with no row is admitted and reaches a tool, that the row says
+ * `open-beta`, that a key Zotero rejects admits nobody and creates no tenant,
+ * that an operator's own admission is never relabelled, that no route answers
+ * `403 not_admitted` any more, and that a missing or unknown credential is still
+ * the `401` it was.
  */
 
 const CTX = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -64,12 +65,11 @@ async function accountIdOf(tenantId: string): Promise<number> {
   return row.account_id;
 }
 
-async function refusalOf(response: Response): Promise<void> {
-  expect(response.status).toBe(403);
-  expect(await response.json()).toEqual({
-    error: 'Your account is not admitted to the beta yet. We will email you when it is.',
-    code: 'not_admitted',
-  });
+async function admissionRow(tenantId: string): Promise<{ admitted_by: string; note: string | null } | null> {
+  return db()
+    .prepare('SELECT admitted_by, note FROM tenant_admissions WHERE tenant_id = ?')
+    .bind(tenantId)
+    .first<{ admitted_by: string; note: string | null }>();
 }
 
 beforeEach(async () => {
@@ -132,85 +132,120 @@ describe('an admitted tenant', () => {
   });
 });
 
-describe('an unadmitted tenant', () => {
-  it('2: is refused 403 not_admitted on /mcp and every Connect route that grants a capability', async () => {
+describe('a tenant nobody admitted', () => {
+  it('is admitted on first sight and reaches a tool, with the row saying who let it in', async () => {
     await seed(tenantA(), { admitted: false });
-    const owner = await accountIdOf(TENANT);
-    stubUpstream(() => {
-      throw new Error('an unadmitted request reached an upstream');
-    });
+    expect(await admissionRow(TENANT)).toBeNull();
+    stubUpstream(() => Response.json([]));
 
-    await refusalOf(await runTool('zotero_search', {}, TOKEN));
-    await refusalOf(
-      await worker.fetch(connectRequest('/connect/donate', 'POST', { amount: '5.00' }), envFor(owner), CTX),
-    );
-    await refusalOf(await worker.fetch(connectRequest('/connect/key', 'POST', { key: 'abc' }), envFor(owner), CTX));
-    await refusalOf(
-      await worker.fetch(connectRequest('/connect/tokens/create', 'POST', { label: 'agent' }), envFor(owner), CTX),
-    );
-    await refusalOf(await worker.fetch(connectRequest('/connect/usage'), envFor(owner), CTX));
-    expect(upstreamCalls()).toHaveLength(0);
+    const search = await runTool('zotero_search', { q: 'attention' }, TOKEN);
+    expect(search.status).toBe(200);
+    expect(await bodyOf(search)).not.toHaveProperty('error');
+
+    const row = await admissionRow(TENANT);
+    expect(row?.admitted_by).toBe('open-beta');
+    expect(row?.note).toContain('beta was open');
   });
 
-  it('refuses a first key paste without creating a tenant row', async () => {
+  it('is admitted by its first key paste, and a key Zotero refuses admits nobody', async () => {
     const created = await new TenantsRepository(db()).createAccount({
       authIssuer: 'https://accounts.google.com',
-      authSubject: 'never-admitted',
+      authSubject: 'opened-beta',
     });
-    stubUpstream(() => {
-      throw new Error('an unadmitted key paste reached Zotero');
-    });
+    const rowsFor = async (): Promise<number> => {
+      const tenants = await db()
+        .prepare('SELECT COUNT(*) AS count FROM tenants WHERE account_id = ?')
+        .bind(created.id)
+        .first<{ count: number }>();
+      const admissions = await db()
+        .prepare('SELECT COUNT(*) AS count FROM tenant_admissions WHERE tenant_id = ?')
+        .bind(`acct_${created.id}`)
+        .first<{ count: number }>();
+      return (tenants?.count ?? -1) + (admissions?.count ?? -1);
+    };
 
-    await refusalOf(
-      await worker.fetch(connectRequest('/connect/key', 'POST', { key: 'abc' }), envFor(created.id), CTX),
+    // A body that is not a key never reaches Zotero, so nothing is created.
+    stubUpstream(() => {
+      throw new Error('a malformed key paste reached Zotero');
+    });
+    const refused = await worker.fetch(
+      connectRequest('/connect/key', 'POST', { key: 'not a key' }),
+      envFor(created.id),
+      CTX,
     );
-    const rows = await db()
-      .prepare('SELECT COUNT(*) AS count FROM tenants WHERE account_id = ?')
-      .bind(created.id)
-      .first<{ count: number }>();
-    expect(rows?.count).toBe(0);
-    expect(upstreamCalls()).toHaveLength(0);
+    expect(refused.status).toBe(400);
+    expect(await rowsFor()).toBe(0);
+
+    // The key a person actually pastes creates the tenant and the admission in
+    // the same request, which is the pair that used to be refused apart.
+    const fixture = tenantA();
+    stubUpstream((call) => {
+      if (call.url.pathname === '/keys/current') {
+        return Response.json({
+          userID: Number(fixture.zoteroUserId),
+          username: fixture.username,
+          access: fixture.access,
+        });
+      }
+      return Response.json([]);
+    });
+    const accepted = await worker.fetch(
+      connectRequest('/connect/key', 'POST', { key: 'ABCD1234EFGH5678IJKL' }),
+      envFor(created.id),
+      CTX,
+    );
+    expect(accepted.status).toBe(200);
+    expect(await rowsFor()).toBe(2);
+    expect((await admissionRow(`acct_${created.id}`))?.admitted_by).toBe('open-beta');
   });
 
-  it('3: /connect/state answers 200 with admitted false, and true once admitted', async () => {
+  it('keeps an operator\u2019s own admission exactly as it was written', async () => {
+    await seed(tenantA(), { admitted: false });
+    await new AdmissionRepository(db()).admit({
+      tenantId: TENANT,
+      at: 1_700_000_000_000,
+      by: 'operator',
+      note: 'invited by hand',
+    });
+    stubUpstream(() => Response.json([]));
+
+    const search = await runTool('zotero_search', {}, TOKEN);
+    expect(search.status).toBe(200);
+
+    const row = await db()
+      .prepare('SELECT admitted_at, admitted_by, note FROM tenant_admissions WHERE tenant_id = ?')
+      .bind(TENANT)
+      .first<{ admitted_at: number; admitted_by: string; note: string | null }>();
+    expect(row).toEqual({ admitted_at: 1_700_000_000_000, admitted_by: 'operator', note: 'invited by hand' });
+  });
+
+  it('gets no waiting state: /connect/state answers without an `admitted` claim, and the routes work', async () => {
     await seed(tenantA({ credential: null }), { admitted: false });
     const accountId = await accountIdOf(TENANT);
-    const state = (): Promise<Response> => worker.fetch(connectRequest('/connect/state'), envFor(accountId), CTX);
+    stubUpstream(() => Response.json([]));
 
-    const waiting = await state();
-    expect(waiting.status).toBe(200);
-    expect(await waiting.json()).toMatchObject({ admitted: false, connected: false });
+    const state = await worker.fetch(connectRequest('/connect/state'), envFor(accountId), CTX);
+    expect(state.status).toBe(200);
+    const body = (await state.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({ connected: false });
+    expect(body).not.toHaveProperty('admitted');
 
-    await new AdmissionRepository(db()).admit({ tenantId: TENANT, at: Date.now(), by: 'test' });
-
-    const inside = await state();
-    expect(inside.status).toBe(200);
-    expect(await inside.json()).toMatchObject({ admitted: true, connected: false });
+    // And the routes a waiting account used to be turned away from answer their
+    // own way — a bad amount is the amount's 422, an unconnected meter its own
+    // 404 — instead of the retired `403 not_admitted`.
+    const replies = [
+      await worker.fetch(connectRequest('/connect/donate', 'POST', { amount: 'not-money' }), envFor(accountId), CTX),
+      await worker.fetch(connectRequest('/connect/usage'), envFor(accountId), CTX),
+      await worker.fetch(connectRequest('/connect/tokens/create', 'POST', { label: 'agent' }), envFor(accountId), CTX),
+    ];
+    const statuses = replies.map((reply) => reply.status);
+    expect(statuses).not.toContain(403);
+    for (const reply of replies) {
+      expect(JSON.stringify(await reply.clone().json())).not.toContain('not_admitted');
+    }
   });
 
-  it('4: charges nothing: no usage row, no rate bucket, no render slot', async () => {
-    await seed(tenantA(), { admitted: false });
-    stubUpstream(() => {
-      throw new Error('an unadmitted render reached an upstream');
-    });
-
-    const e = tenantEnv();
-    const response = await runTool('zotero_pdf_pages', {}, TOKEN, e);
-    await refusalOf(response);
-
-    const usage = await db().prepare('SELECT weight FROM usage_daily WHERE tenant_id = ?').bind(TENANT).all();
-    expect(usage.results).toEqual([]);
-    const rate = await db().prepare('SELECT * FROM usage_rate WHERE tenant_id = ?').bind(TENANT).all();
-    expect(rate.results).toEqual([]);
-
-    // If the refused render had taken a slot, the fourth acquire below would be
-    // refused; all four succeeding is the proof that it took none.
-    const leases = await Promise.all([0, 1, 2, 3].map(() => acquireRender(e, TENANT)));
-    expect(leases.every((lease) => lease !== null)).toBe(true);
-    for (const lease of leases) if (lease !== null) await releaseRender(e, TENANT, lease);
-  });
-
-  it('6: a missing or unknown credential is still 401, and the admission refusal is not one', async () => {
+  it('6: a missing or unknown credential is still 401', async () => {
     await seed(tenantA(), { admitted: false });
 
     const missing = await invoke(toolRequest('zotero_search', {}, null));
@@ -220,13 +255,6 @@ describe('an unadmitted tenant', () => {
     const unknown = await invoke(toolRequest('zotero_search', {}, 'not-a-token'));
     expect(unknown.status).toBe(401);
     expect(await unknown.json()).toEqual({ error: 'Unauthorized: send a valid bearer token' });
-
-    // The distinction the two sides of this case pin: a real credential on an
-    // unadmitted tenant is a 403 with a code, never the 401 above. Answering 401
-    // here would read to a signed-in person as a broken login.
-    const waiting = await invoke(toolRequest('zotero_search', {}, TOKEN));
-    expect(waiting.status).toBe(403);
-    expect(await waiting.json()).toMatchObject({ code: 'not_admitted' });
   });
 });
 

@@ -34,7 +34,6 @@ type View =
   | { readonly phase: 'checking' }
   | { readonly phase: 'unavailable'; readonly message: string }
   | { readonly phase: 'signed-out'; readonly message: string | null }
-  | { readonly phase: 'waiting' }
   | { readonly phase: 'no-key'; readonly form: FormStatus }
   | { readonly phase: 'connected'; readonly account: Account; readonly disconnect: DisconnectStatus };
 
@@ -53,11 +52,9 @@ function viewFor(result: StateResult): View {
     case 'signed-out':
       return { phase: 'signed-out', message: null };
     case 'no-key':
-      return result.admitted ? { phase: 'no-key', form: IDLE_FORM } : { phase: 'waiting' };
+      return { phase: 'no-key', form: IDLE_FORM };
     case 'connected':
-      return result.admitted
-        ? { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT }
-        : { phase: 'waiting' };
+      return { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT };
     case 'failed':
       return { phase: 'unavailable', message: result.message };
   }
@@ -109,10 +106,6 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
         return;
       case 'failed':
         setView({ phase: 'no-key', form: { status: 'failed', message: result.message } });
-        return;
-      case 'not-admitted':
-        // The server refused the paste, not the key: this account is waiting, and the form would teach it is broken.
-        setView({ phase: 'waiting' });
         return;
       case 'signed-out':
         setView({ phase: 'signed-out', message: result.message });
@@ -186,7 +179,6 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
             {view.phase === 'checking' && <Checking signInHref={signInHref} />}
             {view.phase === 'unavailable' && <Unavailable message={view.message} onRetry={retry} />}
             {view.phase === 'signed-out' && <SignedOut message={view.message} signInHref={signInHref} />}
-            {view.phase === 'waiting' && <Waiting />}
             {view.phase === 'no-key' && <NoKey form={view.form} onSubmit={submitKey} />}
             {view.phase === 'connected' && (
               <Connected
@@ -200,7 +192,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
                 onSignedOut={(message) => setView({ phase: 'signed-out', message })}
               />
             )}
-            {(view.phase === 'no-key' || view.phase === 'connected' || view.phase === 'waiting') && (
+            {(view.phase === 'no-key' || view.phase === 'connected') && (
               <SignOut status={signOut} onSignOut={signOutNow} />
             )}
           </div>
@@ -304,23 +296,6 @@ function SignedOut({ message, signInHref }: { readonly message: string | null; r
         that key reaches.
       </p>
       <SignInLink href={signInHref} />
-    </>
-  );
-}
-
-/**
- * Signed in, not admitted. No field at all: the server refuses the paste, so offering it would teach that the form is
- * broken. The sentences are in the order a person needs them — who they are, what this account is, what is stored, and
- * when they will hear — and promise nothing the server does not: no date, no place in a queue.
- */
-function Waiting() {
-  return (
-    <>
-      <Heading>Waiting for the beta</Heading>
-      <p className="mt-6 max-w-xl text-[1.1rem] text-ink-soft">
-        You are signed in. This account is not in the beta yet. You have not given us a Zotero key, so nothing of your
-        library is stored. We will email you when it is.
-      </p>
     </>
   );
 }

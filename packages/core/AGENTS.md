@@ -9,7 +9,7 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 - `src/crypto.ts` — AES-256-GCM encrypt/decrypt of a Zotero key at rest.
 - `src/tenants.ts` — the D1 repository for accounts, tenants, credentials and daily usage, including the one cap check.
 - `src/audit.ts` — the D1 repository for the audit of tenant-level actions and its enumerated vocabulary.
-- `src/admissions.ts` — the operator's beta allow-list: prepared statements for `tenant_admissions`, no clock, no `env` (issue #30).
+- `src/admissions.ts` — the record of who is in the beta: prepared statements for `tenant_admissions`, no clock, no `env` (issue #30, opened to everyone 2026-12-21).
 - `src/donations.ts` — the D1 idempotency record for PayPal deliveries and the invoice arithmetic that decides a fully paid grant.
 - `src/accounts.ts` — the sign-in upsert: one account per `(issuer, subject)`, email refreshed on each sign-in.
 - `src/reach.ts` — selector → library resolution against a key's reachable set.

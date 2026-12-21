@@ -73,9 +73,10 @@ allowance. Calls are refused until 2026-12-20T00:00:00.000Z.` Each threshold spe
 and a call that jumps several at once speaks only the most urgent. The mechanism and its reasoning
 are in `packages/core/docs/06-notices.md`.
 
-The sentence is added to the result that succeeded and to nothing else. A refusal (`429`), a
-`403 not_admitted`, a gate `502`, a result with `isError: true`, `initialize`, `tools/list`, `ping`
-and the operator's shared token carry none, and `resultType` and every other block are untouched.
+The sentence is added to the result that succeeded and to nothing else. A refusal (`429`), a gate
+`403` (no key, wrong scope), a gate `502`, a result with `isError: true`, `initialize`,
+`tools/list`, `ping` and the operator's shared token carry none, and `resultType` and every other
+block are untouched.
 (`structuredContent` is named nowhere here on purpose: no path in this Worker produces it.) The notice is written after the tool has run, so a call that failed does not
 use up the announcement and the next success still carries it. If the write fails it is logged and
 the result goes out exactly as it would have without one.

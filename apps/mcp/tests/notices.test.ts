@@ -217,18 +217,6 @@ describe('no sentence on anything but the success', () => {
     expect(await noticeRows()).toEqual([]);
   });
 
-  it('a 403 not_admitted carries none', async () => {
-    await seed(TENANT, { admitted: false });
-    stubWorld([TENANT], { library: () => Response.json(ITEMS) });
-    await repo().incrementUsage(TENANT.id, 5_498, DAY_ONE);
-
-    const response = await search();
-
-    expect(response.status).toBe(403);
-    expect(await response.text()).not.toContain('allowance (');
-    expect(await noticeRows()).toEqual([]);
-  });
-
   it('a 403 for a tenant with no key carries none', async () => {
     const keyless = tenantA({ credential: null });
     await seed(keyless);
