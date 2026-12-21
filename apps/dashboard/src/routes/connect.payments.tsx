@@ -1,13 +1,10 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { PaymentsPage } from '~/components/PaymentsPage';
-import { PRODUCT_NAME } from '~/content/site';
-import { createConnectApi } from '~/lib/api';
-import { ORIGINS, signInUrl } from '~/lib/origins';
+import { createFileRoute, Outlet } from '@tanstack/react-router';
 
-const api = createConnectApi(ORIGINS.mcp);
-const signInHref = signInUrl(ORIGINS);
-
+/**
+ * The layout for everything under `/connect/payments`: the statement is its index route and the receipt is
+ * `$invoiceId`. A parent with no outlet leaves its child nowhere to mount, so the child would match, set its title and
+ * render the parent's page. `tests/jsdom/paymentsRoute.test.tsx` holds it.
+ */
 export const Route = createFileRoute('/connect/payments')({
-  head: () => ({ meta: [{ title: `Your payments | ${PRODUCT_NAME}` }] }),
-  component: () => <PaymentsPage api={api} signInHref={signInHref} />,
+  component: Outlet,
 });
