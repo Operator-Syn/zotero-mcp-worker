@@ -5,6 +5,8 @@ import { PRODUCT_HOST, PRODUCT_NAME } from '~/content/site';
 
 const WRANGLER = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
 const WORKFLOW = fileURLToPath(new URL('../../../.github/workflows/landing.yml', import.meta.url));
+/** The MCP Worker's canonical host: the deploy tells customers the legal pages changed by calling it. */
+const MCP_HOST = 'zotero-mcp.syn-forge.com';
 
 /** Every key this Worker may declare. None of them is a binding; adding a binding means adding a key here. */
 const ALLOWED_KEYS: readonly string[] = [
@@ -116,10 +118,13 @@ describe('the landing workflow', () => {
     expect(deploy).toMatch(/^\s*needs:\s*check\s*$/m);
   });
 
-  it('names the product host wherever it names a host, so a rename cannot leave a stale one', () => {
-    expect(count(workflow, new RegExp(`https://${PRODUCT_HOST.replaceAll('.', '\\.')}`, 'g'))).toBe(
-      count(workflow, /https:\/\/[\w.-]+\.syn-forge\.com/g),
-    );
-    expect(workflow).toContain(`https://${PRODUCT_HOST}`);
+  it('names only canonical product hosts, so a rename cannot leave a stale one', () => {
+    // Two Workers serve the product. This deploy publishes the site at PRODUCT_HOST and smoke-tests it
+    // there; it also tells customers the legal pages changed, by calling the MCP Worker on its own
+    // canonical host (`apps/mcp/AGENTS.md`, "One canonical hostname"). Any other syn-forge address in
+    // this workflow is a host nobody maintains, which is the failure this test exists for.
+    const canonical = [`https://${PRODUCT_HOST}`, `https://${MCP_HOST}`].sort();
+    const named = [...new Set(workflow.match(/https:\/\/[\w.-]+\.syn-forge\.com/g) ?? [])].sort();
+    expect(named).toEqual(canonical);
   });
 });
