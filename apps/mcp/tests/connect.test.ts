@@ -11,6 +11,7 @@ import {
   usageReset,
 } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
 import { SUSPENDED_DEFAULT_REASON } from '../src/connect';
 import worker from '../src/index';
 import { db, invoke, resetSchema, runTool, seed, TEST_ENV, tenantA, tenantB } from './helpers/isolation';
@@ -1817,5 +1818,168 @@ describe('GET /connect/payments/{invoiceId} (issue #170)', () => {
     const response = await read(null, 'INV-OWN', null);
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'Sign in to continue.' });
+  });
+});
+
+/**
+ * Issue #135: the welcome mail, with Mailjet stubbed next to Zotero. The send log
+ * is read straight from the D1 binding, and the provider is a counter: "no second
+ * send" is asserted on both.
+ */
+describe('welcome mail on connect', () => {
+  const MAIL_ENV = { MAILJET_API_KEY: 'mj-test-api-key', MAILJET_SECRET_KEY: 'mj-test-secret-key' };
+  const ADDRESS = 'reader@example.com';
+  const MAILJET_SUCCESS =
+    '{"Messages":[{"Status":"success","To":[{"Email":"reader@example.com","MessageUUID":"u-1","MessageID":1152921512345678901,"MessageHref":"x"}]}]}';
+  const SECOND_KEY = 'Rt5Yh8Jk2Ns6Qa9Wd4Ze1X';
+
+  let mailjet: ReturnType<typeof vi.fn>;
+
+  interface LogRow {
+    tenant_id: string;
+    template: string;
+    idempotency_key: string;
+    recipient: string;
+    status: string;
+  }
+
+  async function logRows(): Promise<LogRow[]> {
+    return (
+      await db()
+        .prepare('SELECT tenant_id, template, idempotency_key, recipient, status FROM email_log ORDER BY id')
+        .all<LogRow>()
+    ).results;
+  }
+
+  /** A signed-in account with an address on file, as the Google sign-in leaves it. */
+  async function accountWithEmail(email: string | null = ADDRESS): Promise<number> {
+    const id = await account();
+    await db().prepare('UPDATE accounts SET email = ? WHERE id = ?').bind(email, id).run();
+    return id;
+  }
+
+  /** Zotero as the suite stubs it, with the second key accepted too, plus a Mailjet counter. */
+  function stubZoteroAndMailjet(): void {
+    const keys = new Set([ZOTERO_KEY, SECOND_KEY]);
+    mailjet = vi.fn(async () => new Response(MAILJET_SUCCESS));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url,
+        );
+        if (url.hostname === 'api.mailjet.com') return mailjet(url.href, init);
+        expect(url.hostname).toBe('api.zotero.org');
+        const sent = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '') ?? '';
+        if (url.pathname === '/keys/current') {
+          if (zotero.keyStatus !== 200 || !keys.has(sent)) {
+            return new Response(JSON.stringify({ error: 'Invalid key' }), { status: 401 });
+          }
+          return Response.json({ userID: USER_ID, username: 'Reader', access: zotero.access });
+        }
+        if (url.pathname === `/users/${USER_ID}/groups`) return Response.json(zotero.groups);
+        throw new Error(`unexpected fetch: ${url.href}`);
+      }),
+    );
+  }
+
+  beforeEach(async () => {
+    await db().prepare('DROP TABLE IF EXISTS email_log').run();
+    const sql = migration0021
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n')
+      .split(';')
+      .map((statement) => statement.trim())
+      .filter((statement) => statement.length > 0);
+    await db().batch(sql.map((statement) => db().prepare(statement)));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    stubZoteroAndMailjet();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('1: connecting twice sends exactly one welcome: a rotation is a duplicate with no second call', async () => {
+    const accountId = await accountWithEmail();
+    const env = envFor({ accountId }, () => {}, MAIL_ENV);
+
+    const first = await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX);
+    expect(first.status).toBe(200);
+
+    const rows = await logRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toEqual({
+      tenant_id: `acct_${accountId}`,
+      template: 'welcome',
+      idempotency_key: 'welcome',
+      recipient: ADDRESS,
+      status: 'sent',
+    });
+    expect(mailjet).toHaveBeenCalledTimes(1);
+
+    const [url, init] = mailjet.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.mailjet.com/v3.1/send');
+    const message = (JSON.parse(String(init.body)) as { Messages: Record<string, unknown>[] }).Messages[0] as Record<
+      string,
+      unknown
+    >;
+    expect(message.To).toEqual([{ Email: ADDRESS }]);
+    expect(message.From).toEqual({ Email: 'notices@eisora.syn-forge.com', Name: 'Eisora' });
+    expect(String(message.TextPart)).toContain(RESOURCE);
+
+    // A rotation: a different key replaces the stored one.
+    const second = await worker.fetch(postKey(LIVE_SESSION, SECOND_KEY), env, CTX);
+    expect(second.status).toBe(200);
+    expect(await logRows()).toHaveLength(1);
+    expect(mailjet).toHaveBeenCalledTimes(1);
+  });
+
+  it('2: a key Zotero refuses, or one without library access, sends nothing and logs nothing', async () => {
+    const accountId = await accountWithEmail();
+    const env = envFor({ accountId }, () => {}, MAIL_ENV);
+
+    zotero.keyStatus = 401;
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(422);
+
+    zotero = defaultZotero();
+    zotero.access = { user: { library: false, write: false, files: false, notes: false }, groups: {} };
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(422);
+
+    expect((await worker.fetch(postKey(LIVE_SESSION, 'not a key!'), env, CTX)).status).toBe(400);
+
+    expect(mailjet).not.toHaveBeenCalled();
+    expect(await logRows()).toEqual([]);
+    expect(await credentialCount(accountId)).toBe(0);
+  });
+
+  it('3: the address is the account row, not anything the request carried', async () => {
+    const accountId = await accountWithEmail();
+    const env = envFor({ accountId }, () => {}, MAIL_ENV);
+    const request = new Request(new URL('/connect/key', RESOURCE), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: `connect_session=${LIVE_SESSION}` },
+      body: JSON.stringify({ key: ZOTERO_KEY, email: 'attacker@example.net', to: 'attacker@example.net' }),
+    });
+
+    expect((await worker.fetch(request, env, CTX)).status).toBe(200);
+    expect((await logRows()).map((row) => row.recipient)).toEqual([ADDRESS]);
+  });
+
+  it('4: a failed send still answers 200 with the credential stored', async () => {
+    const accountId = await accountWithEmail();
+    mailjet.mockImplementation(async () => new Response('{}', { status: 500 }));
+
+    const response = await worker.fetch(
+      postKey(LIVE_SESSION, ZOTERO_KEY),
+      envFor({ accountId }, () => {}, MAIL_ENV),
+      CTX,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ connected: true, zoteroUserId: String(USER_ID) });
+    expect(await credentialCount(accountId)).toBe(1);
+    expect((await logRows()).map((row) => row.status)).toEqual(['failed']);
   });
 });
