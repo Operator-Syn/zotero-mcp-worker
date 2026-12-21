@@ -16,6 +16,12 @@ interface DrawerProps {
   readonly tag?: string;
   /** How many things the drawer holds, shown as that many flags on its cabinet drawer when it is out (at most six). */
   readonly folders?: number;
+  /**
+   * A short chip shown beside the shut drawer's answer, for a fact that changes what the answer means: "2×" while a
+   * donation has doubled the allowance. Given `doubledBy` too, a reader who cannot see the chip is told what it means.
+   */
+  readonly badge?: string | undefined;
+  readonly doubledBy?: boolean;
   /** Open on the first render only. After that the person's own click decides; the page never reopens a drawer. */
   readonly defaultOpen?: boolean;
   /** Told when the person opens or closes it, so a panel can forget something it should not keep in a closed drawer. */
@@ -35,6 +41,8 @@ export function Drawer({
   label,
   tag,
   folders,
+  badge,
+  doubledBy = false,
   defaultOpen = false,
   onToggle,
   children,
@@ -53,7 +61,15 @@ export function Drawer({
         <h2 id={`${id}-title`} className="drawer-title">
           {title}
         </h2>
-        <span className="drawer-summary">{summary}</span>
+        <span className="drawer-summary">
+          {summary}
+          {badge === undefined ? null : (
+            <span className="drawer-badge">
+              <span aria-hidden="true">{badge}</span>
+              {doubledBy ? <span className="sr-only">, doubled by a donation</span> : null}
+            </span>
+          )}
+        </span>
         <svg
           viewBox="0 0 24 24"
           aria-hidden="true"
