@@ -136,10 +136,10 @@ body is rejected `400 invalid_client`. Neither the secret nor the token is print
 
 ## Donating from a signed-in session
 
-`POST /connect/donate` is the dashboard's donation entry point. Its body is one field:
+`POST /connect/donate` is the dashboard's donation entry point. Its body is two fields:
 
 ```json
-{ "amount": "25.00" }
+{ "amount": "25.00", "idempotencyKey": "3f2b8c1e-9a4d-4e7b-8c21-5d6e7f809a1b" }
 ```
 
 The tenant and the email are not in the body, by design. The route resolves the account from
@@ -163,13 +163,14 @@ PayPal's fixed fee takes roughly 40% of $1.25, leaving about seventy cents — a
 is theirs to decide, recorded here so a later reader does not read the floor as an
 oversight and raise it.
 
-The answer is the invoice, its amount, and the URL the donor pays at:
+The answer to a new intent is the invoice, its amount, and the URL the donor pays at:
 
 ```json
 {
   "invoiceId": "INV2-...",
   "amount": "25.00",
   "payUrl": "https://www.sandbox.paypal.com/invoice/p/#...",
+  "status": "pending",
   "reused": false
 }
 ```
@@ -180,11 +181,62 @@ failure, so no payer URL is `502`. Any PayPal failure is `502` with
 `{"error": "paypal_unavailable"}`, and PayPal's `debug_id` is logged — never the token, never the
 response body.
 
-The route resumes before it creates. If the tenant already has a `pending` row with the same
-amount created within `DONATION_RESUME_WINDOW_MS` (15 minutes), it reads that invoice back and
-answers it with `reused: true` instead of creating another, so a double-click is one invoice; that
-resume charges the bucket nothing. A row whose id starts with `reserve:` is an invoice still being
-created, not one to read back, so a second click that meets one is `429` with `Retry-After: 2`.
+### The idempotency key: one intent, one invoice (#165)
+
+`idempotencyKey` names an intent, and only the client knows which presses are one. The dashboard
+mints a UUID with `crypto.randomUUID()` when the form is submitted and holds it until the press
+resolves, so a double-click or a client retry resends the same key and a press after the page has
+come back mints a new one. It is required, and it must be the 36-character lowercase shape
+`crypto.randomUUID()` emits (`donationIdempotencyKeyAccepted` in `@zmcp/core`); anything else is
+`422` with a message naming the field, and nothing is stored. The key is never logged, echoed or
+returned.
+
+**Why a time window was a guess.** Before the key, the route treated a pending invoice for the same
+tenant and amount, created in the last 15 minutes (`DONATION_RESUME_WINDOW_MS`), as "the same
+request". That infers an intent from "the same person asked for the same number recently", and it
+is wrong both ways: a person giving twice on purpose was handed the first invoice, which after #164
+could already be paid, and a retry that missed the window was mailed a second invoice. The window
+stood in for a decision only the client can make, so it, `DONATION_INVOICE_SQL.pending` and
+`pendingFor` are retired. Keeping them beside the key would have been two de-duplication rules
+that disagree, and the weaker one would keep blocking people.
+
+**What a key that already has a row answers.** `forIntent(tenantId, key)` returns the row for that
+intent in any status, and the answer comes from the stored row, never from the request: `amount` is
+the row's, so a retried intent carrying another amount is still the same invoice.
+
+| Stored row                  | Answer                                                                                              |
+| --------------------------- | --------------------------------------------------------------------------------------------------- |
+| `pending`                   | `{ invoiceId, amount, payUrl, status: "pending", reused: true }`, the URL read back from PayPal     |
+| `paid`, `reversed`          | `{ invoiceId, amount, status, reused: true }`, no `payUrl`: the money already moved, nothing to pay |
+| `cancelled`                 | `{ invoiceId, amount, status: "cancelled", reused: true }`, no `payUrl`: the invoice is closed      |
+| a `reserve:` row, `pending` | `429`, `Retry-After: 2`: an invoice still being created, not one to read back                       |
+| a `reserve:` row, otherwise | `409`: a creation that never finished and lapsed; the person starts again with a new key            |
+
+A retry of a paid intent is told it went through, which is the answer #164 made possible and could
+not reach while the route guessed. A resume takes no place in the pending set and charges the
+bucket nothing. A key the tenant has not used always creates, so a second deliberate donation of
+the same amount, straight after the first, is never suppressed.
+
+**The race.** Two simultaneous requests with one key both miss that first read, so the read is only
+the fast path (it spares a rate charge on a press that already has its invoice). The reservation
+is the authority: migration `0020`'s unique index on `(tenant_id, idempotency_key)` is the mutex,
+and `DONATION_RESERVE` ends `ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT
+NULL DO NOTHING RETURNING invoice_id`, so the loser gets an empty result and not an exception. An
+empty result is ambiguous, because the same statement also returns nothing when the tenant holds
+`DONATION_PENDING_LIMIT` places, so the route reads the key once:
+
+1. a row is there: another request owns this intent, so answer by the table above;
+2. no row, and the tenant holds `DONATION_PENDING_LIMIT` live pending places: the cap refused, the
+   ordinary `429` with its `Retry-After`, and **not** a reused invoice;
+3. no row and a free place: the winner released its reservation between our insert and our read.
+   Insert once more (bounded, never a loop), and if that is empty too read once more and answer by
+   whatever the read, or the cap, says. If nothing explains the refusal it is `503` with
+   `Retry-After: 2`, because inventing an invoice is worse than saying so.
+
+The loser's request has already paid one rate-bucket token by the time it loses; a resume found
+before the reservation pays none.
+
+A row whose id starts with `reserve:` is an invoice still being created, not one to read back.
 
 A **new** invoice is paced and capped before PayPal is called. It costs one charge from the
 tenant's own rate bucket (`consumeRate`, with `effectiveLimits`, before PayPal is called); a
@@ -218,10 +270,10 @@ unchanged, so a replay cannot double-grant. A partial payment, an unknown tenant
 unhandled event type mark nothing. A paid delivery for an invoice this service never sent still
 grants; the UPDATE matches no row.
 
-Why it exists (#164): until this transition, `status` stayed `pending` forever, so inside
-`DONATION_RESUME_WINDOW_MS` a second donation of the same amount was handed the invoice that was
-already paid, and PayPal showed a page with $0.00 due. `DONATION_RESUME_WINDOW_MS` now gates only
-genuinely unpaid invoices. Migration `0011`'s comment still says the webhook does not write
+Why it exists (#164): until this transition, `status` stayed `pending` forever, so a second
+donation of the same amount inside the old 15-minute resume window was handed the invoice that was
+already paid, and PayPal showed a page with $0.00 due. The window is gone (#165) and a key that
+names a paid invoice is answered `paid`, with no payer URL. Migration `0011`'s comment still says the webhook does not write
 this table; migrations are append-only, so that sentence is left as history.
 
 ### What the row says now (#161, #166, migration `0018`)
@@ -264,7 +316,7 @@ created ──send confirmed──▶ pending ──paid delivery─────
 
 | Move                    | Writer                                                                             | Guard                                      |
 | ----------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------ |
-| created → `pending`     | `POST /connect/donate`: reserved before the send, renamed after PayPal confirms it | duplicate id is a conflict                 |
+| created → `pending`     | `POST /connect/donate`: reserved before the send, renamed after PayPal confirms it | duplicate id or `(tenant, key)` conflicts  |
 | `pending` → `paid`      | `POST /paypal/webhook`, batched with the grant                                     | `status = 'pending'`                       |
 | `paid` → `reversed`     | `POST /paypal/webhook`, `INVOICING.INVOICE.REFUNDED`                               | `status = 'paid'`                          |
 | `pending` → `cancelled` | the 15-minute sweep (`scheduled`), only after PayPal cancelled                     | `status = 'pending' AND expires_at <= now` |
@@ -276,9 +328,10 @@ bought no days, and the statement says "Expired unpaid." with `days: 0`.
   that were `pending` when `0019` ran were backfilled with the same sum; every other row is `NULL`,
   because an expiry only means something for an unpaid invoice. `0019` is an `ALTER TABLE ... ADD
   COLUMN`, not `0018`'s rebuild: the column is nullable and no CHECK changes.
-- **The resume refuses an expired invoice at once.** `DONATION_INVOICE_SQL.pending` carries
-  `AND expires_at > now`, so a stale link is never handed back in the quarter hour before the sweep.
-  The 15-minute resume window is still a separate, shorter rule.
+- **A lapsed link is the sweep's to close.** The key lookup is by intent, not by expiry, so a
+  `pending` row past `expires_at` is still answered `pending` until the sweep marks it `cancelled`,
+  at most a quarter hour; from then on its key answers `cancelled`. The old resume lookup refused
+  an expired row at once, which is the one thing the key lookup does not do.
 - **PayPal shows the deadline too.** The invoice is created with `payment_term`
   `DUE_ON_DATE_SPECIFIED` and `due_date` the UTC date of `expires_at` (PayPal takes a date, not an
   instant, so the page says the day and the sweep owns the exact hour). If PayPal refuses the term
