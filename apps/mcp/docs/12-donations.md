@@ -168,8 +168,25 @@ created within `DONATION_RESUME_WINDOW_MS` (15 minutes), the route reads that in
 answers it with `reused: true` instead of creating another, so a double-click is one invoice.
 
 This route grants nothing. The boost is still extended only by `POST /paypal/webhook` when a
-fully paid invoice arrives, and the webhook does not write `donation_invoices` in this slice.
-The table exists so a later slice can mark a row `paid` from the event.
+fully paid invoice arrives.
+
+### `pending` means unpaid
+
+That webhook is also the one writer that moves a row. A fully paid delivery runs
+`UPDATE donation_invoices SET status = 'paid' WHERE invoice_id = ? AND status = 'pending'` in the
+same `db.batch` as the boost grant, with the invoice id read from the delivery's own
+`resource.invoice.id`, so the grant and the invoice's state cannot disagree. The `status = 'pending'`
+guard makes a replay a no-op and leaves a `cancelled` row alone; the boost's `MAX` arithmetic is
+unchanged, so a replay cannot double-grant. A partial payment, an unknown tenant, a refund and an
+unhandled event type mark nothing. A paid delivery for an invoice this service never sent still
+grants; the UPDATE matches no row.
+
+Why it exists (#164): until this transition, `status` stayed `pending` forever, so inside
+`DONATION_RESUME_WINDOW_MS` a second donation of the same amount was handed the invoice that was
+already paid, and PayPal showed a page with $0.00 due. `DONATION_RESUME_WINDOW_MS` now gates only
+genuinely unpaid invoices. There is no `paid_at` column: the grant row in `donation_events` already
+records when the money arrived. Migration `0011`'s comment still says the webhook does not write
+this table; migrations are append-only, so that sentence is left as history.
 
 ## Idempotency
 

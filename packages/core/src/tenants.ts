@@ -755,6 +755,11 @@ export class TenantsRepository {
    * later of its current boundary and `now`. Returns the new `boost_until`
    * instant (epoch ms). Until a payment provider exists the operator calls this.
    */
+  /** The boost statement, unrun, for a caller that batches it with another write. Same arithmetic as `recordBoost`. */
+  boostStatement(tenantId: string, now: Date): D1PreparedStatement {
+    return this.db.prepare(SQL.recordBoost).bind(tenantId, now.getTime(), BOOST_DURATION_MS);
+  }
+
   async recordBoost(tenantId: string, now: Date): Promise<number> {
     const row = await this.db
       .prepare(SQL.recordBoost)
