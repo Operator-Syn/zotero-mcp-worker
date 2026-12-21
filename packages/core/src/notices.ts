@@ -91,6 +91,21 @@ export function usageNoticeText(threshold: number, used: number, limit: number, 
   return `You have used ${threshold}% of today's allowance (${grouped(used)} of ${grouped(limit)}). It resets at ${resetAt}.`;
 }
 
+/**
+ * What a notice function returns when it spoke: the sentence, and the exact
+ * threshold and cycle that earned it, so a caller that does more than append the
+ * sentence (the mail for a wall or a deadline) can key that work on the same
+ * identity the `usage_notices` row already carries instead of re-deriving it.
+ */
+export interface SpokenNotice {
+  kind: NoticeKind;
+  /** The threshold spoken: a percentage or `USAGE_NOTICE_SPENT`, or a boost window in milliseconds. */
+  threshold: number;
+  /** The `cycle_key` the row was written under: the allowance day, or `String(boostUntil)`. */
+  cycleKey: string;
+  text: string;
+}
+
 export interface UsageNoticeInput {
   tenantId: string;
   /** The allowance day, `usageDay(now)`: the cycle the announcement belongs to. */
@@ -105,16 +120,22 @@ export interface UsageNoticeInput {
 }
 
 /**
- * The sentence to append to the call that just succeeded, or null when this
+ * The notice to append to the call that just succeeded, or null when this
  * call crossed nothing new. Call it only for a charge that was allowed and a
  * tool that ran: the write is the announcement, and a notice recorded for a
  * result that never carried it would be lost.
  */
-export async function usageNotice(db: D1Database, input: UsageNoticeInput): Promise<string | null> {
+export async function usageNotice(db: D1Database, input: UsageNoticeInput): Promise<SpokenNotice | null> {
   const crossed = crossedUsageThresholds(input.used, input.limit);
   const fresh = await recordNotices(db, input.tenantId, 'usage', input.day, crossed, input.now);
   if (fresh.length === 0) return null;
-  return usageNoticeText(Math.max(...fresh), input.used, input.limit, input.resetAt);
+  const threshold = Math.max(...fresh);
+  return {
+    kind: 'usage',
+    threshold,
+    cycleKey: input.day,
+    text: usageNoticeText(threshold, input.used, input.limit, input.resetAt),
+  };
 }
 
 /**
@@ -131,7 +152,7 @@ export function crossedBoostThresholds(boostUntil: number | null, now: Date): nu
 }
 
 /** The UTC calendar date of an instant: `2026-12-26`. The server has no visitor zone. */
-function utcDate(instant: number): string {
+export function utcDate(instant: number): string {
   return new Date(instant).toISOString().slice(0, 10);
 }
 
@@ -152,16 +173,18 @@ export interface BoostNoticeInput {
 }
 
 /**
- * The sentence to append to a call that just succeeded, or null when this boost
- * has nothing new to say. The cycle key is the end instant itself, so extending
+ * The notice to append to a call that just succeeded, or null when this boost
+ * has nothing new to say. The threshold named is the smallest fresh window, the
+ * most urgent one, as the usage family names its highest percentage. The cycle key is the end instant itself, so extending
  * a boost asks the same three questions about a different end date.
  */
-export async function boostNotice(db: D1Database, input: BoostNoticeInput): Promise<string | null> {
+export async function boostNotice(db: D1Database, input: BoostNoticeInput): Promise<SpokenNotice | null> {
   const { boostUntil, now } = input;
   if (boostUntil === null) return null;
   const crossed = crossedBoostThresholds(boostUntil, now);
   if (crossed.length === 0) return null;
-  const fresh = await recordNotices(db, input.tenantId, 'boost', String(boostUntil), crossed, now);
+  const cycleKey = String(boostUntil);
+  const fresh = await recordNotices(db, input.tenantId, 'boost', cycleKey, crossed, now);
   if (fresh.length === 0) return null;
-  return boostNoticeText(boostUntil);
+  return { kind: 'boost', threshold: Math.min(...fresh), cycleKey, text: boostNoticeText(boostUntil) };
 }
