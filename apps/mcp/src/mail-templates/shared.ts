@@ -65,20 +65,27 @@ function paragraphHtml(paragraph: Paragraph): string {
  * The message as plain text and as HTML, from one list of paragraphs.
  *
  * `code` is an address to copy rather than read, so it is set apart: a slip of
- * older paper in a monospaced face, and its own line in the text part.
+ * older paper in a monospaced face, and its own line in the text part. It takes
+ * more than one address because a message can name more than one document — the
+ * notice that the legal pages changed names both — and each gets its own slip, so
+ * two addresses never run together into one unreadable line.
  */
-export function compose(subject: string, paragraphs: readonly Paragraph[], code?: string): RenderedMail {
+export function compose(
+  subject: string,
+  paragraphs: readonly Paragraph[],
+  code?: string | readonly string[],
+): RenderedMail {
+  const slips = code === undefined ? [] : typeof code === 'string' ? [code] : [...code];
   const lines = paragraphs.map(paragraphText);
-  const text = `${(code === undefined ? lines : [...lines, code]).join('\n\n')}\n`;
+  const text = `${(slips.length === 0 ? lines : [...lines, ...slips]).join('\n\n')}\n`;
 
   const content = [
     `<h1 style="margin:18px 0 0 0; color:${ink}; font-family:${serif}; font-size:23px; line-height:1.28; font-weight:600;">${escapeHtml(subject)}</h1>`,
     ...paragraphs.map(paragraphHtml),
-    ...(code === undefined
-      ? []
-      : [
-          `<p style="margin:0 0 16px 0;"><span style="display:inline-block; padding:9px 12px; background-color:${paperOld}; border:1px solid ${deskDeep}; color:${ink}; font-family:${mono}; font-size:13px; line-height:1.45; word-break:break-all;">${escapeHtml(code)}</span></p>`,
-        ]),
+    ...slips.map(
+      (slip) =>
+        `<p style="margin:0 0 16px 0;"><span style="display:inline-block; padding:9px 12px; background-color:${paperOld}; border:1px solid ${deskDeep}; color:${ink}; font-family:${mono}; font-size:13px; line-height:1.45; word-break:break-all;">${escapeHtml(slip)}</span></p>`,
+    ),
   ].join('\n            ');
 
   const html = `<!doctype html>
