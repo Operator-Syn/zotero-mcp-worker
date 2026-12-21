@@ -409,7 +409,7 @@ they land, are money too and belong in the same list.
 | #166  | `paid_at`, and a refund state the page can read       | #161, #164 | landed |
 | #168  | `GET /connect/payments`: the customer's own list      | #166       | landed |
 | #169  | The statement page, reached from the allowance drawer | #168       | landed |
-| #170  | One transaction in full: the receipt                  | #166, #168 | open   |
+| #170  | One transaction in full: the receipt                  | #166, #168 | in review |
 | #171  | A redeemed code appears in the same history           | #154       | open   |
 | #172  | What the history says after the key is gone           | #168       | open   |
 | #182  | An unpaid invoice expires, and a sweep closes it      | #166       | open   |
