@@ -192,3 +192,41 @@ export async function readInvoice(env: Env, invoiceId: string, token?: string): 
   if (!response.ok) throw await failure(response, 'read invoice');
   return jsonObject(response, 'read invoice');
 }
+
+/**
+ * What asking PayPal to cancel an invoice came to. Never a throw for anything PayPal or the network did:
+ * the sweep decides per row, and a thrown error would be a decision made for it.
+ *
+ *   - `cancelled`: PayPal cancelled it (2xx).
+ *   - `gone`: PayPal says there is nothing to cancel (404, or 422 for an invoice already cancelled, paid
+ *     or otherwise past cancelling). It does not say which, so the caller must not assume `cancelled`.
+ *   - `failed`: anything else (5xx, 401, a network failure); retry on a later pass.
+ */
+export type CancelInvoiceResult =
+  | { outcome: 'cancelled' }
+  | { outcome: 'gone'; status: number; debugId: string | null }
+  | { outcome: 'failed'; status: number | null; debugId: string | null };
+
+/**
+ * Cancel an unpaid invoice: `POST /v2/invoicing/invoices/{id}/cancel`. No notification is asked for
+ * (`send_to_recipient` and `send_to_invoicer` stay false): the payer in this product is the person in the
+ * browser, and the email was a courtesy copy. This is the only place this Worker cancels an invoice.
+ */
+export async function cancelInvoice(env: Env, invoiceId: string, token?: string): Promise<CancelInvoiceResult> {
+  try {
+    const authorization = `Bearer ${token ?? (await accessToken(env))}`;
+    const response = await request(`${base(env)}/v2/invoicing/invoices/${encodeURIComponent(invoiceId)}/cancel`, {
+      method: 'POST',
+      headers: { authorization, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ send_to_recipient: false, send_to_invoicer: false }),
+    });
+    if (response.ok) return { outcome: 'cancelled' };
+    const error = await failure(response, 'cancel invoice');
+    return response.status === 404 || response.status === 422
+      ? { outcome: 'gone', status: response.status, debugId: error.debugId }
+      : { outcome: 'failed', status: response.status, debugId: error.debugId };
+  } catch (error) {
+    if (!(error instanceof PayPalError)) throw error;
+    return { outcome: 'failed', status: error.status, debugId: error.debugId };
+  }
+}
