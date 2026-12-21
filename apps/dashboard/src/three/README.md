@@ -1,4 +1,4 @@
-# The cabinet
+# The cabinet and the seal
 
 `cabinet.sculta` is the model of the filing cabinet drawn in the left gutter beside the connected view: a tall carcass with five
 mouths stacked in a column, and five drawers, each a manila front, a tray, a brass bar handle, a card holder and a row of
@@ -8,6 +8,17 @@ with three.js from the same numbers; it loads no model file.
 The numbers are the scalars at the top of the source (`count`, `drawer_w`, `pull` and the rest). They are repeated in
 `../lib/cabinet.ts`, and `tests/jsdom/cabinetSource.test.ts` reads this file's own lines and fails if the two differ or if
 the source declares a scalar the code does not know.
+
+`seal.sculta` is the wax seal a donation earns: a domed dollop with an engraved ring in its face, and a ribbon whose top edge
+curves to follow the rim and tucks under it, so the two read as one object rather than a disc beside a flag. It stands on the
+allowance drawer's label while a boost is live. Its numbers are in `../lib/seal.ts`, bound the same way by
+`tests/jsdom/sealSource.test.ts`, which also evaluates this file's own profile line and compares it coefficient for
+coefficient. It is modelled face-up in its own XY plane and the scene turns the wax's axis to the room, so this file does
+**not** follow the cabinet's `(x, z, -y)` mapping.
+
+Two details are deliberate: the ribbon and the wax intersect (a ribbon pressed under a seal, which `--critique` reports as
+`PART_INTERSECTION`), and the stamped ring is in the model but too fine to draw at the size the seal appears, so
+`cabinetScene.ts` leaves it out rather than faking a second shape.
 
 ## Changing the shape
 
