@@ -8,6 +8,10 @@ import type { Usage } from './api';
 /**
  * How long an ended boost still earns a sentence, in milliseconds: a week.
  *
+ * The window is elapsed milliseconds and has no zone, while the date printed inside the sentence is the
+ * visitor's own (`calendarDate`); near a zone boundary the line can therefore go a few hours either side of the
+ * local "week since that date" a person would count, which is cosmetic and not worth a second clock.
+ *
  * Display only, and deliberately the dashboard's own number rather than a mirrored one — the Worker says nothing
  * about a boost that has ended, and `tenants.boost_until` keeps its value either way. Seven days is roughly the
  * window in which a person notices that limits halved and wonders why; after it the line is history that answers
