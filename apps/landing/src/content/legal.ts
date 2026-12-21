@@ -16,8 +16,11 @@ export const OPERATOR_NAME: string = 'Operator Synaciel';
 /** Where a person writes about their data or these terms. Also the only route to having an account deleted. */
 export const CONTACT_EMAILS: readonly string[] = ['operator.synaciel@gmail.com', 'feilhann@evergarde.syn-forge.com'];
 
-/** The day the text last changed, ISO. Shown on both pages. */
-export const LAST_UPDATED = '2026-12-20';
+/**
+ * The day the text last changed, ISO. Shown on both pages. `tests/legal.test.tsx` fails when a legal source file has a
+ * commit dated after it, so a change to the text that leaves this behind does not pass.
+ */
+export const LAST_UPDATED = '2026-12-21';
 
 /**
  * How long a copy of a PDF or a rendered page image stays in the server's own storage (`PDF_BUCKET` in

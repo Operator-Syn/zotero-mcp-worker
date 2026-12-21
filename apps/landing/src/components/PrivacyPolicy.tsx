@@ -29,8 +29,10 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           You paste in a Zotero API key so the service can reach your library, and we keep it encrypted with
           AES-256-GCM, bound to your connection so it cannot be opened as anyone else&apos;s. We decrypt it to make the
           requests your assistant asks for, and when you open the Connect page, to ask Zotero what the key can reach so
-          we can show you. That answer is not stored. Alongside the key we keep your Zotero user number and the time you
-          added it.
+          we can show you. That live check is not stored. Alongside the key we keep your Zotero user number, the time
+          you added it and the permissions Zotero reported for the key when you added it: what it can read and write,
+          for your own library and for each group. The Connect page uses them to repeat its warning about a key that can
+          write. They are not the key, and disconnecting deletes them with it.
         </Item>
         <Item title="Access tokens">
           The tokens that let your assistant call the service are kept only as one-way hashes, so we cannot read them
@@ -144,8 +146,10 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           and returns your library data.
         </p>
         <p>
-          <strong className="font-bold italic">PayPal</strong> handles a donation if you choose to make one, and tells
-          us when its invoice is paid or refunded. It handles the payment under its own policy.
+          <strong className="font-bold italic">PayPal</strong> handles a donation if you choose to make one. To make the
+          invoice we send PayPal the email address you signed in with and an internal connection identifier, and PayPal
+          emails the invoice to that address. It tells us when the invoice is paid or refunded, and it handles the
+          payment under its own policy.
         </p>
         <p>
           <strong className="font-bold italic">A page-rendering service we run</strong> receives a PDF when your
