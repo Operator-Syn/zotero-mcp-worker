@@ -1,6 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
+import { MAX_BATCH } from '../src/mcp';
 
 /**
  * Protocol tests against the running Worker. The Zotero side is stubbed at the
@@ -391,6 +392,54 @@ describe('tool calls', () => {
     const { result } = await readBody(response);
     expect(result.isError).toBe(false);
     expect(result.content[0].text).toContain('No items matched');
+  });
+});
+
+/**
+ * Issue #215: a batch dispatches every entry, so its length is bounded before any of them runs. The gate charges
+ * per tool call (`gate.test.ts`); this is the bound on what one request may carry at all.
+ */
+describe('batch length', () => {
+  const searchCall = (id: number) => ({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name: 'zotero_search', arguments: {} },
+  });
+  const post = (body: unknown) =>
+    SELF.fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify(body),
+    });
+
+  it('refuses a batch longer than the bound with 400 and -32600 before any tool runs', async () => {
+    const upstream = vi.fn(async () => json([], { 'Total-Results': '0' }));
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await post(Array.from({ length: MAX_BATCH + 1 }, (_, id) => searchCall(id)));
+
+    expect(response.status).toBe(400);
+    const body = await readBody(response);
+    expect(body.error.code).toBe(-32600);
+    expect(body.error.message).toContain(String(MAX_BATCH));
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('answers a batch of exactly the bound, one answer per entry', async () => {
+    mockSearch([], '0');
+
+    const response = await post(Array.from({ length: MAX_BATCH }, (_, id) => searchCall(id)));
+
+    expect(response.status).toBe(200);
+    expect(await readBody(response)).toHaveLength(MAX_BATCH);
+  });
+
+  it('keeps its answer for an empty batch', async () => {
+    const response = await post([]);
+
+    expect(response.status).toBe(400);
+    expect((await readBody(response)).error).toMatchObject({ code: -32600, message: 'Invalid Request: empty batch' });
   });
 });
 
