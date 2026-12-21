@@ -514,13 +514,24 @@ describe('the floating button', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../src/styles/app.css'), 'utf8');
     const rules = css.match(/\.donate-(?:fab|panel)[^{]*\{[^}]*\}/g) ?? [];
     expect(rules.length).toBeGreaterThan(0);
-    // Positioned by classes, bottom right, with the safe-area inset, and never `display: none` from a media gate.
+    // Positioned by classes, off the bottom-right corner, with the safe-area inset, never `display: none` from a
+    // media gate.
     const fab = /\.donate-fab \{[^}]*\}/.exec(css)?.[0] ?? '';
+    const panel = /\.donate-panel \{[^}]*\}/.exec(css)?.[0] ?? '';
     expect(fab).toContain('position: fixed');
     expect(fab).toContain('safe-area-inset-bottom');
     expect(fab).toContain('safe-area-inset-right');
     expect(fab).not.toContain('display: none');
-    expect(/\.donate-panel \{[^}]*\}/.exec(css)?.[0]).toContain('overflow-y: auto');
+    // Off the corner rather than against it (issue #162): both offsets come from one inset, the panel's width is
+    // derived from that same value so a wider gap cannot leave the panel hanging over the edge, and no literal offset
+    // is left behind to drift back against the frame.
+    expect(fab).toMatch(/--donate-inset: clamp\(1\.5rem, 4vw, 3rem\)/);
+    expect(fab).toMatch(/right: max\(var\(--donate-inset\), env\(safe-area-inset-right\)\)/);
+    expect(fab).toMatch(/bottom: max\(var\(--donate-inset\), env\(safe-area-inset-bottom\)\)/);
+    expect(fab).not.toMatch(/(?:right|bottom): max\(1rem/);
+    expect(fab).toMatch(/max-width: calc\(100vw - 2 \* var\(--donate-inset\)\)/);
+    expect(panel).toMatch(/width: min\(24rem, calc\(100vw - 2 \* var\(--donate-inset\)\)\)/);
+    expect(panel).toContain('overflow-y: auto');
   });
   it('draws the separator in the drawer and not at the head of its own panel', () => {
     // The border classes are Tailwind utilities, which sit in a later cascade layer than app.css, so a container

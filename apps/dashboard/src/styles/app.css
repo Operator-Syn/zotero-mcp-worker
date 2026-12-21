@@ -450,21 +450,26 @@
    * and scrolls inside itself when it is taller than the space above the button. Nothing here animates.
    */
   .donate-fab {
+    /* How far the button stands off the corner (issue #162). It was a flat 1rem, which read as a button glued to
+       the frame and put it in the same corner as the browser's scrollbar; the gap now grows with the window and
+       shrinks on a narrow one. One value, because the widths below are derived from it: the gap cannot widen
+       without the panel following it inwards. */
+    --donate-inset: clamp(1.5rem, 4vw, 3rem);
     position: fixed;
     z-index: 30;
-    right: max(1rem, env(safe-area-inset-right));
-    bottom: max(1rem, env(safe-area-inset-bottom));
+    right: max(var(--donate-inset), env(safe-area-inset-right));
+    bottom: max(var(--donate-inset), env(safe-area-inset-bottom));
     display: flex;
     flex-direction: column-reverse;
     align-items: flex-end;
     gap: 1rem;
-    max-width: calc(100vw - 2rem);
+    max-width: calc(100vw - 2 * var(--donate-inset));
   }
   .donate-fab-button {
     background-color: var(--color-paper);
   }
   .donate-panel {
-    width: min(24rem, calc(100vw - 2rem));
+    width: min(24rem, calc(100vw - 2 * var(--donate-inset)));
     max-height: calc(100dvh - 7rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     overflow-y: auto;
     overscroll-behavior: contain;
