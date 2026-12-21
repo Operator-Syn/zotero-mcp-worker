@@ -1833,7 +1833,7 @@ describe('welcome mail on connect', () => {
     '{"Messages":[{"Status":"success","To":[{"Email":"reader@example.com","MessageUUID":"u-1","MessageID":1152921512345678901,"MessageHref":"x"}]}]}';
   const SECOND_KEY = 'Rt5Yh8Jk2Ns6Qa9Wd4Ze1X';
 
-  let mailjet: ReturnType<typeof vi.fn>;
+  let mailjet: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 
   interface LogRow {
     tenant_id: string;
@@ -1861,7 +1861,7 @@ describe('welcome mail on connect', () => {
   /** Zotero as the suite stubs it, with the second key accepted too, plus a Mailjet counter. */
   function stubZoteroAndMailjet(): void {
     const keys = new Set([ZOTERO_KEY, SECOND_KEY]);
-    mailjet = vi.fn(async () => new Response(MAILJET_SUCCESS));
+    mailjet = vi.fn(async (_url: string, _init?: RequestInit) => new Response(MAILJET_SUCCESS));
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
