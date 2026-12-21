@@ -205,13 +205,22 @@ command is exercised by hand against the sandbox, not by a stubbed `fetch`.
 
 ## What the donor is told
 
-Today: `/connect/usage` answers `boostUntil`, and `UsagePanel` prints _"Your donation has doubled
-today's allowance"_ while the boost is live. It never prints **when** the boost ends, and the instant
-it lapses that sentence disappears and nothing replaces it — the allowance halves with no word, which
-reads as the product breaking.
+Today: `/connect/usage` answers `boostUntil`, and `UsagePanel` prints the day the boost ends and how many
+days are left while it is live, `Donor boost ends today.` on its last day, and
+**`Boost ended on <date>. Limits are back to the base rate.`** once it has lapsed (issue #110). A tenant
+that was never boosted sees no line, and that absence is deliberate: "never donated" and "donated, and it
+has run out" are different facts, and only the second is worth a sentence. The line is recomputed from
+the panel's clock, so it turns over while the tab is open without another request. Nothing clears
+`boost_until` when the boost expires (`recordBoost` is the only writer), so an ex-donor's line says when
+it ended for as long as the account exists — the sentence is not transient, and that is a decision
+recorded here rather than assumed.
+
+What a donation bought is, however, no longer stated anywhere on the page: the panel shows the share of
+a limit it never prints, so a boosted tenant sees `16% used` of a doubled allowance with only an end
+date for context. That is a gap for #28, not a property of this display.
 
 Planned (#28): a notice **one week**, **three days**, and **on the day** the boost ends, on both
-surfaces — the dashboard (#110) and the tool result (#109), because customers are in the tools far
+surfaces — the dashboard (shipped by #110) and the tool result (#109), because customers are in the tools far
 more than in the dashboard. The rules that make it a notice rather than spam, and the shared
 mechanism the allowance thresholds (#113, #115, #116) will reuse:
 
