@@ -39,8 +39,11 @@ import {
   type RateRefused,
   type Tenant,
   TenantsRepository,
+  type UsageAllowed,
+  type UsageKind,
   type UsageRefused,
 } from '@zmcp/core';
+import { MAX_BATCH } from './mcp';
 import { acquireRender, concurrencyRefused, type RenderLease, releaseRender } from './rendergate';
 import { acquireHostSlot, type HostLease, releaseHostSlot } from './renderqueue';
 import { changesZotero, findTool, RENDER_TOOL_NAME } from './tools';
@@ -319,6 +322,17 @@ async function requestedToolCalls(request: Request): Promise<string[]> {
   return names;
 }
 
+/** How many messages one request body carries; `0` when it is absent, unparseable or not a batch-shaped body. */
+async function requestedBatchSize(request: Request): Promise<number> {
+  if (request.method !== 'POST') return 0;
+  try {
+    const body: unknown = await request.clone().json();
+    return Array.isArray(body) ? body.length : 1;
+  } catch {
+    return 0;
+  }
+}
+
 /** What the daily charge of a tool call left behind, for the usage notice that may follow it. */
 export interface UsageCharge {
   tenantId: string;
@@ -459,7 +473,18 @@ async function continueWithTenant(
   // nothing.
   if (calledTools.length === 0) return { ok: true, access };
 
-  const kind = calledTools.includes(RENDER_TOOL_NAME) ? 'render' : 'read';
+  // A batch over the bound is refused by `handleMcpPost` before anything is
+  // dispatched, so it is not charged: charging N calls for a request that runs
+  // none of them would bill the tenant for the attack's own refusal.
+  if ((await requestedBatchSize(request)) > MAX_BATCH) return { ok: true, access };
+
+  // One kind per tool call actually dispatched, so the weight and the pacing
+  // scale with the work: a batch of three renders is three render weights, not
+  // one. A render in the request still takes ONE render slot, because a batch
+  // dispatches its entries one after another and so holds the renderer once
+  // at a time; the slot is concurrency, the charge is volume.
+  const kinds = calledTools.map((name): UsageKind => (name === RENDER_TOOL_NAME ? 'render' : 'read'));
+  const kind: UsageKind = kinds.includes('render') ? 'render' : 'read';
 
   // Admission first, ordering second. The per-tenant ceiling is admission and
   // it never waits: a fifth render is refused before it can take a place in
@@ -488,15 +513,24 @@ async function continueWithTenant(
     // One clock reading for both checks, and the boost is decided against it.
     const now = new Date();
     const limits = effectiveLimits(tenant.boostUntil, now);
-    const pace = await consumeRate(env.DB, tenant.id, kind, now, limits.rateBurst, limits.rateRefillPerSecond);
-    if (!pace.allowed) return { ok: false, response: rateRefused(pace) };
+    // Every call is paced before any is charged to the day, so a burst stopped
+    // part-way has spent bucket tokens (which refill) and no daily budget.
+    for (const callKind of kinds) {
+      const pace = await consumeRate(env.DB, tenant.id, callKind, now, limits.rateBurst, limits.rateRefillPerSecond);
+      if (!pace.allowed) return { ok: false, response: rateRefused(pace) };
+    }
 
     // Consume the tenant's daily budget before any Zotero or renderer request:
-    // one charge per admitted request, a render charged at the render weight
-    // and everything else one read. A refusal therefore reaches neither
-    // upstream, and the tool handler never charges again.
-    const decision = await consumeUsage(env.DB, tenant.id, kind, now, limits);
-    if (!decision.allowed) return { ok: false, response: capRefused(decision) };
+    // one charge per tool call in the admitted request, a render charged at the
+    // render weight and everything else one read. A refusal therefore reaches
+    // neither upstream, and the tool handler never charges again.
+    let decision: UsageAllowed | undefined;
+    for (const callKind of kinds) {
+      const outcome = await consumeUsage(env.DB, tenant.id, callKind, now, limits);
+      if (!outcome.allowed) return { ok: false, response: capRefused(outcome) };
+      decision = outcome;
+    }
+    if (decision === undefined) throw new Error('continueWithTenant: a charged request had no tool call');
 
     try {
       access.reach = await tenantReach(access, request.signal);

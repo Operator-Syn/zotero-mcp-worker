@@ -78,6 +78,37 @@ describe('file links', () => {
     await expect(repository.create(link({ tenantId: 'tenant-b' }))).rejects.toThrow();
   });
 
+  it('drops ended rows on demand, whoever they belong to, and keeps the live ones (#212)', async () => {
+    const repository = new FileLinksRepository(db);
+    await repository.create(link({ tokenHash: 'ended-a' }));
+    await repository.create(link({ tokenHash: 'ended-b', tenantId: 'tenant-b' }));
+    await repository.create(link({ tokenHash: 'live' }));
+    // `create` sweeps at its own clock, so the ended rows are aged in place rather than inserted already old.
+    await db
+      .prepare('UPDATE file_links SET expires_at = ? WHERE token_hash IN (?, ?)')
+      .bind(NOW - 1, 'ended-a', 'ended-b')
+      .run();
+
+    expect(await repository.deleteExpired(NOW)).toBe(2);
+
+    const rows = await db.prepare('SELECT token_hash FROM file_links').all<{ token_hash: string }>();
+    expect(rows.results.map((row) => row.token_hash)).toEqual(['live']);
+    expect(await repository.find('live', NOW)).not.toBeNull();
+    // Idempotent: a second pass finds nothing left to drop.
+    expect(await repository.deleteExpired(NOW)).toBe(0);
+  });
+
+  it('drops a row at the boundary, where `find` already refuses it (#212)', async () => {
+    const repository = new FileLinksRepository(db);
+    const endsAt = await repository.create(link());
+    expect(await repository.find('hash-1', endsAt)).toBeNull();
+
+    expect(await repository.deleteExpired(endsAt - 1)).toBe(0);
+    expect(await repository.deleteExpired(endsAt)).toBe(1);
+    const rows = await db.prepare('SELECT token_hash FROM file_links').all<{ token_hash: string }>();
+    expect(rows.results).toHaveLength(0);
+  });
+
   it('sends every value through a placeholder', () => {
     for (const statement of Object.values(FILE_LINK_SQL)) expect(statement).not.toMatch(/\$\{|'\s*\+/);
   });

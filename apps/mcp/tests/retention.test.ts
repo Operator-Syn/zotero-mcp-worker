@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { TenantsRepository } from '@zmcp/core';
+import { FileLinksRepository, TenantsRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import {
@@ -373,10 +373,69 @@ describe('disconnect', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// The cron's second job: a file link that has ended is dropped on the schedule,
+// not only when a tenant next makes one (#212).
+// ---------------------------------------------------------------------------
+
+describe('the cron sweeps file links (#212)', () => {
+  const CTX = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+
+  beforeEach(async () => {
+    await resetSchema();
+  });
+
+  /** One ended link and one live one, aged in place because `create` sweeps at its own clock. */
+  async function seedLinks(): Promise<void> {
+    const repository = new FileLinksRepository(db());
+    const now = Date.now();
+    for (const tokenHash of ['ended', 'live']) {
+      await repository.create({
+        tokenHash,
+        tenantId: 'tenant-a',
+        objectKey: `tenants/tenant-a/pdfs/group-1/${ATTACHMENT}/${tokenHash}.pdf`,
+        filename: `${tokenHash}.pdf`,
+        now,
+      });
+    }
+    await db()
+      .prepare('UPDATE file_links SET expires_at = ? WHERE token_hash = ?')
+      .bind(now - 1, 'ended')
+      .run();
+  }
+
+  async function hashes(): Promise<string[]> {
+    const rows = await db()
+      .prepare('SELECT token_hash FROM file_links ORDER BY token_hash')
+      .all<{ token_hash: string }>();
+    return rows.results.map((row) => row.token_hash);
+  }
+
+  it('11: drops an ended link on the scheduled run and leaves a live one alone', async () => {
+    await seedLinks();
+    expect(await hashes()).toEqual(['ended', 'live']);
+
+    await worker.scheduled({} as ScheduledController, TEST_ENV, CTX);
+
+    expect(await hashes()).toEqual(['live']);
+  });
+
+  it('12: logs and carries on when the link sweep cannot run', async () => {
+    await db().batch([db().prepare('DROP TABLE file_links')]);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(worker.scheduled({} as ScheduledController, TEST_ENV, CTX)).resolves.toBeUndefined();
+
+    expect(logged.mock.calls.some((call) => String(call[0]).includes('file link sweep'))).toBe(true);
+    logged.mockRestore();
+  });
+});
+
 describe('configuration', () => {
-  it('10: no cron trigger sweeps the bucket: the only one is the donation invoice sweep (#182)', () => {
+  it('10: no cron trigger sweeps the bucket: the one cron works on D1 rows only (#182, #212)', () => {
     // Retention is enforced on the read path and by the bucket's own lifecycle rule. The Worker's one cron
-    // closes expired donation invoices (`tests/invoice-expiry.test.ts`), and nothing else is scheduled.
+    // closes expired donation invoices (`tests/invoice-expiry.test.ts`) and drops ended file links (the describe
+    // above); it never lists or deletes a bucket object.
     expect(wranglerConfig.match(/"crons"\s*:\s*\[([^\]]*)\]/)?.[1]?.trim()).toBe('"*/15 * * * *"');
   });
 });

@@ -25,6 +25,16 @@ const MODERN_PROTOCOLS = ['2026-07-28'] as const;
 const LEGACY_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 const SUPPORTED_PROTOCOLS = [...MODERN_PROTOCOLS, ...LEGACY_PROTOCOLS] as const;
 
+/**
+ * The longest JSON-RPC batch one POST may carry. A batch dispatches every entry,
+ * one after another, so an unbounded one is an unbounded number of tool runs in a
+ * single request. The tenant gate charges per `tools/call`, which prices a batch
+ * correctly; this bound keeps the cost of pricing it, and the time one request
+ * may hold the Worker, small. The gate reads it too, so a batch refused here is
+ * never charged there.
+ */
+export const MAX_BATCH = 20;
+
 /** Per-request metadata keys (2026-07-28). */
 const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
 const META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
@@ -307,6 +317,16 @@ export async function handleMcpPost(request: Request, env: Env, access?: ZoteroA
   if (batch.length === 0) {
     return Response.json(
       { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: empty batch' } },
+      { status: 400 },
+    );
+  }
+  if (batch.length > MAX_BATCH) {
+    return Response.json(
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: `Invalid Request: a batch holds at most ${MAX_BATCH} messages` },
+      },
       { status: 400 },
     );
   }

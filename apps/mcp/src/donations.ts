@@ -3,9 +3,12 @@
  * that grants a paid benefit.
  *
  * The route verifies every delivery with PayPal's own postback before it looks
- * at a single field of the event: the signature headers are required, the raw
- * body is read once and parsed once, and that parsed object is what the
- * `/v1/notifications/verify-webhook-signature` call receives. Only
+ * at a single field of the event: the signature headers are required, the body
+ * is refused above `MAX_EVENT_BYTES` before it is read at all, the raw body is
+ * read once and parsed once, and that parsed object is what the
+ * `/v1/notifications/verify-webhook-signature` call receives. The token that
+ * call spends is the cached one in `paypal.ts`, not a fresh `client_credentials`
+ * mint per delivery. Only
  * `verification_status === 'SUCCESS'` continues. Everything after that answers
  * `200`, including ignored events and refusals, because PayPal retries a
  * non-2xx delivery up to 25 times over three days; a `400` is reserved for a
@@ -31,6 +34,7 @@ import {
   isFullyPaid,
   TenantsRepository,
 } from '@zmcp/core';
+import { accessToken, forgetAccessToken } from './paypal';
 
 const PAYPAL_PAID = 'INVOICING.INVOICE.PAID';
 const PAYPAL_REFUNDED = 'INVOICING.INVOICE.REFUNDED';
@@ -74,33 +78,16 @@ function signatureHeaders(request: Request): SignatureHeaders | null {
   return { transmissionId, transmissionTime, transmissionSig, certUrl, authAlgo };
 }
 
-/**
- * PayPal's OAuth2 client-credentials token. The credential is sent in the
- * Authorization header, never in the URL or the body.
- */
-async function paypalAccessToken(env: Env, base: string): Promise<string> {
-  const response = await fetch(`${base}/v1/oauth2/token`, {
-    method: 'POST',
-    headers: {
-      authorization: `Basic ${btoa(`${env.PAYPAL_CLIENT_ID}:${env.PAYPAL_CLIENT_SECRET}`)}`,
-      'content-type': 'application/x-www-form-urlencoded',
-    },
-    body: 'grant_type=client_credentials',
-  });
-  if (!response.ok) throw new Error(`paypal token request failed: ${response.status}`);
-  const body = asRecord(await response.json());
-  const token = body?.access_token;
-  if (typeof token !== 'string' || token === '') throw new Error('paypal token response carried no access_token');
-  return token;
-}
-
 async function verifyPaypalEvent(
   env: Env,
   headers: SignatureHeaders,
   event: Record<string, unknown>,
 ): Promise<boolean> {
   const base = env.PAYPAL_API_BASE.replace(/\/+$/, '');
-  const token = await paypalAccessToken(env, base);
+  // One mint, shared with every other PayPal caller: the token is cached in
+  // `paypal.ts` for its lifetime, so a delivery that arrives while it is live
+  // costs one subrequest instead of two.
+  const token = await accessToken(env);
   const response = await fetch(`${base}/v1/notifications/verify-webhook-signature`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -114,6 +101,12 @@ async function verifyPaypalEvent(
       webhook_event: event,
     }),
   });
+  if (response.status === 401) {
+    // The token died before the lifetime PayPal declared it with. Drop it, so
+    // the next delivery mints rather than serving the corpse for the margin.
+    forgetAccessToken(env);
+    return false;
+  }
   if (!response.ok) return false;
   const body = asRecord(await response.json());
   return body?.verification_status === 'SUCCESS';
@@ -191,6 +184,62 @@ async function reverseInvoice(
   }
 }
 
+/**
+ * Cap on one delivery's body: 64 KiB.
+ *
+ * A measured `INVOICING.INVOICE.*` event is a few kilobytes, so this is
+ * headroom rather than a limit a real delivery meets. It exists because the
+ * route is unauthenticated until the signature check: without it, a caller who
+ * holds no credential can make the isolate buffer and parse a body up to the
+ * platform's own request cap, on memory and CPU this Worker pays for.
+ */
+export const MAX_EVENT_BYTES = 64 * 1024;
+
+/**
+ * The delivery's body, refused once it passes the cap instead of being
+ * buffered whole, or `null` when it must be refused.
+ *
+ * `Content-Length` is read first because it costs nothing, but it is the
+ * sender's word: the reader below counts the bytes it actually receives, so a
+ * missing or understated header cannot stream past the cap.
+ */
+async function boundedBody(request: Request): Promise<Uint8Array | null> {
+  const declaredHeader = request.headers.get('content-length');
+  const declared = declaredHeader === null ? null : Number(declaredHeader);
+  if (declared !== null && Number.isFinite(declared) && declared > MAX_EVENT_BYTES) {
+    // Do not await the cancel: its rejection (a stream that cannot be drained)
+    // must not replace the refusal we are about to report.
+    request.body?.cancel().catch(() => {});
+    return null;
+  }
+
+  const body = request.body;
+  if (body === null) return new Uint8Array();
+
+  const reader = body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value === undefined) continue;
+    total += value.byteLength;
+    if (total > MAX_EVENT_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.byteLength;
+  }
+  return bytes;
+}
+
 export async function handleDonationWebhook(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
@@ -204,7 +253,11 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
 
   let event: Record<string, unknown>;
   try {
-    const parsed = asRecord(JSON.parse(await request.text()));
+    // Bounded, not `request.text()`: the cap is what keeps an unauthenticated
+    // caller from choosing how much this isolate buffers and parses.
+    const bytes = await boundedBody(request);
+    if (bytes === null) return json({ error: 'body_too_large' }, 400);
+    const parsed = asRecord(JSON.parse(new TextDecoder().decode(bytes)));
     if (parsed === null) return json({ error: 'malformed_event' }, 400);
     event = parsed;
   } catch {
