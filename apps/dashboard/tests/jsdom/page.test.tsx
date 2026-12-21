@@ -52,6 +52,22 @@ describe('whose account this is', () => {
     expect(line.textContent).toContain('reader@example.com');
   });
 
+  it('names the account before a key is pasted too, which is when the wrong one is easiest to miss', async () => {
+    render(
+      stubApi({
+        'GET /connect/state': () =>
+          Response.json({
+            account: { email: 'reader@example.com' },
+            connected: false,
+            permissions: null,
+            libraries: [],
+          }),
+      }).view(),
+    );
+    await screen.findByLabelText('Zotero API key');
+    expect(screen.getByText(/signed in as/i).textContent).toContain('reader@example.com');
+  });
+
   it('says nothing about an account it was not told, rather than guessing', async () => {
     const { account: _dropped, ...withoutAccount } = CONNECTED;
     render(stubApi({ 'GET /connect/state': () => Response.json(withoutAccount) }).view());
