@@ -901,6 +901,18 @@ async function handleTokenCreate(request: Request, env: Env): Promise<Response> 
   if (created === null) {
     return json({ error: `You already have ${ACCESS_TOKEN_LIMIT} access tokens. Revoke one first.` }, 422);
   }
+
+  // The mail for this event (issue #248), reached only once `createAccessToken` has stored the row. It is keyed on the
+  // token's public id, so one stored token is one mail and a later token can never share the key. The label is the
+  // stored row's, not the request body's; the token value is never passed: the template declares the label alone.
+  // Awaited inline and unread, like the key mails: `sendMail` never throws and a failed send never changes the 201.
+  await sendMail(env.DB, env, {
+    tenantId: tenant.id,
+    to: await accountEmail(env, accountId),
+    template: 'token-created',
+    vars: { label: created.label },
+    idempotencyKey: `token-created:${created.id}`,
+  });
   return json({ ...created, token }, 201);
 }
 
@@ -928,6 +940,17 @@ async function handleTokenRevoke(request: Request, env: Env): Promise<Response> 
   if (!(await new TenantsRepository(env.DB).revokeAccessToken(tenant.id, id))) {
     return json({ error: 'No such token.' }, 404);
   }
+
+  // The mail for this event (issue #248), after the caller's own row is deleted. The 404 above returned first, so a
+  // probe of someone else's token, or a repeat of a revoke, sends nothing. The key is the public id: the row is
+  // gone but the id is the request's own, so a retry is the same key and can never meet another token's.
+  await sendMail(env.DB, env, {
+    tenantId: tenant.id,
+    to: await accountEmail(env, accountId),
+    template: 'token-revoked',
+    vars: {},
+    idempotencyKey: `token-revoked:${id}`,
+  });
   return json({ revoked: true });
 }
 

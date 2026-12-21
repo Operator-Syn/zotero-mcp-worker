@@ -19,6 +19,8 @@ import {
   serif,
 } from '../src/mail-templates/palette';
 import { escapeHtml } from '../src/mail-templates/shared';
+import { tokenCreated } from '../src/mail-templates/token-created';
+import { tokenRevoked } from '../src/mail-templates/token-revoked';
 import { RETENTION_DAYS } from '../src/retention';
 
 /**
@@ -373,7 +375,8 @@ describe('the key-added and key-removed copy', () => {
     expect(keyRemoved.class).toBe('service');
     expect(keyRemoved.vars).toEqual([]);
     for (const part of [rendered.text, rendered.html]) {
-      expect(part).toContain('every stored copy of your files');
+      expect(part).toContain('Eisora deleted the copies of your files it had stored');
+      expect(part).not.toContain('every stored copy');
       expect(part).toContain('anything you have paid for is still on it');
       expect(part).toContain('Connect this key');
     }
@@ -398,33 +401,41 @@ describe('the key-added and key-removed copy', () => {
 describe('the paper every message is written on', () => {
   const added = keyAdded.render({ endpoint: ENDPOINT });
   const removed = keyRemoved.render({});
+  const created = tokenCreated.render({ label: 'Claude Desktop' });
+  const revoked = tokenRevoked.render({});
+  const messages = [added, removed, created, revoked];
+  const theMark = new RegExp(
+    `background-color:${marker}[^>]*>(If this was not you|The key itself stays valid|If you did not revoke it)`,
+  );
 
   it('is the sheet the product uses: paper on a desk, in ink, in its own serif', () => {
-    expect(added.html).toContain(`background-color:${paper}`);
-    expect(added.html).toContain(`background-color:${desk}`);
-    expect(added.html).toContain(`color:${ink}`);
-    expect(added.html).toContain(`background-color:${manila}`);
-    expect(added.html).toContain(`max-width:${CARD_WIDTH_PX}px`);
-    expect(added.html).toContain(`font-family:${serif}`);
-    expect(added.html).toContain('content="light"');
+    for (const rendered of messages) {
+      expect(rendered.html).toContain(`background-color:${paper}`);
+      expect(rendered.html).toContain(`background-color:${desk}`);
+      expect(rendered.html).toContain(`color:${ink}`);
+      expect(rendered.html).toContain(`background-color:${manila}`);
+      expect(rendered.html).toContain(`max-width:${CARD_WIDTH_PX}px`);
+      expect(rendered.html).toContain(`font-family:${serif}`);
+      expect(rendered.html).toContain('content="light"');
+    }
   });
 
-  it('marks exactly one sentence, and it is the one about a change the reader may not have made', () => {
-    for (const rendered of [added, removed]) {
+  it('marks exactly one sentence in every message, and it is the line about a change the reader may not have made', () => {
+    for (const rendered of messages) {
       expect(rendered.html.match(new RegExp(`background-color:${marker}`, 'g'))).toHaveLength(1);
-      expect(rendered.html).toMatch(
-        new RegExp(`background-color:${marker}[^>]*>(If this was not you|The key itself stays valid)`),
-      );
+      expect(rendered.html).toMatch(theMark);
     }
   });
 
   it('carries the same words in the text part, undecorated', () => {
-    expect(added.text).not.toMatch(/<[a-z/]/i);
-    for (const sentence of added.text
-      .split('\n\n')
-      .map((line) => line.trim())
-      .filter(Boolean)) {
-      expect(added.html).toContain(escapeHtml(sentence));
+    for (const rendered of messages) {
+      expect(rendered.text).not.toMatch(/<[a-z/]/i);
+      for (const sentence of rendered.text
+        .split('\n\n')
+        .map((line) => line.trim())
+        .filter(Boolean)) {
+        expect(rendered.html).toContain(escapeHtml(sentence));
+      }
     }
   });
 
@@ -435,7 +446,7 @@ describe('the paper every message is written on', () => {
     // hard-codes a palette colour would pass, which is why `palette.ts` says it is
     // the only place a mail colour is written.
     const allowed = new Set([paper, paperOld, desk, deskDeep, ink, inkSoft, redPen, marker, manila]);
-    for (const rendered of [added, removed]) {
+    for (const rendered of messages) {
       const hexes = rendered.html.match(/#[0-9a-f]{6}\b/gi) ?? [];
       expect(hexes.length).toBeGreaterThan(0);
       for (const hex of hexes) expect(allowed.has(hex.toLowerCase()), hex).toBe(true);

@@ -26,11 +26,12 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           decide who you are.
         </Item>
         <Item title="Mail we send you">
-          We send a message each time a Zotero key is connected or removed. When one is connected it says what the
-          assistant can now do, what is stored and how to disconnect; when one is removed it says what was deleted and
-          how to connect again. Messages about your account go through Mailjet, which receives your email address to
-          deliver them and nothing else. We keep a record of each message we send: which message, which address, what
-          Mailjet answered and when, so the same message can never be sent twice.
+          We send a message each time a Zotero key is connected or removed, and each time an access token is created or
+          revoked. When a key is connected it says what the assistant can now do, what is stored and how to disconnect;
+          when one is removed it says what was deleted and how to connect again. A message about a token names the label
+          you gave it and never the token itself. Messages about your account go through Mailjet, which receives your
+          email address to deliver them and nothing else. We keep a record of each message we send: which message, which
+          address, what Mailjet answered and when, so the same message can never be sent twice.
         </Item>
         <Item title="Your Zotero key">
           You paste in a Zotero API key so the service can reach your library, and we keep it encrypted with

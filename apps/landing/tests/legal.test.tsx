@@ -197,7 +197,16 @@ describe('the privacy policy states what the code stores', () => {
       /template: 'key-added',\s+vars: \{ endpoint: env\.MCP_RESOURCE \},\s+idempotencyKey: `key-added:\$\{auditId\}`,/,
     );
     expect(connect).toMatch(/template: 'key-removed',\s+vars: \{\},\s+idempotencyKey: `key-removed:\$\{auditId\}`,/);
-    expect(privacy).toContain('We send a message each time a Zotero key is connected or removed.');
+    // And the same for access tokens (#248): one send after the row is stored, one after the caller's own row is
+    // deleted, keyed on the token's public id. The label comes from the stored row, never the request body.
+    expect(connect).toMatch(
+      /template: 'token-created',\s+vars: \{ label: created\.label \},\s+idempotencyKey: `token-created:\$\{created\.id\}`,/,
+    );
+    expect(connect).toMatch(/template: 'token-revoked',\s+vars: \{\},\s+idempotencyKey: `token-revoked:\$\{id\}`,/);
+    expect(privacy).toContain(
+      'We send a message each time a Zotero key is connected or removed, and each time an access token is created or revoked.',
+    );
+    expect(privacy).toContain('A message about a token names the label you gave it and never the token itself.');
     expect(privacy).toContain('what the assistant can now do, what is stored and how to disconnect');
     expect(privacy).toContain('what was deleted and how to connect again');
     expect(privacy).toContain(
