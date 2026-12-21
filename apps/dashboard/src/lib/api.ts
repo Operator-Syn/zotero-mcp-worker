@@ -123,6 +123,19 @@ export type TokenRevokeResult =
   | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
 
+/**
+ * What came of asking `POST /connect/donate` for an invoice.
+ *
+ * `started` is both the first invoice and the one a double press resumed: the route answers `reused: true` when the
+ * pending invoice came back instead of a second one being sent, and that is ordinary success, not an error. `payUrl`
+ * is the address the person pays at, exactly as the route returned it.
+ */
+export type DonateResult =
+  | { readonly kind: 'started'; readonly payUrl: string; readonly reused: boolean }
+  | { readonly kind: 'refused'; readonly message: string }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
 export interface ConnectApi {
   state(): Promise<StateResult>;
   /**
@@ -142,6 +155,11 @@ export interface ConnectApi {
   createToken(label: string): Promise<TokenCreateResult>;
   /** Revokes one of the person's own tokens; it stops working at once. */
   revokeToken(id: string): Promise<TokenRevokeResult>;
+  /**
+   * Asks the Worker for one donation invoice, posting `amount` as the exact string it was given. The answer carries the
+   * address the person pays at; a resumed invoice (`reused: true`) carries one too and is not an error.
+   */
+  donate(amount: string): Promise<DonateResult>;
 }
 
 type Reply = { readonly status: number; readonly body: unknown } | null;
@@ -203,6 +221,22 @@ function parseLibraries(raw: unknown): Library[] | null {
 }
 
 const UNREADABLE = 'The server answered, but not in a shape this page can read.';
+
+/**
+ * Whether a `payUrl` is one this page may send a person to.
+ *
+ * The route answers PayPal's own payer view, so an `http`/`https` address is the shape it promises; anything else (a
+ * `javascript:` string, a bare word) is not that shape, and handing it to `location.assign` would run it.
+ */
+function isPayableUrl(value: string): boolean {
+  if (value === '') return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -388,6 +422,29 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (reply.status === 404) return { kind: 'gone', message: serverMessage(reply) };
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
       return { kind: 'revoked' };
+    },
+
+    async donate(amount) {
+      const reply = await call('/connect/donate', 'POST', { amount });
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message: 'The request did not complete, so it is not known whether an invoice was started. Try again.',
+        };
+      }
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status === 422) return { kind: 'refused', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+
+      const body = reply.body;
+      const payUrl = isRecord(body) ? body.payUrl : undefined;
+      const reused = isRecord(body) ? body.reused : undefined;
+      // The promised shape is a URL to pay at and whether the invoice was resumed. Anything else is a page that cannot
+      // send the person anywhere, and taking a `javascript:` string to `location.assign` is how that becomes an exploit.
+      if (typeof payUrl !== 'string' || !isPayableUrl(payUrl) || typeof reused !== 'boolean') {
+        return { kind: 'failed', message: UNREADABLE };
+      }
+      return { kind: 'started', payUrl, reused };
     },
 
     async signOut() {

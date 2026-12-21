@@ -283,6 +283,10 @@ What is built:
   together). `POST /connect/donate` creates and sends an invoice for the signed-in account and takes
   `{amount}` only — the tenant and the address come from the session, because an endpoint that mails
   invoices to an arbitrary address is an invoice cannon wearing the business name.
+- **A customer reaches that route from the dashboard** (#151): the allowance drawer carries the
+  donate control, which says what a donation buys before the payment, posts the amount as typed,
+  shows the route's own sentence on a refusal and follows the `payUrl` it answered — so the entrance
+  needs no hand-made request, and nothing new is bound or deployed for it.
 - **The webhook is the only thing that grants.** `POST /paypal/webhook` verifies the delivery by
   postback against PayPal, answers `400` to anything unverified, records the event before it grants
   (PayPal retries for three days), and answers `200` to a legitimate event it ignores.
