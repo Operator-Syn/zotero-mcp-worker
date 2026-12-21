@@ -340,9 +340,36 @@ could not do: no sending identity, no provider, no consent record, no bounce han
 beta retired the promise with the wait — anyone who signs in is in — so email is no longer a gate
 on the beta. It is the channel the rest of the product assumes exists.
 
-What it is now: **nothing.** There is no mailer, no domain, no table. Everything below is a plan,
-and each slice in the table already has its issue — #133, #134, #135, #136, #137, #138, in that
-order of dependency.
+What it is now, 2026-12-21: **a rail, and four messages on it.** Mailjet sends from
+`notices@eisora.syn-forge.com`, `sendMail` in `apps/mcp/src/mail.ts` is the one entry point, and
+`email_log` holds one row per attempt, keyed so a retried request sends nothing twice (#134). The
+welcome that would have run on key connect was retired as copy and replanned for first sign-in
+(#135, #249); a Zotero key added or removed mails every time (#247); an access token created or
+revoked mails every time (#248); every message is written on the product's own paper (#252). The
+rest of the table below is still the plan.
+
+### The sending identity, decided (#133)
+
+Mailjet, chosen by the operator on 2026-12-21 over Cloudflare's `send_email` binding and Resend. What
+settled it is a fact about this send rather than a claim about the others: **a message to an address
+nobody verified in advance arrived.** A probe went from `notices@eisora.syn-forge.com` to
+`operator.synaciel@gmail.com`, Mailjet answered `Messages[0].Status: success` with MessageID
+`576460795832947710`, and Google's own `Authentication-Results` header on the delivered message reads
+`dkim=pass`, `spf=pass`, `dmarc=pass`. A provider that delivers only to destinations verified in its
+dashboard cannot carry a product whose customers are strangers, so the delivery is the whole argument.
+
+The API is a plain HTTPS `POST https://api.mailjet.com/v3.1/send` with HTTP Basic auth
+(`apps/mcp/src/mail.ts`), so the Worker carries no SDK and no new dependency. Mail volume is metered
+by the provider and not by this product: `mail.ts` writes no usage row and charges nothing to a
+tenant's allowance, so sending a message never spends the ten-thousand-a-day pool or takes a render
+slot.
+
+The from-domain is the subdomain `eisora.syn-forge.com`, with its own SPF
+(`v=spf1 include:spf.mailjet.com include:_spf.mx.cloudflare.net ~all`), its own DKIM selector
+(`mailjet._domainkey`) and its own DMARC record (`p=none`, reporting into Cloudflare's DMARC
+aggregation). The apex carries its own SPF for its own providers and its own DMARC record, so the
+isolation this slice asked for is not "the apex holds no mail records" — it is that the product's
+identity is a name the apex's mail records cannot silently change.
 
 The order matters, because each slice is only useful once the one before it is true:
 
