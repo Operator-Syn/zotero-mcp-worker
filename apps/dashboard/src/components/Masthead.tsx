@@ -1,7 +1,15 @@
 import { LANDING_URL, PRODUCT_NAME } from '~/content/site';
 
-/** The rail across the top: the wordmark, which leads back to the public page. */
-export function Masthead() {
+/**
+ * The rail across the top: the wordmark, which leads back to the public page, and
+ * whose account this is.
+ *
+ * The address is the point. Several people share a browser, and a page that shows
+ * somebody's library without saying whose is a page where you can act on the wrong
+ * account without noticing. It is the server's string, shown as sent, and when the
+ * account carries no address the line is left out rather than invented.
+ */
+export function Masthead({ email = null }: { readonly email?: string | null }) {
   return (
     <header className="border-b-2 border-manila-deep bg-desk-deep">
       <div className="mx-auto flex max-w-[88rem] items-end justify-between gap-4 px-5 pt-3 pb-2 lg:px-10">
@@ -18,7 +26,14 @@ export function Masthead() {
           </svg>
           {PRODUCT_NAME}
         </a>
-        <p className="font-pen text-[1.6rem] leading-none text-blue-pen">your Zotero connection</p>
+        <div className="text-right">
+          <p className="font-pen text-[1.6rem] leading-none text-blue-pen">your Zotero connection</p>
+          {email !== null && (
+            <p className="mt-1 font-pen text-[1.1rem] leading-tight text-ink-soft">
+              signed in as <span className="break-all">{email}</span>
+            </p>
+          )}
+        </div>
       </div>
     </header>
   );
