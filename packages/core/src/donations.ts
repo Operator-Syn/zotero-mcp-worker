@@ -287,8 +287,14 @@ export function donationInvoice(input: {
  * What a signed-in donation may ask for, in whole cents. A person donating from
  * the dashboard is choosing from this range, and the route refuses anything
  * outside it before PayPal sees an invoice.
+ *
+ * The floor is low on purpose (owner, 2026-12-21): a donation is a thank-you,
+ * not a price, and the benefit is the same whatever is given. It costs the
+ * donor real money at the bottom of the range -- PayPal's fixed fee takes
+ * roughly 40% of $1.25 -- which is the donor's to decide, not a reason to set a
+ * higher floor.
  */
-export const DONATION_MIN_AMOUNT = '5.00';
+export const DONATION_MIN_AMOUNT = '1.25';
 export const DONATION_MAX_AMOUNT = '500.00';
 
 /**
@@ -303,7 +309,7 @@ export const DONATION_RESUME_WINDOW_MS = 15 * 60 * 1000;
  *
  * The invoice's own rule first (a plain decimal, at most two fractional digits,
  * positive), then the floor and ceiling of `DONATION_MIN_AMOUNT` and
- * `DONATION_MAX_AMOUNT`, compared in millionths so `'4.99'` is under the floor
+ * `DONATION_MAX_AMOUNT`, compared in millionths so `'1.24'` is under the floor
  * for the reason arithmetic gives, not because a float rounded. Null rather
  * than an exception: the caller answers HTTP, and the refusal shape is its own.
  */

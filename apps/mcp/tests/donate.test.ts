@@ -250,17 +250,19 @@ describe('POST /connect/donate', () => {
 
   it('4: the amount is a bounded plain decimal, compared as integers', async () => {
     const accountId = await account();
-    expect([DONATION_MIN_AMOUNT, DONATION_MAX_AMOUNT]).toEqual(['5.00', '500.00']);
+    expect([DONATION_MIN_AMOUNT, DONATION_MAX_AMOUNT]).toEqual(['1.25', '500.00']);
 
     const env = envFor({ accountId });
-    for (const amount of ['5', '25.00']) {
+    // The floor itself is accepted: the comparison is `minor >= floor`, and a person giving the
+    // least allowed must not be refused a cent short of it.
+    for (const amount of ['1.25', '25.00']) {
       const before = (await invoiceRows()).length;
       const response = await donate(LIVE_SESSION, { amount }, env);
       expect(response.status, amount).toBe(200);
       expect((await invoiceRows()).length, amount).toBe(before + 1);
     }
 
-    for (const amount of ['4.99', '500.01', '10.999', '1e3', '-5', 25]) {
+    for (const amount of ['1.24', '500.01', '10.999', '1e3', '-5', 25]) {
       const before = (await invoiceRows()).length;
       const response = await donate(LIVE_SESSION, { amount }, env);
       const label = JSON.stringify(amount);

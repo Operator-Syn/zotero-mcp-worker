@@ -131,11 +131,18 @@ is **ignored, not honoured**, and never reaches PayPal: an endpoint that mails a
 to an arbitrary address on a stranger's click is a spam cannon wearing the business name.
 
 `amount` is a plain decimal with at most two fractional digits, between `DONATION_MIN_AMOUNT`
-(`5.00`) and `DONATION_MAX_AMOUNT` (`500.00`), compared as integers in millionths, never as
+(`1.25`) and `DONATION_MAX_AMOUNT` (`500.00`), compared as integers in millionths, never as
 floats. Anything else — a number, an exponent, a sign, a third decimal place, an amount under
 the floor or over the ceiling — is `422` with `{"error": "..."}`. The payload comes from
 `donationInvoice` in `@zmcp/core`, so `detail.reference` carries `eisora-tenant:<tenant id>`,
 the same field the webhook reads.
+
+The floor is deliberately low (owner, 2026-12-21): a donation is a thank-you, and the
+benefit is the same whatever is given, so the amount is not a price and a low floor
+refuses nobody who wants to give. It costs the donor at the bottom of the range —
+PayPal's fixed fee takes roughly 40% of $1.25, leaving about seventy cents — and that
+is theirs to decide, recorded here so a later reader does not read the floor as an
+oversight and raise it.
 
 The answer is the invoice, its amount, and the URL the donor pays at:
 
