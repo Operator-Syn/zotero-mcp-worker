@@ -11,7 +11,7 @@ import {
 } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { db, resetSchema, TEST_ENV } from './helpers/isolation';
+import { db, invoke, resetSchema, runTool, seed, TEST_ENV, tenantA, tenantB } from './helpers/isolation';
 
 /**
  * The Connect key surface in workerd, now in the Worker that holds the keyring.
@@ -1313,5 +1313,98 @@ describe('access tokens for agents that cannot complete OAuth (issue #83)', () =
       CTX,
     );
     expect(foreign.status).toBe(403);
+  });
+});
+
+describe('/connect/state names a suspension, to its own session only (issue #111)', () => {
+  const DEFAULT_REASON = "This account's access is paused. Reply to your invitation email and we will look at it.";
+
+  async function suspendedAccount(
+    fixture = tenantA({ status: 'suspended' }),
+    note: { at: number | null; reason: string | null } = {
+      at: Date.UTC(2026, 11, 21, 2, 11),
+      reason: 'Pilot is full.',
+    },
+  ): Promise<number> {
+    await seed(fixture);
+    await db()
+      .prepare('UPDATE tenants SET suspended_at = ?, suspended_reason = ? WHERE id = ?')
+      .bind(note.at, note.reason, fixture.id)
+      .run();
+    const row = await db()
+      .prepare('SELECT account_id FROM tenants WHERE id = ?')
+      .bind(fixture.id)
+      .first<{ account_id: number }>();
+    return Number(row?.account_id);
+  }
+
+  it('answers 200 with the stored note, before any Zotero call or key decryption', async () => {
+    // A bogus ciphertext would make decryption answer an error body; the suspended body must not be that.
+    const accountId = await suspendedAccount(tenantA({ status: 'suspended', credential: 'bogus' }));
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    const response = await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), envFor({ accountId }), CTX);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      connected: true,
+      suspended: true,
+      suspendedAt: '2026-12-21T02:11:00.000Z',
+      reason: 'Pilot is full.',
+      permissions: null,
+      libraries: [],
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('gives a blank or missing note the default sentence, and a missing instant null', async () => {
+    for (const reason of [null, '', '   ']) {
+      await resetSchema();
+      const accountId = await suspendedAccount(tenantA({ status: 'suspended' }), { at: null, reason });
+      const response = await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), envFor({ accountId }), CTX);
+      const body = (await response.json()) as { reason: string; suspendedAt: string | null; suspended: boolean };
+      expect(body.suspended).toBe(true);
+      expect(body.reason).toBe(DEFAULT_REASON);
+      expect(body.suspendedAt).toBeNull();
+    }
+  });
+
+  it('is 401 for an unknown session, and says nothing about any tenant', async () => {
+    await suspendedAccount();
+    const response = await worker.fetch(connectRequest('/connect/state', 'nobody'), envFor(null), CTX);
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain('suspended');
+  });
+
+  it("never shows account B's suspension to account A's session", async () => {
+    // B is created first, so a query that ignores the account id would find B before A.
+    await suspendedAccount(tenantB({ status: 'suspended' }));
+    const a = tenantA();
+    await seed(a);
+    const accountA = Number(
+      (await db().prepare('SELECT account_id FROM tenants WHERE id = ?').bind(a.id).first<{ account_id: number }>())
+        ?.account_id,
+    );
+    const response = await worker.fetch(
+      connectRequest('/connect/state', LIVE_SESSION),
+      envFor({ accountId: accountA }),
+      CTX,
+    );
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body.suspended).toBeUndefined();
+    expect(body.reason).toBeUndefined();
+  });
+
+  it('leaves /connect/usage and /mcp answering as they did', async () => {
+    const fixture = tenantA({ status: 'suspended' });
+    const accountId = await suspendedAccount(fixture);
+
+    const usage = await worker.fetch(connectRequest('/connect/usage', LIVE_SESSION), envFor({ accountId }), CTX);
+    expect(usage.status).toBe(200);
+    expect(await usage.text()).not.toContain('suspended');
+
+    const mcp = await runTool('zotero_search', {}, fixture.token);
+    const unknown = await runTool('zotero_search', {}, 'token-nobody');
+    expect(mcp.status).toBe(401);
+    expect(await mcp.text()).toBe(await unknown.text());
+    expect((await invoke(connectRequest('/connect/key', LIVE_SESSION, 'GET'))).status).not.toBe(200);
   });
 });
