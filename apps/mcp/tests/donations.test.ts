@@ -351,6 +351,58 @@ describe('marking the invoice paid', () => {
     await expect(donationRows()).resolves.toHaveLength(2);
   });
 
+  it('the paid delivery writes paid_at with the status and the currency stays USD', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+    const before = Date.now();
+
+    await deliver(paypalEvent('WH-PAIDAT-1', PAID, invoice()));
+
+    const row = await db()
+      .prepare('SELECT status, currency, paid_at FROM donation_invoices WHERE invoice_id = ?')
+      .bind('INV2-TEST-0001')
+      .first<{ status: string; currency: string; paid_at: number }>();
+    expect(row).toMatchObject({ status: 'paid', currency: 'USD' });
+    expect(row?.paid_at).toBeGreaterThanOrEqual(before);
+    expect(row?.paid_at).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('a REFUNDED delivery flips a paid row to reversed and leaves boost_until alone', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+    await deliver(paypalEvent('WH-REV-1', PAID, invoice()));
+    const boosted = await boostUntil();
+    const paidAt = (await db().prepare('SELECT paid_at FROM donation_invoices').first<{ paid_at: number }>())?.paid_at;
+
+    const response = await deliver(paypalEvent('WH-REV-2', REFUNDED, invoice()));
+
+    expect(response.status).toBe(200);
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBe('reversed');
+    expect(await boostUntil()).toBe(boosted);
+    const after = await db().prepare('SELECT paid_at FROM donation_invoices').first<{ paid_at: number }>();
+    expect(after?.paid_at).toBe(paidAt);
+    await expect(auditRows()).resolves.toMatchObject([
+      { action: 'donation_received' },
+      { action: 'donation_refunded', event_id: 'WH-REV-2' },
+    ]);
+  });
+
+  it('a replay of the REFUNDED delivery changes nothing, and a second refund event adds no change to the row', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+    await deliver(paypalEvent('WH-REV-3', PAID, invoice()));
+    await deliver(paypalEvent('WH-REV-4', REFUNDED, invoice()));
+    const boosted = await boostUntil();
+    const audits = (await auditRows()).length;
+
+    await deliver(paypalEvent('WH-REV-4', REFUNDED, invoice()));
+    await deliver(paypalEvent('WH-REV-5', REFUNDED, invoice()));
+
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBe('reversed');
+    expect(await boostUntil()).toBe(boosted);
+    expect((await auditRows()).length).toBe(audits + 1);
+  });
+
   it('a partial payment, a refund and an unhandled type leave it pending', async () => {
     stubPaypal();
     await seedInvoice('INV2-TEST-0001');

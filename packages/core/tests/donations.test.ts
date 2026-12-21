@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import {
+  DONATION_CURRENCY,
   DonationInvoiceRepository,
   DonationRepository,
   donationInvoice,
@@ -16,6 +17,7 @@ import migration0007 from '../migrations/0007_audit_events.sql?raw';
 import migration0008 from '../migrations/0008_donations.sql?raw';
 import migration0011 from '../migrations/0011_donation_invoices.sql?raw';
 import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
+import migration0018 from '../migrations/0018_donation_invoices_currency_and_state.sql?raw';
 
 /**
  * Issue #64: the donation idempotency record and the invoice arithmetic. The
@@ -27,6 +29,7 @@ import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 const db = env.DB;
 const TENANT = 'tenant-a';
 const NOW = 1_700_000_000_000;
+const PAID_AT = NOW + 60_000;
 
 function statements(sql: string): string[] {
   return sql
@@ -92,7 +95,7 @@ const PAID_OBJECT = {
 
 beforeEach(async () => {
   await dropSchema();
-  await apply(migration0001, migration0003, migration0007, migration0008, migration0011, migration0017);
+  await apply(migration0001, migration0003, migration0007, migration0008, migration0011, migration0017, migration0018);
   await seedTenant(TENANT);
 });
 
@@ -163,9 +166,9 @@ describe('DonationInvoiceRepository.markPaid', () => {
     const repo = new DonationInvoiceRepository(db);
     await send(repo, 'INV2-A');
 
-    await expect(repo.markPaid('INV2-A')).resolves.toBe(true);
+    await expect(repo.markPaid('INV2-A', PAID_AT)).resolves.toBe(true);
     await expect(statusOf('INV2-A')).resolves.toBe('paid');
-    await expect(repo.markPaid('INV2-A')).resolves.toBe(false);
+    await expect(repo.markPaid('INV2-A', PAID_AT)).resolves.toBe(false);
     await expect(statusOf('INV2-A')).resolves.toBe('paid');
   });
 
@@ -174,9 +177,9 @@ describe('DonationInvoiceRepository.markPaid', () => {
     await send(repo, 'INV2-B');
     await db.prepare("UPDATE donation_invoices SET status = 'cancelled' WHERE invoice_id = 'INV2-B'").run();
 
-    await expect(repo.markPaid('INV2-B')).resolves.toBe(false);
+    await expect(repo.markPaid('INV2-B', PAID_AT)).resolves.toBe(false);
     await expect(statusOf('INV2-B')).resolves.toBe('cancelled');
-    await expect(repo.markPaid('INV2-NOPE')).resolves.toBe(false);
+    await expect(repo.markPaid('INV2-NOPE', PAID_AT)).resolves.toBe(false);
   });
 
   it('does not hand a paid invoice back to the resume lookup', async () => {
@@ -184,8 +187,131 @@ describe('DonationInvoiceRepository.markPaid', () => {
     await send(repo, 'INV2-C');
     await expect(repo.pendingFor(TENANT, '2.00', NOW)).resolves.toMatchObject({ invoiceId: 'INV2-C' });
 
-    await repo.markPaid('INV2-C');
+    await repo.markPaid('INV2-C', PAID_AT);
     await expect(repo.pendingFor(TENANT, '2.00', NOW)).resolves.toBeNull();
+  });
+});
+
+describe('the ledger row (#161, #166)', () => {
+  interface Row {
+    status: string;
+    currency: string;
+    paid_at: number | null;
+  }
+
+  async function row(invoiceId: string): Promise<Row | null> {
+    return db
+      .prepare('SELECT status, currency, paid_at FROM donation_invoices WHERE invoice_id = ?')
+      .bind(invoiceId)
+      .first<Row>();
+  }
+
+  async function send(repo: DonationInvoiceRepository, invoiceId: string): Promise<void> {
+    await repo.record({ invoiceId, tenantId: TENANT, amount: '2.00', createdAt: NOW });
+  }
+
+  it('stores the currency from the constant, and names it in the invoice payload too', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-CUR');
+
+    await expect(row('INV2-CUR')).resolves.toMatchObject({ currency: DONATION_CURRENCY, paid_at: null });
+    expect(DONATION_CURRENCY).toBe('USD');
+    const payload = donationInvoice({ tenantId: TENANT, amount: '2.00', email: 'a@b.test', invoiceNumber: 'N' });
+    expect(JSON.stringify(payload)).toContain(`"currency_code":"${DONATION_CURRENCY}"`);
+  });
+
+  it('markPaid sets the status and paid_at together, once', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-PAID');
+
+    await expect(repo.markPaid('INV2-PAID', PAID_AT)).resolves.toBe(true);
+    await expect(row('INV2-PAID')).resolves.toMatchObject({ status: 'paid', paid_at: PAID_AT });
+
+    await expect(repo.markPaid('INV2-PAID', PAID_AT + 1)).resolves.toBe(false);
+    await expect(row('INV2-PAID')).resolves.toMatchObject({ status: 'paid', paid_at: PAID_AT });
+  });
+
+  it('markReversed moves a paid row only, and keeps its paid_at', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-REV');
+    await repo.markPaid('INV2-REV', PAID_AT);
+
+    await expect(repo.markReversed('INV2-REV')).resolves.toBe(true);
+    await expect(row('INV2-REV')).resolves.toMatchObject({ status: 'reversed', paid_at: PAID_AT });
+    await expect(repo.markReversed('INV2-REV')).resolves.toBe(false);
+  });
+
+  it('a reversal never applies to an unpaid invoice: pending, cancelled and unknown stay as they were', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-P');
+    await send(repo, 'INV2-C');
+    await db.prepare("UPDATE donation_invoices SET status = 'cancelled' WHERE invoice_id = 'INV2-C'").run();
+
+    await expect(repo.markReversed('INV2-P')).resolves.toBe(false);
+    await expect(repo.markReversed('INV2-C')).resolves.toBe(false);
+    await expect(repo.markReversed('INV2-NOPE')).resolves.toBe(false);
+    await expect(row('INV2-P')).resolves.toMatchObject({ status: 'pending', paid_at: null });
+    await expect(row('INV2-C')).resolves.toMatchObject({ status: 'cancelled' });
+  });
+
+  it('a reversal never un-pays: a reversed row cannot be marked paid again', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-NOUNPAY');
+    await repo.markPaid('INV2-NOUNPAY', PAID_AT);
+    await repo.markReversed('INV2-NOUNPAY');
+
+    await expect(repo.markPaid('INV2-NOUNPAY', PAID_AT + 5)).resolves.toBe(false);
+    await expect(row('INV2-NOUNPAY')).resolves.toMatchObject({ status: 'reversed', paid_at: PAID_AT });
+  });
+
+  it('refuses a status outside the four words', async () => {
+    const repo = new DonationInvoiceRepository(db);
+    await send(repo, 'INV2-BAD');
+    await expect(
+      db.prepare("UPDATE donation_invoices SET status = 'refunded' WHERE invoice_id = 'INV2-BAD'").run(),
+    ).rejects.toThrow();
+  });
+});
+
+describe('0018 rebuild', () => {
+  it('copies every row from the 0011 table, defaulting currency to USD and paid_at to null', async () => {
+    await dropSchema();
+    await apply(migration0001, migration0003, migration0007, migration0008, migration0011, migration0017);
+    await seedTenant(TENANT);
+    await db.batch([
+      db
+        .prepare(
+          "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at, status) VALUES ('O1', ?, '1.25', 10, 'pending')",
+        )
+        .bind(TENANT),
+      db
+        .prepare(
+          "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at, status) VALUES ('O2', ?, '5.00', 20, 'paid')",
+        )
+        .bind(TENANT),
+      db
+        .prepare(
+          "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at, status) VALUES ('O3', ?, '9.00', 30, 'cancelled')",
+        )
+        .bind(TENANT),
+    ]);
+
+    await apply(migration0018);
+
+    const rows = await db
+      .prepare(
+        'SELECT invoice_id, amount, created_at, status, currency, paid_at FROM donation_invoices ORDER BY invoice_id',
+      )
+      .all();
+    expect(rows.results).toEqual([
+      { invoice_id: 'O1', amount: '1.25', created_at: 10, status: 'pending', currency: 'USD', paid_at: null },
+      { invoice_id: 'O2', amount: '5.00', created_at: 20, status: 'paid', currency: 'USD', paid_at: null },
+      { invoice_id: 'O3', amount: '9.00', created_at: 30, status: 'cancelled', currency: 'USD', paid_at: null },
+    ]);
+    const indexes = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'donation_invoices_tenant'")
+      .all();
+    expect(indexes.results).toHaveLength(1);
   });
 });
 

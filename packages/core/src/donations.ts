@@ -273,7 +273,7 @@ export function donationInvoice(input: {
     detail: {
       reference,
       memo: reference,
-      currency_code: 'USD',
+      currency_code: DONATION_CURRENCY,
       invoice_number: input.invoiceNumber,
       payment_term: { term_type: 'DUE_ON_RECEIPT' },
     },
@@ -281,7 +281,7 @@ export function donationInvoice(input: {
       {
         name: 'Eisora donation',
         quantity: '1',
-        unit_amount: { currency_code: 'USD', value: amount },
+        unit_amount: { currency_code: DONATION_CURRENCY, value: amount },
         unit_of_measure: 'QUANTITY',
       },
     ],
@@ -328,14 +328,23 @@ export function donationAmountAccepted(amount: unknown): string | null {
   return minor >= floor && minor <= ceiling ? amount : null;
 }
 
+/**
+ * The currency every donation is charged in today, and the one the invoice payload, the stored row and
+ * the statement all name. It is the only place the code is typed: a second rail adds its own constant
+ * and stores its own code, never a figure converted back to this one (#161).
+ */
+export const DONATION_CURRENCY = 'USD';
+
 export const DONATION_INVOICE_SQL = {
-  insert: 'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at) VALUES (?, ?, ?, ?)',
+  insert: 'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at) VALUES (?, ?, ?, ?, ?)',
   /** The newest pending invoice this tenant sent for this amount at or after `since`. */
   pending: `SELECT invoice_id, amount, created_at FROM donation_invoices
      WHERE tenant_id = ? AND status = 'pending' AND amount = ? AND created_at >= ?
      ORDER BY created_at DESC LIMIT 1`,
-  /** `?1` the new status, `?2` the invoice, `?3` the status it must still have. Moves a row at most once. */
-  markPaid: 'UPDATE donation_invoices SET status = ? WHERE invoice_id = ? AND status = ?',
+  /** `?1` the instant it cleared, `?2` the invoice. Moves a `pending` row at most once, status and `paid_at` together. */
+  markPaid: "UPDATE donation_invoices SET status = 'paid', paid_at = ? WHERE invoice_id = ? AND status = 'pending'",
+  /** `?1` the invoice. Only a row already `paid` moves, so a reversal never applies to an unpaid invoice. */
+  markReversed: "UPDATE donation_invoices SET status = 'reversed' WHERE invoice_id = ? AND status = 'paid'",
 } as const;
 
 export interface DonationInvoiceInput {
@@ -359,9 +368,10 @@ export interface PendingDonationInvoice {
  *
  * `record` is called once, after the send is confirmed, and a duplicate id is a
  * conflict rather than a second row. `pendingFor` is the resume lookup: pending,
- * the same amount, inside the window. `markPaid` is the one transition: the paid
- * delivery moves `pending` to `paid`, so `pending` means unpaid and a paid
- * invoice is never offered back (#164).
+ * the same amount, inside the window. `markPaid` is the one transition in: the paid
+ * delivery moves `pending` to `paid` with its `paid_at`, so `pending` means unpaid and a paid
+ * invoice is never offered back (#164). `markReversed` is the one move out of `paid`, and only the
+ * refund delivery makes it (#166).
  */
 export class DonationInvoiceRepository {
   constructor(private readonly db: D1Database) {}
@@ -369,22 +379,39 @@ export class DonationInvoiceRepository {
   async record(invoice: DonationInvoiceInput): Promise<void> {
     await this.db
       .prepare(DONATION_INVOICE_SQL.insert)
-      .bind(invoice.invoiceId, invoice.tenantId, invoice.amount, invoice.createdAt)
+      .bind(invoice.invoiceId, invoice.tenantId, invoice.amount, DONATION_CURRENCY, invoice.createdAt)
       .run();
   }
 
   /**
    * The statement that marks an invoice paid, unrun, so the caller can put it in the
    * same `db.batch` as the grant. It matches only a row still `pending`: a replay, an
-   * unknown id or a `cancelled` invoice changes nothing. No clock: marking needs no time.
+   * unknown id or a `cancelled` invoice changes nothing. `paidAt` is the caller's clock (epoch
+   * milliseconds), written with the status in the one statement so a paid row always has its instant.
    */
-  markPaidStatement(invoiceId: string): D1PreparedStatement {
-    return this.db.prepare(DONATION_INVOICE_SQL.markPaid).bind('paid', invoiceId, 'pending');
+  markPaidStatement(invoiceId: string, paidAt: number): D1PreparedStatement {
+    return this.db.prepare(DONATION_INVOICE_SQL.markPaid).bind(paidAt, invoiceId);
   }
 
   /** Mark one invoice paid. True when a pending row moved, false when there was nothing to move. */
-  async markPaid(invoiceId: string): Promise<boolean> {
-    const result = await this.markPaidStatement(invoiceId).run();
+  async markPaid(invoiceId: string, paidAt: number): Promise<boolean> {
+    const result = await this.markPaidStatement(invoiceId, paidAt).run();
+    return (result.meta.changes ?? 0) > 0;
+  }
+
+  /**
+   * The statement that records PayPal reversing a payment, unrun, so the webhook can batch it with
+   * the audit row. It matches only a row already `paid`: a pending, cancelled, unknown or already
+   * reversed invoice changes nothing, so a reversal can never apply to an unpaid invoice and a replay
+   * is free. Nothing here touches the boost: a reversal shortens nothing.
+   */
+  markReversedStatement(invoiceId: string): D1PreparedStatement {
+    return this.db.prepare(DONATION_INVOICE_SQL.markReversed).bind(invoiceId);
+  }
+
+  /** Mark one paid invoice reversed. True when a paid row moved, false when there was nothing to move. */
+  async markReversed(invoiceId: string): Promise<boolean> {
+    const result = await this.markReversedStatement(invoiceId).run();
     return (result.meta.changes ?? 0) > 0;
   }
 

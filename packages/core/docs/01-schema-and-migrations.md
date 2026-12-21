@@ -63,6 +63,10 @@ It is not a term and not a payment: the donation model replaced prepaid terms, s
 
 The migration backfills every tenant that already exists at a fixed instant (`1767225600000`, 2026-01-01T00:00:00Z) with `admitted_by = 'backfill'`. That is not tidiness: every tenant that was operating before the gate was in the product, and `acct_1` is the operator's own account. A literal is used rather than `strftime('now')` so SQLite, D1 and a rebuilt test schema all store the same value. The behaviour is owned by `apps/mcp` (see its `AGENTS.md` and `docs/13-admission.md`); this file records only the schema. Not idempotent, like the rest.
 
+## `0018_donation_invoices_currency_and_state.sql`: the invoice row tells the truth
+
+A rebuild of `donation_invoices` in `0017`'s pattern (issues #161, #166), because SQLite cannot alter a CHECK. It adds `currency TEXT NOT NULL DEFAULT 'USD'` and `paid_at INTEGER` (epoch milliseconds, `NULL` until the paid delivery clears it), and widens `status` to `pending`, `paid`, `reversed`, `cancelled`. Every row is copied (a row holding a status outside the new list fails the copy instead of vanishing), rows that were already `paid` keep a `NULL` `paid_at`, and `donation_invoices_tenant` is recreated. No FOREIGN KEY is added, because the old table has none. The behaviour is owned by `apps/mcp` (`docs/12-donations.md`); this file records only the schema. Not idempotent, like the rest, and applied to production by hand before the Worker that writes `currency` is deployed.
+
 ## Naming, and what happens when two files take the same number
 
 A migration is `NNNN_name.sql`, four digits, `snake_case`, and **the prefix is the applied order**. D1 replays by name, so it sorts these filenames and runs them; nothing in the repository says "run this one first" other than the number. A new migration takes the next free number. Gaps are legal — a number is spent, not borrowed — and filling one later reorders history that has already run somewhere.

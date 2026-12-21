@@ -156,6 +156,41 @@ async function auditDonation(
   }
 }
 
+/**
+ * The refund delivery's write: the audit row, and with it the invoice's move from `paid` to
+ * `reversed`, in one batch so the record and the row cannot disagree. The boost is untouched: a
+ * reversal shortens nothing. The move matches only a `paid` row, so a refund for an unpaid, unknown
+ * or already reversed invoice changes no invoice. As with every audit write here, a failure is logged
+ * and the `200` stands: the event is already recorded, so a retry would only be skipped as a replay.
+ */
+async function reverseInvoice(
+  env: Env,
+  tenantId: string,
+  resource: Record<string, unknown> | null,
+  eventId: string,
+  amount: string | null,
+  at: number,
+): Promise<void> {
+  try {
+    const audit = new AuditRepository(env.DB).recordStatement({
+      tenantId,
+      actorKind: 'system',
+      actorId: null,
+      action: 'donation_refunded',
+      field: 'donation',
+      eventId,
+      amount,
+      at,
+    });
+    const invoiceId = resource === null ? null : invoiceIdOf(resource);
+    await env.DB.batch(
+      invoiceId === null ? [audit] : [new DonationInvoiceRepository(env.DB).markReversedStatement(invoiceId), audit],
+    );
+  } catch (failure) {
+    console.error('donations: could not record the reversal', failure);
+  }
+}
+
 export async function handleDonationWebhook(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
@@ -219,7 +254,9 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
       const grant = new TenantsRepository(env.DB).boostStatement(tenant.id, new Date(receivedAt));
       const invoiceId = invoiceIdOf(resource);
       await env.DB.batch(
-        invoiceId === null ? [grant] : [grant, new DonationInvoiceRepository(env.DB).markPaidStatement(invoiceId)],
+        invoiceId === null
+          ? [grant]
+          : [grant, new DonationInvoiceRepository(env.DB).markPaidStatement(invoiceId, receivedAt)],
       );
       await auditDonation(env, tenant.id, 'donation_received', eventId, amount, receivedAt);
       await recordOutcome(donations, eventId, 'granted');
@@ -231,7 +268,7 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
     if (tenant === null) {
       await recordOutcome(donations, eventId, 'ignored:unknown_tenant');
     } else {
-      await auditDonation(env, tenant.id, 'donation_refunded', eventId, amount, receivedAt);
+      await reverseInvoice(env, tenant.id, resource, eventId, amount, receivedAt);
       await recordOutcome(donations, eventId, 'ignored:refund');
     }
     return json({ received: true });

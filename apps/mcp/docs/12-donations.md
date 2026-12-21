@@ -69,7 +69,13 @@ unhandled event type are recorded in `donation_events` as `refused:<reason>` or
 `INVOICING.INVOICE.REFUNDED` writes `donation_refunded` and leaves
 `tenants.boost_until` exactly as it was. A refund reverses money, not time the
 tenant already spent under the boost; shortening it would also race the
-expiry boundary the next admission reads.
+expiry boundary the next admission reads. The same batch also moves the invoice
+row from `paid` to `reversed` (#166, below).
+
+A donation is not refundable: nothing in the product offers, requests or promises a refund. The
+branch exists because PayPal can still reverse a payment after the fact (a dispute, a chargeback,
+or the operator refunding from PayPal's side), and the row has to say so rather than keep reading
+`paid`.
 
 ## Creating the invoice
 
@@ -184,9 +190,31 @@ grants; the UPDATE matches no row.
 Why it exists (#164): until this transition, `status` stayed `pending` forever, so inside
 `DONATION_RESUME_WINDOW_MS` a second donation of the same amount was handed the invoice that was
 already paid, and PayPal showed a page with $0.00 due. `DONATION_RESUME_WINDOW_MS` now gates only
-genuinely unpaid invoices. There is no `paid_at` column: the grant row in `donation_events` already
-records when the money arrived. Migration `0011`'s comment still says the webhook does not write
+genuinely unpaid invoices. Migration `0011`'s comment still says the webhook does not write
 this table; migrations are append-only, so that sentence is left as history.
+
+### What the row says now (#161, #166, migration `0018`)
+
+`0018_donation_invoices_currency_and_state.sql` rebuilt the table, as `0017` rebuilt the audit's,
+because SQLite cannot alter a CHECK. Three things changed and every row was copied:
+
+- `currency` (`NOT NULL DEFAULT 'USD'`): the currency the amount was charged in. The code writes it
+  from `DONATION_CURRENCY` in `@zmcp/core`, the same constant the invoice payload uses, so the Worker
+  types no currency literal. Existing rows read `USD` because they were. An amount is never converted
+  back to dollars for storage, and nothing sums across currencies.
+- `paid_at` (epoch milliseconds, `NULL` until cleared): written by the paid delivery in the **same
+  statement** as `status = 'paid'`, still guarded by `status = 'pending'`, so a row is never paid
+  without its instant. Rows that were already `paid` before `0018` keep `NULL`; nothing invents one.
+- `status` is `pending`, `paid`, `reversed` or `cancelled`. `reversed` is something PayPal did.
+  `markReversed` moves a row **only** from `paid`, so a reversal can never apply to an unpaid
+  invoice, a replay is a no-op, and a reversed row cannot be marked paid again (`markPaid` needs
+  `pending`). Only the webhook writes it, on `INVOICING.INVOICE.REFUNDED`, in the same batch as the
+  `donation_refunded` audit row. A failure of that batch is logged and the `200` stands, like every
+  audit write here: the event is already recorded, so a PayPal retry would be skipped as a replay.
+
+The boost is untouched by a reversal, so a `reversed` row still carries the thirty days it bought.
+Apply `0018` to the remote database by hand (`packages/core/docs/01-schema-and-migrations.md`); the
+deployed Worker must not run ahead of it, because its insert names the new column.
 
 ## Idempotency
 
