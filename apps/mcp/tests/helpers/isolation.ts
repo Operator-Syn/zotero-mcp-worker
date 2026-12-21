@@ -17,6 +17,7 @@ import migration0012 from '../../../../packages/core/migrations/0012_audit_crede
 import migration0013 from '../../../../packages/core/migrations/0013_admissions.sql?raw';
 import migration0014 from '../../../../packages/core/migrations/0014_usage_notices.sql?raw';
 import migration0015FileLinks from '../../../../packages/core/migrations/0015_file_links.sql?raw';
+import migration0016 from '../../../../packages/core/migrations/0016_tenant_suspension_note.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -167,6 +168,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0012),
     ...statements(migration0013),
     ...statements(migration0014),
+    ...statements(migration0016),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }

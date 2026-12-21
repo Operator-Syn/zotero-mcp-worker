@@ -51,6 +51,8 @@ export type StateResult =
   | { readonly kind: 'signed-out' }
   | { readonly kind: 'no-key' }
   | { readonly kind: 'connected'; readonly account: Account }
+  /** The operator paused this account. `reason` is the server's own sentence; `suspendedAt` is an ISO instant or null. */
+  | { readonly kind: 'suspended'; readonly reason: string; readonly suspendedAt: string | null }
   | { readonly kind: 'failed'; readonly message: string };
 
 export type SubmitResult =
@@ -245,6 +247,14 @@ function parseTokenList(body: unknown): TokenListResult {
  */
 function parseState(body: unknown): StateResult {
   if (!isRecord(body) || typeof body.connected !== 'boolean') return { kind: 'failed', message: UNREADABLE };
+  if (body.suspended === true) {
+    if (typeof body.reason !== 'string') return { kind: 'failed', message: UNREADABLE };
+    return {
+      kind: 'suspended',
+      reason: body.reason,
+      suspendedAt: typeof body.suspendedAt === 'string' ? body.suspendedAt : null,
+    };
+  }
   if (!body.connected) return { kind: 'no-key' };
   if (typeof body.zoteroUserId !== 'string') return { kind: 'failed', message: UNREADABLE };
   return {

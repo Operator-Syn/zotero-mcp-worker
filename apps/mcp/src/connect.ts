@@ -343,6 +343,15 @@ async function tenantForAccount(db: D1Database, accountId: number): Promise<Tena
   return new TenantsRepository(db).getTenant(row.id);
 }
 
+/** The suspension note, read by account so a session can only ever see its own tenant's. */
+const SUSPENSION_BY_ACCOUNT = `
+  SELECT status, suspended_at, suspended_reason FROM tenants
+  WHERE id = (${TENANT_ID_BY_ACCOUNT})
+`;
+
+const SUSPENDED_DEFAULT_REASON =
+  "This account's access is paused. Reply to your invitation email and we will look at it.";
+
 /**
  * The id this account's tenant has, or will have: `ensureTenant` creates exactly
  * this row, and it is derived from the account rather than the address, so
@@ -489,6 +498,25 @@ async function handleState(request: Request, env: Env): Promise<Response> {
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  // The one route that names a suspension, and only to the session's own
+  // account. It returns before the credential is read or decrypted: a suspended
+  // tenant must not reach the keyring, and this route must not become a way to
+  // test whether a stored key still works.
+  const suspension = await env.DB.prepare(SUSPENSION_BY_ACCOUNT)
+    .bind(accountId)
+    .first<{ status: string; suspended_at: number | null; suspended_reason: string | null }>();
+  if (suspension !== null && suspension.status === 'suspended') {
+    const note = suspension.suspended_reason?.trim() ?? '';
+    return json({
+      connected: true,
+      suspended: true,
+      suspendedAt: suspension.suspended_at === null ? null : new Date(suspension.suspended_at).toISOString(),
+      reason: note === '' ? SUSPENDED_DEFAULT_REASON : note,
+      permissions: null,
+      libraries: [],
+    });
+  }
 
   // No `admitted` claim: the beta is open, so there is no waiting state for the
   // page to render, and a field that is always true is a field that will lie

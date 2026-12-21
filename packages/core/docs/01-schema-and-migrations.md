@@ -51,6 +51,10 @@ The sending side's own record, keyed by PayPal's invoice id (`invoice_id`, parse
 
 **This is the one file that is idempotent, and its history is the reason.** It was applied to production as `0011_file_links.sql`, beside `0011_donation_invoices.sql`, so it was renumbered under issue #97 (2026-12-21): the file is now `0015`, its `CREATE TABLE` and both indexes carry `IF NOT EXISTS`, and its `d1_migrations` row was moved. The guards exist so the rename's replay lands on nothing instead of failing the migrate step. A fresh instance still gets the table once, and no other file may take the shortcut — for every other migration a second application must fail loudly.
 
+## `0016_tenant_suspension_note.sql`: what an operator decided
+
+Two nullable columns on `tenants`: `suspended_at` (epoch milliseconds) and `suspended_reason` (one sentence the customer is shown as written). They record a decision, not a workflow: `status` and its CHECK are untouched, and setting the columns does not suspend anyone — `status = 'suspended'` does. The note lives in the row rather than in a log because the page reads it at request time, and a customer's answer must not depend on replaying an audit trail. A suspension with both columns empty is valid; the reader supplies the default sentence. `GET /connect/state` is the only reader (issue #111); see `apps/mcp/docs/11-usage-display.md` for who may see it and why. Not idempotent, like the rest.
+
 ## `0013_admissions.sql`: the beta allow-list
 
 `tenant_admissions` is the operator's decision that one tenant may use the product (issue #30): `tenant_id` primary key, `admitted_at` in epoch milliseconds, `admitted_by` as an operator label, and a nullable `note`. An index on `admitted_at DESC` is for the operator reading the list, not for the gate. A tenant without a row signs in and uses nothing; `packages/core/src/admissions.ts` is its repository, and `apps/mcp/src/principal.ts` is the one place that refuses.
