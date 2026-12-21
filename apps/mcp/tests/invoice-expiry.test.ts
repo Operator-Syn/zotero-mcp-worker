@@ -187,6 +187,27 @@ describe('the invoice sweep (#182)', () => {
     await sweep();
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
   });
+
+  it('closes an expired reserve: row without calling PayPal (#227)', async () => {
+    const id = 'reserve:0123456789abcdef0123456789abcdef';
+    await seedInvoice(id, 'pending', EXPIRED_AT);
+
+    await sweep();
+
+    await expect(statusOf(id)).resolves.toBe('cancelled');
+    expect(cancelled).toEqual([]);
+    expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+  });
+
+  it('a real invoice id past its expiry still goes through the PayPal path (#227)', async () => {
+    await seedInvoice('REAL-1', 'pending', EXPIRED_AT);
+
+    await sweep();
+
+    expect(cancelled).toEqual(['REAL-1']);
+    await expect(statusOf('REAL-1')).resolves.toBe('cancelled');
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalled();
+  });
 });
 
 describe('configuration', () => {
