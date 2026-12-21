@@ -90,38 +90,40 @@ function toRow(record: EmailLogRecord): EmailLogRow {
   };
 }
 
-/**
- * Take the key. The row that comes back is this attempt's to settle; `null`
- * means the key is already spent and nothing may be sent.
- */
-export async function claim(db: D1Database, input: ClaimInput): Promise<EmailLogRow | null> {
-  const record = await db
-    .prepare(EMAIL_LOG_SQL.claim)
-    .bind(input.tenantId, input.template, input.idempotencyKey, input.recipient, input.at)
-    .first<EmailLogRecord>();
-  return record === null ? null : toRow(record);
-}
+export class EmailLogRepository {
+  constructor(private readonly db: D1Database) {}
 
-/**
- * Move a `pending` row to its outcome. Returns the settled row, or `null` when
- * the row was not `pending` (already settled, or no such id): it settles at
- * most once.
- */
-export async function settle(db: D1Database, id: number, input: SettleInput): Promise<EmailLogRow | null> {
-  const record = await db
-    .prepare(EMAIL_LOG_SQL.settle)
-    .bind(id, input.status, input.providerMessageId ?? null, input.error ?? null, input.at)
-    .first<EmailLogRecord>();
-  return record === null ? null : toRow(record);
-}
+  /**
+   * Take the key. The row that comes back is this attempt's to settle; `null`
+   * means the key is already spent and nothing may be sent.
+   */
+  async claim(input: ClaimInput): Promise<EmailLogRow | null> {
+    const record = await this.db
+      .prepare(EMAIL_LOG_SQL.claim)
+      .bind(input.tenantId, input.template, input.idempotencyKey, input.recipient, input.at)
+      .first<EmailLogRecord>();
+    return record === null ? null : toRow(record);
+  }
 
-/** The row for one intent, in any status, or `null` when it was never attempted. */
-export async function byKey(
-  db: D1Database,
-  tenantId: string,
-  template: string,
-  idempotencyKey: string,
-): Promise<EmailLogRow | null> {
-  const record = await db.prepare(EMAIL_LOG_SQL.byKey).bind(tenantId, template, idempotencyKey).first<EmailLogRecord>();
-  return record === null ? null : toRow(record);
+  /**
+   * Move a `pending` row to its outcome. Returns the settled row, or `null`
+   * when the row was not `pending` (already settled, or no such id): it
+   * settles at most once.
+   */
+  async settle(id: number, input: SettleInput): Promise<EmailLogRow | null> {
+    const record = await this.db
+      .prepare(EMAIL_LOG_SQL.settle)
+      .bind(id, input.status, input.providerMessageId ?? null, input.error ?? null, input.at)
+      .first<EmailLogRecord>();
+    return record === null ? null : toRow(record);
+  }
+
+  /** The row for one intent, in any status, or `null` when it was never attempted. */
+  async byKey(tenantId: string, template: string, idempotencyKey: string): Promise<EmailLogRow | null> {
+    const record = await this.db
+      .prepare(EMAIL_LOG_SQL.byKey)
+      .bind(tenantId, template, idempotencyKey)
+      .first<EmailLogRecord>();
+    return record === null ? null : toRow(record);
+  }
 }
