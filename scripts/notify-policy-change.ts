@@ -2,7 +2,7 @@
 /**
  * Mail every connected customer once when the privacy policy or the terms change.
  *
- *   bun scripts/notify-policy-change.ts --version 2026-12-21 [--pages "privacy policy"]
+ *   bun scripts/notify-policy-change.ts --version 2026-12-21
  *   bun scripts/notify-policy-change.ts --version 2026-12-21 --dry-run
  *   bun scripts/notify-policy-change.ts --version 2026-12-21 --remote
  *
@@ -15,6 +15,10 @@
  * Local by default, like `scripts/tenant-status.mjs`: `--remote` is required for
  * anything that is not the local miniflare database, and every run prints which
  * database it touched and who it will write to before it writes.
+ *
+ * One message covers both legal pages, whichever of them moved: it names the
+ * privacy policy and the terms together and points at both, so nothing here has to
+ * know which one changed and no summary of the change has to be written.
  *
  * The message is the product's own: it is rendered by the Worker's real template
  * (`apps/mcp/src/mail-templates/policy-updated.ts`), so the notice a customer
@@ -47,12 +51,11 @@ const MAILJET_URL = 'https://api.mailjet.com/v3.1/send';
 const FROM = { Email: 'notices@eisora.syn-forge.com', Name: 'Eisora' };
 const TEMPLATE = 'policy-updated';
 
-type Args = { version: string; pages: string; remote: boolean; dryRun: boolean; only: string | null; help: boolean };
+type Args = { version: string; remote: boolean; dryRun: boolean; only: string | null; help: boolean };
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
     version: '',
-    pages: 'privacy policy',
     remote: false,
     dryRun: false,
     only: null,
@@ -61,7 +64,6 @@ function parseArgs(argv: string[]): Args {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--version') args.version = argv[++i] ?? '';
-    else if (arg === '--pages') args.pages = argv[++i] ?? '';
     else if (arg === '--only') args.only = argv[++i] ?? null;
     else if (arg === '--remote') args.remote = true;
     else if (arg === '--dry-run') args.dryRun = true;
@@ -133,7 +135,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      'usage: bun scripts/notify-policy-change.ts --version YYYY-MM-DD [--pages "<what changed>"] [--only <email>] [--dry-run] [--remote]',
+      'usage: bun scripts/notify-policy-change.ts --version YYYY-MM-DD [--only <email>] [--dry-run] [--remote]',
     );
     return;
   }
@@ -150,7 +152,7 @@ async function main(): Promise<void> {
   // Dynamic so a dry run neither imports nor needs the Worker's module graph when
   // it is only being used to print who would be mailed.
   const { policyUpdated } = await import('../apps/mcp/src/mail-templates/policy-updated');
-  const mail = policyUpdated.render({ changedOn, pages: args.pages });
+  const mail = policyUpdated.render({ changedOn });
 
   const recipients = query(
     `SELECT a.email AS email, t.id AS tenant_id
