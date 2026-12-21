@@ -231,12 +231,12 @@ created ──send confirmed──▶ pending ──paid delivery─────
                               └──expired and PayPal cancelled it──▶ cancelled
 ```
 
-| Move                     | Writer                                                           | Guard                                         |
-| ------------------------ | ---------------------------------------------------------------- | --------------------------------------------- |
-| created → `pending`      | `POST /connect/donate`, after PayPal confirms the send           | duplicate id is a conflict                    |
-| `pending` → `paid`       | `POST /paypal/webhook`, batched with the grant                   | `status = 'pending'`                          |
-| `paid` → `reversed`      | `POST /paypal/webhook`, `INVOICING.INVOICE.REFUNDED`             | `status = 'paid'`                             |
-| `pending` → `cancelled`  | the 15-minute sweep (`scheduled`), only after PayPal cancelled   | `status = 'pending' AND expires_at <= now`    |
+| Move                    | Writer                                                         | Guard                                      |
+| ----------------------- | -------------------------------------------------------------- | ------------------------------------------ |
+| created → `pending`     | `POST /connect/donate`, after PayPal confirms the send         | duplicate id is a conflict                 |
+| `pending` → `paid`      | `POST /paypal/webhook`, batched with the grant                 | `status = 'pending'`                       |
+| `paid` → `reversed`     | `POST /paypal/webhook`, `INVOICING.INVOICE.REFUNDED`           | `status = 'paid'`                          |
+| `pending` → `cancelled` | the 15-minute sweep (`scheduled`), only after PayPal cancelled | `status = 'pending' AND expires_at <= now` |
 
 `paid`, `reversed` and `cancelled` are final. `cancelled` means one thing: **expired unpaid**. It
 bought no days, and the statement says "Expired unpaid." with `days: 0`.
