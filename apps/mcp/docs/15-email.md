@@ -1,15 +1,15 @@
 # Sending mail
 
 Issue #134. `src/mail.ts` is the only code in this repository that sends email, and it has one call
-two call sites, both in the connect routes (issues #135 and #247, described at the end of this page). The table it
+four call sites, all in the connect routes (issues #135, #247 and #248, described at the end of this page). The table it
 writes is documented in `packages/core/docs/07-email-log.md`.
 
 ## Consent comes first
 
 **A message that is not a direct answer to something the customer did may not be sent until the
-consent decision (issue #136) is recorded.** This page owns that prerequisite. `key-added` and `key-removed` are
-`service` messages: pasting or disconnecting a Zotero key is the customer's own action and the mail answers it, which is
-why issue #136 lists the connect-key slice as one that "may ship first". It is therefore not held by the
+consent decision (issue #136) is recorded.** This page owns that prerequisite. `key-added`, `key-removed`, `token-created` and
+`token-revoked` are `service` messages: pasting or disconnecting a Zotero key, and making or revoking an access token,
+is the customer's own action and the mail answers it, which is why issue #136 lists the connect-key slice as one that "may ship first". It is therefore not held by the
 decision. Any template that is not `service` is, and the mailer itself cannot know which is which, so the
 rule is stated here and a reviewer of the route that adds such a template checks it.
 
@@ -80,12 +80,14 @@ get added by giving a template the `service` label.
 
 ## The call sites
 
-Two, both in `src/connect.ts`, and both answer something the customer just did.
+Four, all in `src/connect.ts`, and each answers something the customer just did.
 
-| Route                                           | Template      | `idempotencyKey`               | Vars                             |
-| ----------------------------------------------- | ------------- | ------------------------------ | -------------------------------- |
-| `POST /connect/key` (`handleKey`)               | `key-added`   | `` `key-added:${auditId}` ``   | `{ endpoint: env.MCP_RESOURCE }` |
-| `POST /connect/disconnect` (`handleDisconnect`) | `key-removed` | `` `key-removed:${auditId}` `` | none                             |
+| Route                                               | Template        | `idempotencyKey`                    | Vars                             |
+| --------------------------------------------------- | --------------- | ----------------------------------- | -------------------------------- |
+| `POST /connect/key` (`handleKey`)                   | `key-added`     | `` `key-added:${auditId}` ``        | `{ endpoint: env.MCP_RESOURCE }` |
+| `POST /connect/disconnect` (`handleDisconnect`)     | `key-removed`   | `` `key-removed:${auditId}` ``      | none                             |
+| `POST /connect/tokens/create` (`handleTokenCreate`) | `token-created` | `` `token-created:${created.id}` `` | `{ label: created.label }`       |
+| `POST /connect/tokens/revoke` (`handleTokenRevoke`) | `token-revoked` | `` `token-revoked:${id}` ``         | none                             |
 
 - **When, and the ordering.** `key-added` is sent after the key passed every check, `replaceCredential`
   stored it, the `connect` or `credential_rotated` audit row was written and `admitIfNeeded` ran. Every
@@ -96,6 +98,22 @@ Two, both in `src/connect.ts`, and both answer something the customer just did.
 - **Only a real removal is mailed.** The route records a `disconnect` for a repeat too. `key-removed` is
   sent only if a credential row existed before the delete (revoked or not), so a repeat sends nothing:
   "your key was removed" would be false.
+- **Access tokens (issue #248).** `token-created` is sent after `createAccessToken` stored the row, so the
+  limit refusal (`422`), a missing key and a bad label send nothing. `token-revoked` is sent after
+  `revokeAccessToken` deleted the caller's own row; a `404` (someone else's token, or a repeat of a revoke)
+  returns before it and sends nothing, so the mail follows the customer's own action and never a probe.
+  The key is the public `tenant_tokens.id`, not an audit row: tokens write none, and the id is stable across
+  a retry of a revoke (the row is gone, the id is not) and never reused by a later token. A retried create
+  makes a second token with a second id, which is honestly a second event and a second mail.
+- **The label is the one customer-supplied value in any message.** It is read from the stored row, never the
+  request body, and passed to `compose`, which escapes every paragraph with `escapeHtml` for the HTML part
+  while the text part keeps the customer's own characters; a template must not escape it again (that
+  double-escapes the HTML and corrupts the text). `token-created` shows at most 40 code points of it, then an
+  ellipsis, so a label at the route's 60-character limit cannot make a wall of text, and it never puts the
+  label in the subject. `tests/connect.test.ts` case `f` pins the escaping and `g` the bound.
+- **No part of a token in any message.** The token value, its hash and any prefix of either are never a var,
+  never in the copy and never in `email_log`: `token-created` declares the label alone, and case `e` asserts
+  it against the actual `zmcp_` string the route answered.
 - **Who.** The address is `accounts.email`, read by the account id the session named. The request body is
   never read for it. Disconnect never writes `accounts`, so reading it after the deletes is the same read.
 - **Why the key is the audit row's id.** `email_log` is unique on `(tenant, template, key)`, so the key
@@ -110,8 +128,8 @@ Two, both in `src/connect.ts`, and both answer something the customer just did.
   is then no event to key on, and falling back to a literal would bring back the silent second change, so
   nothing is sent for it.
 - **What the messages never hold.** Any part of the key, its ciphertext, a library id or an item title. The
-  button names are the dashboard's own words ("Disconnect Zotero key", "Connect this key"). Neither mail
-  has a footer or an unsubscribe link: both are `service`.
+  button names are the dashboard's own words ("Disconnect Zotero key", "Connect this key", "Make a token"). None of the mails
+  has a footer or an unsubscribe link: all are `service`.
 - **Awaited inline.** The handler has no `ctx` for `waitUntil`. The call never throws, so awaiting cannot
   fail the request, and awaiting keeps the log row settled before the response. The worst case is the
   mailer's 10 s timeout (`REQUEST_TIMEOUT_MS`) on a slow provider, added to the response once per event.
