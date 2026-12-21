@@ -16,9 +16,10 @@
  *
  * Idempotency is the database's: `recordIfNew` inserts PayPal's event id before
  * the boost is extended, and a replay returns immediately. The invoice's
- * `detail.reference` names the tenant as `eisora-tenant:<id>`, and `custom_id` would too and a `PAID` event grants only when the invoice
- * is actually fully paid — PayPal fires `PAID` for partial and pending
- * payments too.
+ * `detail.reference` (and its private twin `detail.memo`) names the tenant as
+ * `eisora-tenant:<id>`; `custom_id` is not consulted, and a `PAID` event grants
+ * only when the invoice is actually fully paid — PayPal fires `PAID` for
+ * partial and pending payments too.
  */
 
 import {
