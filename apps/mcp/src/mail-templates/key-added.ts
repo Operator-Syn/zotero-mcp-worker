@@ -41,7 +41,7 @@ export const keyAdded = {
         `All set — your Zotero key is connected, so your assistant can reach your library now. It can search it, read the records and notes, and fetch the PDFs attached to them.`,
         `Eisora stores the key encrypted. When you ask for a PDF, a copy of the file is kept and deleted after ${retentionDays()}.`,
         {
-          text: 'If this was not you, choose "Disconnect Zotero key" in the dashboard. That deletes the key and every stored copy of your files — and the key itself stays valid at zotero.org until you delete it there.',
+          text: 'If this was not you, choose "Disconnect Zotero key" in the dashboard. That deletes the key and the copies of your files Eisora stored — and the key itself stays valid at zotero.org until you delete it there.',
           marked: true,
         },
         "One step left: add this address as a connector in your assistant's settings, and sign in when it asks.",
