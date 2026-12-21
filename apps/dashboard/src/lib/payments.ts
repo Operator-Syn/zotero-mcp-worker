@@ -76,7 +76,18 @@ export function hasReceipt(status: string): boolean {
   return status === 'paid' || status === 'reversed';
 }
 
-/** Where a payment's receipt lives. The id is the one PayPal assigned, escaped as one path segment. */
+/**
+ * Whether an invoice id may be put in a URL. Only letters, digits, `_` and `-`: `encodeURIComponent` escapes a `/` but
+ * leaves `.` and `..`, and a path built from `..` normalises to another route on the same origin (issue #204).
+ */
+export function isReceiptId(invoiceId: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/u.test(invoiceId);
+}
+
+/**
+ * Where a payment's receipt lives. The id is the one PayPal assigned, checked by `isReceiptId` before it becomes a path.
+ * An id that fails the check has no receipt, so the link goes to the list it was on rather than to a path built from it.
+ */
 export function receiptPath(invoiceId: string): string {
-  return `/connect/payments/${encodeURIComponent(invoiceId)}`;
+  return isReceiptId(invoiceId) ? `/connect/payments/${encodeURIComponent(invoiceId)}` : '/connect/payments';
 }
