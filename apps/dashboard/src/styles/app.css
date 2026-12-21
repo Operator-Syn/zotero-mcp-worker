@@ -696,6 +696,52 @@ input:-webkit-autofill:active {
   transition: background-color 5000s ease-in-out 0s;
 }
 
+/*
+ * The receipt, printed (issue #170). The document is the page itself, on the site's own paper, so printing is this block
+ * and nothing else: every fixed or floating surface goes, the desk turns white, ink turns black, and the sheet loses its
+ * tilt and shadow and takes the full width of the page inside the @page margin. It sits outside every @layer on purpose:
+ * an unlayered rule beats Tailwind's utilities layer (max-w, px) without !important. It sits before the reduced-motion
+ * blocks because tests/jsdom/theme.test.ts compares everything from the first of those on.
+ */
+@page {
+  margin: 18mm;
+}
+@media print {
+  .cabinet,
+  .donate-fab,
+  footer,
+  [role="switch"],
+  .receipt-nav,
+  .receipt-print-button {
+    display: none;
+  }
+  html,
+  body {
+    background: #fff;
+    background-image: none;
+    color: #000;
+  }
+  .receipt-main {
+    max-width: none;
+    padding: 0;
+  }
+  .receipt-paper {
+    rotate: none;
+    box-shadow: none;
+    background: #fff;
+    background-image: none;
+    width: 100%;
+    max-width: none;
+    padding: 0;
+  }
+  .receipt-paper * {
+    color: #000;
+  }
+  .receipt-paper article {
+    break-inside: avoid;
+  }
+}
+
 /* Motion is on by default. Under a system request for less it is off until the visitor turns it back on
    (html[data-motion="on"], set by the toggle); a visitor's own "off" (html[data-motion="off"]) applies the same rules
    whatever the system says. The two blocks must stay identical; tests/jsdom/theme.test.ts compares them. */
