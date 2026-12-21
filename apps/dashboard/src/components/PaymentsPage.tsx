@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { ConnectApi, Payment } from '~/lib/api';
 import { hasReceipt, paymentDate, paymentStatusSentence, receiptPath } from '~/lib/payments';
+import { useRefetchOnFocus } from '~/lib/useRefetchOnFocus';
 import { Colophon } from './Colophon';
 import { Masthead } from './Masthead';
 import { SquiggleMark } from './marks';
@@ -124,15 +125,8 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
     refetchOnWindowFocus: true,
   });
 
-  // The library listens for the tab becoming visible, which is not the same event as the window being focused (another
-  // window in front, the same tab). The payment is made in another tab, so both count; the library dedupes a fetch
-  // already in flight and this does not cancel it.
-  const { refetch } = query;
-  useEffect(() => {
-    const onFocus = () => void refetch({ cancelRefetch: false });
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [refetch]);
+  // The library hears the tab becoming visible, not the window being focused; the hook covers the other half.
+  useRefetchOnFocus(query.refetch);
 
   const view: View =
     query.data?.kind === 'listed'
