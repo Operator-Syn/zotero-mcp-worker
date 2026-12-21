@@ -18,10 +18,11 @@ interface DrawerProps {
   readonly folders?: number;
   /**
    * A short chip shown beside the shut drawer's answer, for a fact that changes what the answer means: "2×" while a
-   * donation has doubled the allowance. Given `doubledBy` too, a reader who cannot see the chip is told what it means.
+   * donation has doubled the allowance. Given `boosted` too, a reader who cannot see the chip is told what it means, and
+   * the drawer carries `data-boost`, which is how the cabinet knows to stand a wax seal on it.
    */
   readonly badge?: string | undefined;
-  readonly doubledBy?: boolean;
+  readonly boosted?: boolean;
   /** Open on the first render only. After that the person's own click decides; the page never reopens a drawer. */
   readonly defaultOpen?: boolean;
   /** Told when the person opens or closes it, so a panel can forget something it should not keep in a closed drawer. */
@@ -42,7 +43,7 @@ export function Drawer({
   tag,
   folders,
   badge,
-  doubledBy = false,
+  boosted = false,
   defaultOpen = false,
   onToggle,
   children,
@@ -54,6 +55,7 @@ export function Drawer({
       data-label={label}
       data-tag={tag}
       data-folders={folders}
+      data-boost={boosted ? 'true' : undefined}
       open={defaultOpen}
       onToggle={(event) => onToggle?.(event.currentTarget.open)}
     >
@@ -66,7 +68,7 @@ export function Drawer({
           {badge === undefined ? null : (
             <span className="drawer-badge">
               <span aria-hidden="true">{badge}</span>
-              {doubledBy ? <span className="sr-only">, doubled by a donation</span> : null}
+              {boosted ? <span className="sr-only">, doubled by a donation</span> : null}
             </span>
           )}
         </span>

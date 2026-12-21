@@ -356,6 +356,19 @@ describe('the usage panel', () => {
     expect(document.querySelector('.drawer-badge')).toBeNull();
   });
 
+  it('marks the drawer for the cabinet only while the boost is live, which is how the wax seal gets there', async () => {
+    const live = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000 })));
+    const first = render(<UsagePanel api={live.api} />);
+    await settle();
+    expect((document.getElementById('drawer-usage') as HTMLElement).dataset.boost).toBe('true');
+    first.unmount();
+
+    const ended = stubUsage(() => Response.json(usageBody({ boostUntil: NOW.getTime() - 1 })));
+    render(<UsagePanel api={ended.api} />);
+    await settle();
+    expect((document.getElementById('drawer-usage') as HTMLElement).dataset.boost).toBeUndefined();
+  });
+
   it('counts one request and one page in the singular, because a note that says "1 requests" is not a thank-you', async () => {
     const { api } = stubUsage(() =>
       Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000, remaining: 1, pagesRemaining: 1 })),

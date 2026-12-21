@@ -19,6 +19,7 @@ const scene = vi.hoisted(() => {
     setPress: vi.fn(),
     setCard: vi.fn(),
     setFolders: vi.fn(),
+    setSeal: vi.fn(),
     lean: vi.fn(),
     pick: vi.fn((): number | null => null),
     resize: vi.fn(),
@@ -185,6 +186,34 @@ describe('the cabinet follows the page', () => {
     expect(scene.handle.setOpen).toHaveBeenLastCalledWith(3, true);
     await userEvent.click(tab('grants'));
     expect(scene.handle.setOpen).toHaveBeenLastCalledWith(3, false);
+  });
+
+  it('stands the wax seal on the drawer the page marks boosted, and takes it off again', async () => {
+    mount();
+    await ready();
+
+    // Only the allowance drawer has one, and it starts without it: nobody has donated yet.
+    const sealCalls = scene.handle.setSeal.mock.calls;
+    // Every drawer is offered the seal and none of them takes it.
+    expect(sealCalls.every(([, on]) => on === false)).toBe(true);
+    expect([...new Set(sealCalls.map(([index]) => index))]).toEqual([0, 1, 2, 3, 4]);
+
+    // A live boost marks its page drawer, and the cabinet is told on the next pass of the watcher.
+    const usage = document.getElementById('drawer-usage') as HTMLElement;
+    scene.handle.setSeal.mockClear();
+    await act(async () => {
+      usage.dataset.boost = 'true';
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(scene.handle.setSeal).toHaveBeenLastCalledWith(0, true));
+
+    // When it ends the page stops marking it, and the seal comes off.
+    scene.handle.setSeal.mockClear();
+    await act(async () => {
+      usage.removeAttribute('data-boost');
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(scene.handle.setSeal).toHaveBeenLastCalledWith(0, false));
   });
 
   it('rewrites a card, and its flags, when the page drawer’s attributes change', async () => {

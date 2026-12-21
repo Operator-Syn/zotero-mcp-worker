@@ -81,7 +81,7 @@ function Meter({ api }: UsagePanelProps) {
       tag={query.data === undefined ? '…' : `${percentUsed(query.data)}%`}
       folders={query.data === undefined ? 0 : Math.round((percentUsed(query.data) / 100) * 6)}
       badge={boosted ? '2×' : undefined}
-      doubledBy
+      boosted={boosted}
       defaultOpen
     >
       <section aria-labelledby="usage-title">

@@ -5,20 +5,24 @@ import {
   Color,
   CylinderGeometry,
   DirectionalLight,
+  ExtrudeGeometry,
   Group,
   HemisphereLight,
+  LatheGeometry,
   type Material,
   Mesh,
   MeshStandardMaterial,
   PerspectiveCamera,
   Raycaster,
   Scene,
+  Shape,
   SRGBColorSpace,
   Vector2,
   WebGLRenderer,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import {
+  ALLOWANCE_SLOT,
   BODY_D,
   BODY_H,
   BODY_W,
@@ -39,6 +43,7 @@ import {
   springSettled,
   stepSpring,
 } from '~/lib/cabinet';
+import { ribbonOutline, SEAL, SEAL_PLACEMENT, waxProfile } from '~/lib/seal';
 
 /**
  * The cabinet, drawn. Everything is built from the numbers in `~/lib/cabinet`, which are the scalars of `cabinet.sculta`;
@@ -53,6 +58,8 @@ import {
 export interface CabinetHandle {
   /** Slide drawer `index` out (its page drawer is open) or back in. */
   setOpen(index: number, open: boolean): void;
+  /** Whether the drawer at `index` wears the wax seal (only the allowance drawer has one). */
+  setSeal(index: number, on: boolean): void;
   /** Lean one drawer out a little because it is pointed at or focused, or none. */
   setHover(index: number | null): void;
   /** Push one drawer in because it is pressed, or none. */
@@ -88,6 +95,9 @@ const PALETTE = {
   ink: '#25408a',
   soft: '#4a463f',
   rule: 'rgba(29, 27, 24, 0.22)',
+  /** The wax seal, taken from the model's own two materials. */
+  sealWax: 0xb3291f,
+  sealRibbon: 0x8c1c16,
 } as const;
 /** The flags are the page's own pens: marker, red pen, blue pen, manila. */
 const FLAG_COLORS = [0xffe566, 0xbf352b, 0x25408a, 0xcfae63, 0xffe566, 0xbf352b] as const;
@@ -202,6 +212,10 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
     readonly cardCanvas: HTMLCanvasElement;
     readonly texture: CanvasTexture;
     readonly flags: Flag[];
+    readonly seal: Group | null;
+    readonly sealSpring: Spring;
+    /** Whether the allowance drawer should be wearing its seal; the spring does the rest. */
+    sealOn: boolean;
     readonly pull: Spring;
     readonly glow: Spring;
     readonly pickable: Mesh[];
@@ -213,6 +227,33 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
   }
   const slots: Slot[] = [];
   const frontZ = BODY_D / 2 - frontT / 2;
+
+  /**
+   * The wax seal a donation earns (issue #133): rebuilt from `src/lib/seal.ts`, whose numbers are the model's, so the
+   * `.sculta` file in the repository stays the one description of the object. The wax is its profile revolved about the
+   * room's Z axis (so the dollop faces whoever is looking) and the ribbon is its outline extruded flat. The stamped ring is
+   * in the model and too fine to draw at this size, so the scene leaves it out rather than faking a second shape.
+   */
+  function buildSeal(): Group {
+    const seal = new Group();
+    const profile = waxProfile().map((point) => new Vector2(point.r, point.z));
+    const wax = new Mesh(new LatheGeometry(profile, 40), standard(PALETTE.sealWax, 0.5));
+    // LatheGeometry turns about Y, and the wax's axis is the room's Z, so the face is turned to the room.
+    wax.rotation.x = Math.PI / 2;
+    seal.add(wax);
+    const outline = ribbonOutline();
+    const shape = new Shape();
+    shape.moveTo(outline[0]?.x ?? 0, outline[0]?.y ?? 0);
+    for (const point of outline.slice(1)) shape.lineTo(point.x, point.y);
+    shape.closePath();
+    const ribbon = new Mesh(
+      new ExtrudeGeometry(shape, { depth: SEAL.ribbonT, bevelEnabled: false }),
+      standard(PALETTE.sealRibbon, 0.6),
+    );
+    seal.add(ribbon);
+    seal.visible = false;
+    return seal;
+  }
   const frontFace = BODY_D / 2;
 
   for (let i = 0; i < count; i += 1) {
@@ -277,8 +318,18 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
     }
 
     cabinet.add(group);
+    // Only the allowance drawer wears one.
+    const seal = i === ALLOWANCE_SLOT ? buildSeal() : null;
+    if (seal !== null) {
+      // On the label's face, not the panel's: a seal is pressed onto the card.
+      seal.position.set(SEAL_PLACEMENT.x, SEAL_PLACEMENT.y, frontFace + CABINET.labelT + SEAL_PLACEMENT.lift);
+      group.add(seal);
+    }
     slots.push({
       group,
+      seal,
+      sealSpring: { x: 0, v: 0 },
+      sealOn: false,
       frontMaterial,
       cardFace,
       cardCanvas,
@@ -340,6 +391,16 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
       const glowGoal = slot.open || hovered || pressed ? 1 : 0;
       stepSpring(slot.glow, glowGoal, dt);
       if (!springSettled(slot.glow, glowGoal)) moving = true;
+
+      // The seal lands rather than fades: it grows out of nothing on the one spring, so it reads as pressed on.
+      if (slot.seal !== null) {
+        const sealGoal = slot.sealOn ? 1 : 0;
+        stepSpring(slot.sealSpring, sealGoal, dt);
+        if (!springSettled(slot.sealSpring, sealGoal)) moving = true;
+        const scale = SEAL_PLACEMENT.scale * Math.max(slot.sealSpring.x, 0);
+        slot.seal.visible = scale > 0.001;
+        slot.seal.scale.setScalar(scale);
+      }
       const lit = Math.min(1, Math.max(0, slot.glow.x));
       slot.frontMaterial.color.lerpColors(manila, manilaLit, lit);
       slot.cardFace.emissiveIntensity = lit * 0.16;
@@ -407,6 +468,12 @@ export function startCabinet(host: HTMLElement, hooks: CabinetHooks): CabinetHan
   document.addEventListener('visibilitychange', onVisibility);
 
   const handle: CabinetHandle = {
+    setSeal(index, on) {
+      const slot = slots[index];
+      if (slot === undefined || slot.seal === null || slot.sealOn === on) return;
+      slot.sealOn = on;
+      wake();
+    },
     setOpen(index, open) {
       const slot = slots[index];
       if (slot === undefined || slot.open === open) return;

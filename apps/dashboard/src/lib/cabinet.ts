@@ -57,6 +57,9 @@ export const SOURCE_NAMES: Readonly<Record<keyof typeof CABINET, string>> = {
 
 /** The drawers of the page, top to bottom on the cabinet, in the order the page lists them. */
 export const DRAWER_IDS = ['usage', 'tokens', 'next', 'grants', 'libraries'] as const;
+
+/** Which page drawer wears the wax seal when a donation has doubled the allowance: the first, which is the allowance. */
+export const ALLOWANCE_SLOT = DRAWER_IDS.indexOf('usage');
 export type DrawerId = (typeof DRAWER_IDS)[number];
 
 /** Derived exactly as the source derives them (`pitch`, `body_w`, `body_h`, `body_d`, `z0`, `flag_pitch`). */
