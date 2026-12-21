@@ -189,6 +189,17 @@ future change and nothing is composed per version — the only var is the day.
   exercises), mails only accounts that have an address and a connected key, and claims each send in
   `email_log` as `policy-updated` / `policy:<version>` — the version being the day the text changed.
   Run it twice and nobody is mailed twice; run it next month with a new version and everybody is.
+- **The deploy runs it, so changing the pages is the whole act.** The `landing` workflow's deploy job
+  calls the script with `--remote` after the smoke test: publishing the pages is what tells the people
+  they bind, and nobody has to remember a second step. The trigger can be that dumb because the key is
+  the page's own day — a deploy that did not move `LAST_UPDATED` finds every recipient already claimed
+  and sends nothing, so a copy fix, a dependency bump or a redeploy of unchanged text mails nobody. The
+  step runs after the smoke test because a failed notice must not leave the site unpublished; a red run
+  is the page somebody reads. Its secrets are `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` on the
+  `landing-production` environment, and the Cloudflare token needs D1 write on this database.
+- **The version is read, not supplied.** `LAST_UPDATED` is imported from the pages themselves, so the
+  notice cannot name a day the page does not state, and the two can only disagree if `--version`
+  overrides it deliberately — which exists for backfilling a day that was already published.
 - **A claimed key is never sent over**, whatever its status. A `pending` row means a previous run died
   mid-flight and the person may already have the message, so a second copy is the mistake and clearing
   the row is the deliberate act.
