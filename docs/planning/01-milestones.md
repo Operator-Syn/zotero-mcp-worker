@@ -413,6 +413,7 @@ they land, are money too and belong in the same list.
 | #171  | A redeemed code appears in the same history           | #154       | open      |
 | #172  | What the history says after the key is gone           | #168       | open      |
 | #182  | An unpaid invoice expires, and a sweep closes it      | #166       | open      |
+| #179  | Reconcile invoices paid before #164 with PayPal       | #164       | in review |
 
 **The shape that has to hold.** One list, newest first, one row per payment, each naming its amount,
 its currency, its status and the days it added. Nothing that looks like a balance: donations buy time,
