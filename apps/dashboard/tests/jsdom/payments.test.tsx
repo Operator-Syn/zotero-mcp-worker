@@ -10,7 +10,13 @@ import { PaymentsPage } from '~/components/PaymentsPage';
 import { UsagePanel } from '~/components/UsagePanel';
 import { createConnectApi } from '~/lib/api';
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
-import { PAYMENT_STATUS_SENTENCES, paymentDate, paymentStatusSentence } from '~/lib/payments';
+import {
+  chargedAmount,
+  PAYMENT_STATUS_SENTENCES,
+  paymentDate,
+  paymentDateLabel,
+  paymentStatusSentence,
+} from '~/lib/payments';
 
 /**
  * Issue #169: the statement page against a stubbed `GET /connect/payments`. The rows are the route's own JSON, in the
@@ -79,11 +85,12 @@ describe('the statement rows', () => {
     expect(items).toHaveLength(2);
     expect(calls.map((url) => url.pathname + url.search)).toEqual(['/connect/payments']);
 
-    expect(items[0]?.textContent).toContain('2026-12-20');
+    expect(items[0]?.textContent).toContain('20 December 2026');
+    expect(items[0]?.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}/u);
     expect(items[0]?.textContent).toContain('1.25 USD');
     expect(items[0]?.textContent).toContain('Waiting at PayPal.');
     expect(items[0]?.textContent).toContain('0 days');
-    expect(items[1]?.textContent).toContain('2026-11-02');
+    expect(items[1]?.textContent).toContain('2 November 2026');
     expect(items[1]?.textContent).toContain('25.00 USD');
     expect(items[1]?.textContent).toContain('Cleared.');
     expect(items[1]?.textContent).toContain('30 days');
@@ -327,8 +334,28 @@ describe('copy and the CSP', () => {
     expect(text).not.toMatch(/refund|money back|get your money|request a/i);
   });
 
-  it('formats a date as the visitor\u2019s own calendar day', () => {
-    expect(paymentDate(new Date(2026, 0, 5, 23, 59).getTime())).toBe('2026-01-05');
+  it('formats a date as the visitor\u2019s own calendar day, in a machine form and in the one a person reads', () => {
+    const instant = new Date(2026, 0, 5, 23, 59).getTime();
+    expect(paymentDate(instant)).toBe('2026-01-05');
+    expect(paymentDateLabel(instant)).toBe('5 January 2026');
+    expect(paymentDateLabel(new Date(2026, 11, 21, 0, 1).getTime())).toBe('21 December 2026');
+  });
+
+  it('keeps the machine date in the time element of a row, and the readable one as its text', async () => {
+    const { api } = statement([row({ invoiceId: 'INV-T', createdAt: new Date(2026, 11, 21, 12).getTime() })]);
+    const { container } = render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
+    await screen.findByRole('list');
+    const time = container.querySelector('time');
+    expect(time?.getAttribute('datetime')).toBe('2026-12-21');
+    expect(time?.textContent).toBe('21 December 2026');
+  });
+
+  it('states an amount as charged: two decimals at least, and nothing rounded', () => {
+    expect(chargedAmount('2')).toBe('2.00');
+    expect(chargedAmount('2.5')).toBe('2.50');
+    expect(chargedAmount('12.50')).toBe('12.50');
+    expect(chargedAmount('0.125')).toBe('0.125');
+    expect(chargedAmount('1,5')).toBe('1,5');
   });
 });
 
