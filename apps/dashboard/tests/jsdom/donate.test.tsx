@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectPage } from '~/components/ConnectPage';
 import { DonateControl } from '~/components/DonateControl';
+import { DonateFab } from '~/components/DonateFab';
 import { UsagePanel } from '~/components/UsagePanel';
 import { BOOST_MULTIPLIER } from '~/lib/allowance';
 import { createConnectApi } from '~/lib/api';
@@ -13,9 +14,10 @@ import { boostDaysAfter, DONATION_BOOST_DAYS, DONATION_MAX_AMOUNT, DONATION_MIN_
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
 /**
- * The donate control against a stubbed `POST /connect/donate` (issues #151, #157): the amount as the exact string typed,
- * the route's own sentence on a refusal with no navigation, both `reused` answers reaching the `payUrl`, the control
- * absent when signed out, the mirrored bounds, and no inline `style` attribute (the CSP forbids it).
+ * The donate control (now behind a floating button, issue #156) against a stubbed `POST /connect/donate` (issues #151,
+ * #157): the amount as the exact string typed, the route's own sentence on a refusal with no navigation, both `reused`
+ * answers reaching the `payUrl` in a tab of its own, the control absent when signed out, the mirrored bounds, and no
+ * inline `style` attribute (the CSP forbids it).
  *
  * The journey is two replaced windows: `window.open` answers a fake tab that records the address it was sent to, was
  * closed or had its `opener` severed, and `window.location.assign` records instead of driving jsdom to a real URL.
@@ -303,11 +305,17 @@ describe('where it appears', () => {
     };
   }
 
-  it('is inside the allowance drawer, where what a donation buys belongs', async () => {
+  it('is in a floating host in the body, outside the sheet and outside the allowance drawer', async () => {
     const { view } = page(() => Response.json(CONNECTED));
     const { container } = render(view);
-    await screen.findByLabelText('Amount in US dollars');
-    expect(container.querySelector('#drawer-usage #donate-amount')).not.toBeNull();
+    const button = await screen.findByRole('button', { name: 'Support Eisora' });
+    const host = button.parentElement;
+    expect(host?.className).toContain('donate-fab');
+    // The sheet leans, so `fixed` inside it would mean fixed to the sheet: the host has to be a child of <body>.
+    expect(host?.parentElement).toBe(document.body);
+    expect(container.contains(host)).toBe(false);
+    expect(container.querySelector('#drawer-usage #donate-amount')).toBeNull();
+    expect(container.querySelector('#donate-amount')).toBeNull();
   });
 
   it('is not on the page when signed out, and nothing asks the route anything', async () => {
@@ -316,6 +324,7 @@ describe('where it appears', () => {
     await screen.findByRole('link', { name: 'Sign in with Google' });
     expect(screen.queryByLabelText('Amount in US dollars')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Donate' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Support Eisora' })).toBeNull();
     expect(invoices(sent)).toEqual([]);
   });
 });
@@ -361,7 +370,7 @@ describe('the page it is drawn on', () => {
     expect(container.innerHTML).not.toMatch(/\sstyle=/);
   });
 
-  it('draws the same control inside the panel the signed-in person sees', async () => {
+  it('leaves the allowance drawer without the control, and draws it behind the button with no inline style', async () => {
     const { api } = stub({
       'GET /connect/usage': () =>
         Response.json({
@@ -375,8 +384,155 @@ describe('the page it is drawn on', () => {
           boostUntil: null,
         }),
     });
-    const { container } = render(<UsagePanel api={api} />);
+    const { container } = render(
+      <>
+        <UsagePanel api={api} />
+        <DonateFab api={api} />
+      </>,
+    );
+    await screen.findByText(/of today.s allowance used/);
+    expect(container.querySelector('#donate-amount')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Support Eisora' }));
     await screen.findByLabelText('Amount in US dollars');
     expect(container.querySelector('[style]')).toBeNull();
+    expect(document.body.querySelector('[style]')).toBeNull();
+  });
+});
+
+describe('the floating button', () => {
+  function mount() {
+    const { api, sent } = stub({
+      'POST /connect/donate': () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }),
+    });
+    render(
+      <>
+        <button type="button">elsewhere</button>
+        <DonateFab api={api} />
+      </>,
+    );
+    return { sent, trigger: screen.getByRole('button', { name: 'Support Eisora' }) };
+  }
+
+  it('has a visible label and a closed panel until it is pressed', () => {
+    const { trigger } = mount();
+    expect(trigger.textContent).toBe('Support Eisora');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.querySelector<HTMLElement>('.donate-panel')?.hidden).toBe(true);
+  });
+
+  it('opens on a press, and aria-expanded and aria-controls agree with the labelled panel', async () => {
+    const { trigger } = mount();
+    await userEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const panel = screen.getByRole('dialog', { name: 'Make a donation' });
+    expect(trigger.getAttribute('aria-controls')).toBe(panel.id);
+    expect(panel.hidden).toBe(false);
+  });
+
+  it('moves focus into the panel on open, and a second press closes it and keeps focus on the button', async () => {
+    const { trigger } = mount();
+    await userEvent.click(trigger);
+    const panel = screen.getByRole('dialog');
+    expect(panel.contains(document.activeElement)).toBe(true);
+    await userEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes on Escape from inside the panel and returns focus to the button', async () => {
+    const { trigger } = mount();
+    await userEvent.click(trigger);
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '5');
+    await userEvent.keyboard('{Escape}');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes on a click outside and returns focus to the button', async () => {
+    const { trigger } = mount();
+    await userEvent.click(trigger);
+    expect(screen.getByRole('dialog').hidden).toBe(false);
+    await userEvent.click(document.body);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('does not take focus from a control the outside click landed on', async () => {
+    const { trigger } = mount();
+    await userEvent.click(trigger);
+    const other = screen.getByRole('button', { name: 'elsewhere' });
+    await userEvent.click(other);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(other);
+  });
+
+  it('stays open for a click inside the panel', async () => {
+    const { trigger } = mount();
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByLabelText('Amount in US dollars'));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('opens and closes by keyboard alone', async () => {
+    const { trigger } = mount();
+    trigger.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    await userEvent.tab();
+    expect(document.activeElement).toBe(screen.getByLabelText('Amount in US dollars'));
+    await userEvent.keyboard('{Escape}');
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('keeps what was typed across a close, and still sends the exact string from behind the button', async () => {
+    const { trigger, sent } = mount();
+    await userEvent.click(trigger);
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), ' 25 ');
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole('button', { name: 'Donate' }));
+    expect(invoices(sent)[0]?.body).toBe('{"amount":" 25 "}');
+    // The press reaches the invoice from behind the button too; it now opens a tab of its own rather than taking
+    // this page with it (issue #157), and the exact string above is what it asked PayPal for.
+    expect(tabs[0]?.sent).toEqual([SHOP]);
+    expect(assigned).toEqual([]);
+  });
+
+  it('is not hidden by the cabinet: it renders under reduced motion (jsdom has no WebGL2 either), and the stylesheet never gates it', async () => {
+    window.matchMedia = ((query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    mount();
+    expect(screen.getByRole('button', { name: 'Support Eisora' }).hidden).toBe(false);
+    const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../src/styles/app.css'), 'utf8');
+    const rules = css.match(/\.donate-(?:fab|panel)[^{]*\{[^}]*\}/g) ?? [];
+    expect(rules.length).toBeGreaterThan(0);
+    // Positioned by classes, bottom right, with the safe-area inset, and never `display: none` from a media gate.
+    const fab = /\.donate-fab \{[^}]*\}/.exec(css)?.[0] ?? '';
+    expect(fab).toContain('position: fixed');
+    expect(fab).toContain('safe-area-inset-bottom');
+    expect(fab).toContain('safe-area-inset-right');
+    expect(fab).not.toContain('display: none');
+    expect(/\.donate-panel \{[^}]*\}/.exec(css)?.[0]).toContain('overflow-y: auto');
+  });
+  it('draws the separator in the drawer and not at the head of its own panel', () => {
+    // The border classes are Tailwind utilities, which sit in a later cascade layer than app.css, so a container
+    // override loses whatever its specificity — measured in a browser against the built stylesheet, where an override
+    // that looked right did nothing. Whether the control draws the rule is therefore the control's own decision.
+    const { api } = stub({});
+    const inside = render(<DonateControl api={api} />);
+    expect(inside.container.firstElementChild?.className).toContain('border-t-2');
+    inside.unmount();
+
+    const alone = render(<DonateControl api={api} topRule={false} />);
+    expect(alone.container.firstElementChild?.className).toBeFalsy();
+    alone.unmount();
   });
 });

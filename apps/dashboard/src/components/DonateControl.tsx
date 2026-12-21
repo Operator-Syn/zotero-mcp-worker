@@ -5,6 +5,15 @@ import { boostDaysAfter, DONATION_BOOST_DAYS, DONATION_MAX_AMOUNT, DONATION_MIN_
 
 interface DonateControlProps {
   readonly api: ConnectApi;
+  /**
+   * Whether to draw the dashed rule above itself. True in the allowance drawer, where the control closes a panel that
+   * holds other things; false at the head of its own floating panel, where a rule would separate it from nothing.
+   *
+   * It lives here rather than as a rule on the container because the utility classes that draw the border are in a later
+   * cascade layer than a plain selector, so an override in `app.css` loses whatever its specificity. Found by measuring
+   * the built stylesheet in a browser; the override looked correct and did nothing.
+   */
+  readonly topRule?: boolean;
 }
 
 /**
@@ -52,7 +61,7 @@ function sendToInvoice(tab: Window | null, payUrl: string): boolean {
  * donation. A blocked popup, or a tab the visitor closed before the route answered, falls back to this tab: the
  * invoice has to stay reachable either way.
  */
-export function DonateControl({ api }: DonateControlProps) {
+export function DonateControl({ api, topRule = true }: DonateControlProps) {
   const [phase, setPhase] = useState<Phase>('ready');
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -85,7 +94,7 @@ export function DonateControl({ api }: DonateControlProps) {
   }
 
   return (
-    <div className="mt-6 border-t-2 border-dashed border-ink/30 pt-5">
+    <div className={topRule ? 'mt-6 border-t-2 border-dashed border-ink/30 pt-5' : undefined}>
       {/* A paragraph, not a heading: the drawer's own heading is the only one a screen reader announces for the tab, and
           `tests/jsdom/drawers.test.tsx` reads that tab by the one heading the drawer holds. */}
       <p className="font-serif text-[1.15rem] font-bold">A donation</p>
