@@ -1,15 +1,19 @@
 import { useEffect, useState } from 'react';
 import { CONTACT_EMAIL, PRODUCT_NAME } from '~/content/site';
 import type { ConnectApi, ReceiptResult } from '~/lib/api';
-import { hasReceipt, paymentDate } from '~/lib/payments';
+import { chargedAmount, hasReceipt, paymentDate, paymentDateLabel } from '~/lib/payments';
 import { Sheet } from './Sheet';
 
 /** What the page says for a payment that never cleared. The receipt is for a transaction that happened. */
 export const NO_RECEIPT_SENTENCE = 'This payment has no receipt, because it has not been paid.';
 
-/** The two limits of the document, as sentences. A donation is a gift, so neither a tax paper nor a refund is on offer. */
-export const NOT_A_TAX_DOCUMENT = 'This is a record of a donation and not a tax document.';
-export const NOT_REFUNDABLE = 'Donations are not refundable.';
+/**
+ * The closing note: a thank-you and one true sentence about what a donation does. The receipt states no limits. That a
+ * donation is not refundable is in the terms (`apps/landing`), where a person agrees to it, and nothing here says a
+ * donation is deductible, so there is nothing to disclaim. Do not add a disclaimer back to this page.
+ */
+export const THANKS_LINE = 'Thank you for supporting Eisora.';
+export const THANKS_NOTE = 'Donations are what keep it running, and yours is genuinely appreciated.';
 
 /** The one line about what the print dialog offers. The browser decides where a saved file goes, so nothing downloads. */
 export const PRINT_DIALOG_LINE = 'Your browser’s print dialog lets you print this page or save it as a PDF.';
@@ -90,40 +94,65 @@ export function ReceiptPage({ api, invoiceId, signInHref }: ReceiptPageProps) {
 }
 
 function Document({ receipt }: { readonly receipt: Extract<ReceiptResult, { kind: 'found' }>['receipt'] }) {
+  const ROW = 'receipt-row grid grid-cols-1 gap-x-8 gap-y-1 border-b border-ink/30 py-3 sm:grid-cols-[9rem_1fr]';
+  const LABEL = 'receipt-label text-[0.95rem] text-ink-soft';
   return (
-    <article aria-labelledby="receipt-title">
-      <header className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-        <p className="font-serif text-2xl font-bold italic">{PRODUCT_NAME}</p>
+    <article aria-labelledby="receipt-title" className="receipt-doc">
+      <header className="receipt-masthead flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-b border-ink pb-4">
+        <p className="font-serif text-[1.75rem] font-bold italic">{PRODUCT_NAME}</p>
         <p className="text-[0.95rem] text-ink-soft">{CONTACT_EMAIL}</p>
       </header>
-      <h1 id="receipt-title" className="mt-8 font-serif text-[1.6rem] font-bold tracking-tight">
-        Receipt
-      </h1>
-      <p className="mt-2 font-serif text-[clamp(2.4rem,7vw,3.6rem)] font-bold leading-none">
-        {receipt.amount} <span className="text-[0.5em]">{receipt.currency}</span>
-      </p>
-      <dl className="mt-8 grid grid-cols-[auto_1fr] gap-x-8 gap-y-2 text-[1.05rem]">
-        <dt className="text-ink-soft">Cleared</dt>
-        <dd>
-          {receipt.paidAt === null ? (
-            'The date is not recorded.'
-          ) : (
-            <time dateTime={paymentDate(receipt.paidAt)}>{paymentDate(receipt.paidAt)}</time>
-          )}
-        </dd>
+
+      <section className="receipt-figure mt-10">
+        <h1 id="receipt-title" className="receipt-title font-serif text-[1.25rem] font-bold uppercase tracking-[0.12em]">
+          Receipt
+        </h1>
+        <p className="mt-3 flex flex-wrap items-baseline gap-x-4 font-serif font-bold leading-none">
+          <span className="receipt-amount text-[3.75rem] tabular-nums sm:text-[5rem]">
+            {chargedAmount(receipt.amount)}
+          </span>
+          <span className="receipt-currency text-[1.5rem] tracking-[0.08em] sm:text-[2rem]">{receipt.currency}</span>
+        </p>
+      </section>
+
+      <dl className="receipt-facts mt-10 border-t border-ink text-[1.05rem]">
+        <div className={ROW}>
+          <dt className={LABEL}>Cleared</dt>
+          <dd>
+            {receipt.paidAt === null ? (
+              'The date is not recorded.'
+            ) : (
+              <time dateTime={paymentDate(receipt.paidAt)}>{paymentDateLabel(receipt.paidAt)}</time>
+            )}
+          </dd>
+        </div>
         {receipt.status === 'reversed' && (
-          <>
-            <dt className="text-ink-soft">Status</dt>
+          <div className={ROW}>
+            <dt className={LABEL}>Status</dt>
             <dd>Reversed by PayPal</dd>
-          </>
+          </div>
         )}
-        <dt className="text-ink-soft">Invoice</dt>
-        <dd className="break-all">{receipt.invoiceId}</dd>
-        <dt className="text-ink-soft">Added</dt>
-        <dd>{plural(receipt.days, 'day')} of the boosted allowance</dd>
+        <div className={ROW}>
+          <dt className={LABEL}>Invoice</dt>
+          <dd className="receipt-invoice break-all font-code text-[1rem] tracking-[0.06em] tabular-nums">
+            {receipt.invoiceId}
+          </dd>
+        </div>
+        <div className={ROW}>
+          <dt className={LABEL}>Added</dt>
+          <dd>{plural(receipt.days, 'day')} of the boosted allowance</dd>
+        </div>
       </dl>
-      <p className="mt-8 text-[1rem]">{NOT_A_TAX_DOCUMENT}</p>
-      <p className="mt-1 text-[1rem]">{NOT_REFUNDABLE}</p>
+
+      <section className="receipt-thanks mt-12">
+        <p className="font-serif text-[1.6rem] font-bold italic leading-snug text-balance">{THANKS_LINE}</p>
+        <p className="mt-3 max-w-[34rem] text-[1.1rem] leading-relaxed text-pretty">{THANKS_NOTE}</p>
+      </section>
+
+      <p className="receipt-foot mt-12 border-t border-ink/30 pt-3 text-[0.9rem] text-ink-soft">
+        Receipt issued by {PRODUCT_NAME} on {paymentDateLabel(Date.now())}.
+      </p>
+
       <div className="receipt-print-button mt-8">
         <button type="button" className="pen-button pen-button-small" onClick={() => window.print()}>
           Print or save as PDF
