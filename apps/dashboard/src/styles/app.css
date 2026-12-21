@@ -703,6 +703,10 @@ input:-webkit-autofill:active {
  * an unlayered rule beats Tailwind's utilities layer (max-w, px) without !important. It sits before the reduced-motion
  * blocks because tests/jsdom/theme.test.ts compares everything from the first of those on.
  */
+/* On screen the receipt is a set document, not a ruled notebook page: the blue lines would run through the figure and the table's own hairlines. */
+.receipt-paper {
+  background-image: var(--grain);
+}
 @page {
   size: A4;
   margin: 22mm 18mm;
