@@ -218,17 +218,24 @@ days are left while it is live, `Donor boost ends today.` on its last day, and
 that was never boosted sees no line, and that absence is deliberate: "never donated" and "donated, and it
 has run out" are different facts, and only the second is worth a sentence. The line is recomputed from
 the panel's clock, so it turns over while the tab is open without another request. Nothing clears
-`boost_until` when the boost expires (`recordBoost` is the only writer), so an ex-donor's line says when
-it ended for as long as the account exists — the sentence is not transient, and that is a decision
-recorded here rather than assumed.
+`boost_until` when the boost expires (`recordBoost` is the only writer), so the stored fact never goes; the
+**sentence about it does**. It shows for a week after the end — `BOOST_ENDED_VISIBLE_MS` in
+`apps/dashboard/src/lib/allowance.ts`, inclusive at exactly seven days — and then the panel says nothing at
+all, so a lapsed tenant reads exactly like one that never donated (issue #128). The trade is recorded rather
+than assumed: the week is the window in which the drop in limits is news and worth explaining, and after it a
+sentence about a donation from months ago answers nothing on the screen. Because every line is derived from
+`boost_until`, a second donation moves it forward and the sentence, the thank-you note, the `2x` chip and a
+fresh week/three-day/day notice cycle all come back with no marker of their own.
 
 What a donation bought is, however, no longer stated anywhere on the page: the panel shows the share of
 a limit it never prints, so a boosted tenant sees `16% used` of a doubled allowance with only an end
 date for context. That is a gap for #28, not a property of this display.
 
-Planned (#28): a notice **one week**, **three days**, and **on the day** the boost ends, on both
-surfaces — the dashboard (shipped by #110) and the tool result (#109), because customers are in the tools far
-more than in the dashboard. The rules that make it a notice rather than spam, and the shared
+Shipped (#28): a notice **one week**, **three days**, and **on the day** the boost ends, on both
+surfaces — the dashboard's end date and days left (#110), and the tool result's `BOOST_NOTICE_WINDOWS`
+sentence on the first successful call after a window is crossed (#109, PR #144), because customers are in
+the tools far more than in the dashboard. The Worker says nothing about a boost that has already ended
+(`crossedBoostThresholds` returns nothing), which is why the ended sentence above belongs to the panel alone. The rules that make it a notice rather than spam, and the shared
 mechanism the allowance thresholds (#113, #115, #116) will reuse:
 
 - one notice per threshold per boost, keyed by the `boost_until` it belongs to, so a new donation is a
