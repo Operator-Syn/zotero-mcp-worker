@@ -77,15 +77,15 @@ describe('whose statement it is', () => {
       Response.json({ account: { email: 'payer@example.com' }, payments: [row()], nextCursor: null }),
     );
     render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
-    const line = await screen.findByText(/signed in as/i);
-    expect(line.textContent).toContain('payer@example.com');
+    const phrase = await screen.findByText('signed in as');
+    expect(phrase.parentElement?.textContent).toContain('payer@example.com');
   });
 
   it('says nothing when the answer names no account', async () => {
     const { api } = statement([row()]);
     render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
     await screen.findByRole('list');
-    expect(screen.queryByText(/signed in as/i)).toBeNull();
+    expect(screen.queryByText('signed in as')).toBeNull();
   });
 });
 
