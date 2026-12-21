@@ -2207,7 +2207,11 @@ describe('token mails on create and revoke (issue #248)', () => {
     expect(message?.TextPart).toContain('"Claude Desktop"');
     expect(message?.TextPart).toContain('at most five');
     expect(message?.TextPart).toContain('cannot be shown again');
-    expect(message?.TextPart).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+    // No machine timestamp in a letter. The send happens inside the request that made
+    // the token, so the mail's own `Date` header is the record; rendering a clock into
+    // the body would be printing a log line at a customer, and it is a clock read a
+    // template does not get to take.
+    expect(message?.TextPart).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
   });
 
   it('b: revoking a token sends one token-revoked, keyed on the token id', async () => {
