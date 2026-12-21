@@ -448,9 +448,12 @@ describe('the notice that the legal pages changed', () => {
 });
 
 describe('the two notices that are also mailed (#138)', () => {
-  const RESET = '2026-12-20T00:00:00.000Z';
+  // `notice-mail.ts` holds the instant and spells it; these fixtures are what the template
+  // receives, which is words. The ISO form stays here as the thing that gets refused.
+  const RESET = '20 December 2026 at 00:00 UTC';
+  const ISO_RESET = '2026-12-20T00:00:00.000Z';
   const spent = allowanceSpent.render({ resetAt: RESET });
-  const ending = boostEnding.render({ endsOn: '2026-12-26' });
+  const ending = boostEnding.render({ endsOn: '26 December 2026' });
   const both = [
     ['allowance-spent', allowanceSpent, spent],
     ['boost-ending', boostEnding, ending],
@@ -472,7 +475,7 @@ describe('the two notices that are also mailed (#138)', () => {
     expect(spent.text).toContain(`Until ${RESET}, its calls to your library will be refused.`);
     expect(spent.text).toContain('Nothing is wrong with your account or your Zotero key');
     expect(ending.text).toContain(
-      'Your donor boost ends on 2026-12-26 (UTC). After that, your limits return to the base rate.',
+      'Your donor boost ends on 26 December 2026. After that, your limits return to the base rate.',
     );
     // The date is the fact; a countdown beside it would be a second way to be wrong.
     expect(ending.text).not.toMatch(/\b(days?|hours?|tomorrow|today)\b/i);
@@ -518,14 +521,18 @@ describe('the two notices that are also mailed (#138)', () => {
 
   it('refuse a var that is not what it says, so a bad call fails before anything is claimed', async () => {
     expect(() => allowanceSpent.render({ resetAt: '' })).toThrow();
-    expect(() => boostEnding.render({ endsOn: 'next Friday' })).toThrow();
-    expect(() => boostEnding.render({ endsOn: '2026-12-26T12:00:00.000Z' })).toThrow();
+    // The template refuses the machine form on purpose: a date it has to spell is a date the
+    // caller should have spelled, and a bare `2026-12-26` in a letter is the defect the
+    // token-created mail was corrected for.
+    expect(() => boostEnding.render({ endsOn: '' })).toThrow();
+    expect(() => boostEnding.render({ endsOn: '2026-12-26' })).toThrow();
+    expect(() => allowanceSpent.render({ resetAt: ISO_RESET })).toThrow();
     await expect(
       sendMail(db, SECRETS, {
         tenantId: TENANT,
         to: 'person@example.com',
         template: 'boost-ending',
-        vars: { endsOn: 'next Friday' },
+        vars: { endsOn: '' },
         idempotencyKey: 'notice:boost:86400000:1',
       }),
     ).resolves.toMatchObject({ status: 'failed', reason: 'config' });
