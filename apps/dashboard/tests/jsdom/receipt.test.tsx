@@ -4,17 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  NO_RECEIPT_SENTENCE,
-  ReceiptPage,
-  THANKS_HOPE,
-  THANKS_LINE,
-  thanksNote,
-} from '~/components/ReceiptPage';
+import { NO_RECEIPT_SENTENCE, ReceiptPage, THANKS_HOPE, THANKS_LINE, thanksNote } from '~/components/ReceiptPage';
 import { CONTACT_EMAIL } from '~/content/site';
 import { createConnectApi } from '~/lib/api';
 import { PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
-
 
 /**
  * Issue #170: the receipt against a stubbed `GET /connect/payments/{invoiceId}`. A receipt is for a settled transaction;
@@ -88,14 +81,7 @@ describe('the receipt document', () => {
 
     await screen.findByText(NO_RECEIPT_SENTENCE);
     const text = container.textContent ?? '';
-    for (const fact of [
-      '12.50',
-      'USD',
-      'INV-2026-0042',
-      CONTACT_EMAIL,
-      THANKS_LINE,
-      'Cleared',
-    ]) {
+    for (const fact of ['12.50', 'USD', 'INV-2026-0042', CONTACT_EMAIL, THANKS_LINE, 'Cleared']) {
       expect(text, fact).not.toContain(fact);
     }
     expect(screen.queryByRole('heading', { name: 'Receipt' })).toBeNull();
