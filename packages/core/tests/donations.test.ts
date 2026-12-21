@@ -339,12 +339,75 @@ describe('isFullyPaid', () => {
         ],
       }),
     ).toBe(true);
-    expect(isFullyPaid({ ...PAID_OBJECT, payments: { paid_amount: { value: '10.01' } } })).toBe(true);
+    expect(isFullyPaid({ ...PAID_OBJECT, payments: { paid_amount: { currency_code: 'USD', value: '10.01' } } })).toBe(
+      true,
+    );
+  });
+
+  it('refuses a zero-total PAID invoice that moved no money (#210)', () => {
+    expect(isFullyPaid({ status: 'PAID', amount: { currency_code: 'USD', value: '0.00' }, payments: [] })).toBe(false);
+    expect(
+      isFullyPaid({
+        status: 'PAID',
+        amount: { currency_code: 'USD', value: '0' },
+        payments: { paid_amount: { currency_code: 'USD', value: '0.00' } },
+      }),
+    ).toBe(false);
+    // The status that records an external payment is no exception.
+    expect(
+      isFullyPaid({
+        status: 'MARKED_AS_PAID',
+        amount: { currency_code: 'USD', value: '0.00' },
+        payments: { paid_amount: { currency_code: 'USD', value: '0.00' } },
+      }),
+    ).toBe(false);
+  });
+
+  it('refuses an invoice paid in another currency, or in one it does not name (#210)', () => {
+    expect(
+      isFullyPaid({
+        status: 'PAID',
+        amount: { currency_code: 'EUR', value: '10.00' },
+        payments: { paid_amount: { currency_code: 'EUR', value: '10.00' } },
+      }),
+    ).toBe(false);
+    // The payment and the total must agree with the rail, not only with each other.
+    expect(isFullyPaid({ ...PAID_OBJECT, payments: { paid_amount: { currency_code: 'EUR', value: '10.00' } } })).toBe(
+      false,
+    );
+    expect(isFullyPaid({ ...PAID_OBJECT, amount: { currency_code: 'EUR', value: '10.00' } })).toBe(false);
+    // One payment of the pair in another currency is not a USD invoice.
+    expect(
+      isFullyPaid({
+        ...PAID_OBJECT,
+        payments: [
+          { amount: { currency_code: 'USD', value: '5.00' } },
+          { amount: { currency_code: 'EUR', value: '5.00' } },
+        ],
+      }),
+    ).toBe(false);
+    // No code at all is unknown, not this one.
+    expect(isFullyPaid({ ...PAID_OBJECT, payments: { paid_amount: { value: '10.00' } } })).toBe(false);
+    // Another rail is the caller's decision to state, and then it holds.
+    expect(
+      isFullyPaid(
+        {
+          status: 'PAID',
+          amount: { currency_code: 'EUR', value: '10.00' },
+          payments: { paid_amount: { currency_code: 'EUR', value: '10.00' } },
+        },
+        'EUR',
+      ),
+    ).toBe(true);
   });
 
   it('refuses a PAID invoice whose paid amount is short', () => {
-    expect(isFullyPaid({ ...PAID_OBJECT, payments: { paid_amount: { value: '9.99' } } })).toBe(false);
-    expect(isFullyPaid({ ...PAID_OBJECT, payments: [{ amount: { value: '5.00' } }] })).toBe(false);
+    expect(isFullyPaid({ ...PAID_OBJECT, payments: { paid_amount: { currency_code: 'USD', value: '9.99' } } })).toBe(
+      false,
+    );
+    expect(isFullyPaid({ ...PAID_OBJECT, payments: [{ amount: { currency_code: 'USD', value: '5.00' } }] })).toBe(
+      false,
+    );
   });
 
   it('treats a recorded payment as settled, and refuses the statuses that mean money is still owed', () => {
@@ -381,13 +444,21 @@ describe('invoice fields', () => {
     expect(invoiceAmount(null)).toBeNull();
   });
 
-  it('reads custom_id from the invoice or its detail, and nothing else as a tenant', () => {
-    expect(invoiceTenantId({ custom_id: TENANT })).toBe(TENANT);
-    expect(invoiceTenantId({ detail: { custom_id: TENANT } })).toBe(TENANT);
+  it('reads the tenant only from the prefixed reference or memo, never a bare custom_id (#208)', () => {
+    // `custom_id` is not evidence: this service never writes it, so a value there was written outside
+    // the Worker, and naming a real tenant would buy that tenant a boost nothing shows was a donation.
+    expect(invoiceTenantId({ custom_id: TENANT })).toBeNull();
+    expect(invoiceTenantId({ detail: { custom_id: TENANT } })).toBeNull();
+    expect(invoiceTenantId({ custom_id: TENANT, detail: { custom_id: TENANT } })).toBeNull();
+    // The prefix is the rule, so a bare tenant id in the field that survives is still not one.
     expect(invoiceTenantId({ detail: { reference: TENANT } })).toBeNull();
     // The carrier that actually survives PayPal: `custom_id` is dropped at creation.
     expect(invoiceTenantId({ detail: { reference: `eisora-tenant:${TENANT}` } })).toBe(TENANT);
     expect(invoiceTenantId({ detail: { memo: `eisora-tenant:${TENANT}` } })).toBe(TENANT);
+    // A prefixed field still answers when a bare one sits beside it.
+    expect(invoiceTenantId({ custom_id: 'someone-else', detail: { reference: `eisora-tenant:${TENANT}` } })).toBe(
+      TENANT,
+    );
     expect(invoiceTenantId({ detail: { reference: 'eisora-tenant:' } })).toBeNull();
     expect(invoiceTenantId({ detail: { reference: 'deal-ref' } })).toBeNull();
     // Longer than the prefix, so a missing check would slice it into a plausible tenant.
