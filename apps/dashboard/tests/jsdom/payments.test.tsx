@@ -331,3 +331,27 @@ describe('copy and the CSP', () => {
     expect(paymentDate(new Date(2026, 0, 5, 23, 59).getTime())).toBe('2026-01-05');
   });
 });
+
+describe('the Receipt link (issue #170)', () => {
+  it('is on paid and reversed rows only, to that invoice’s receipt, and nowhere on pending or cancelled', async () => {
+    const rows = [
+      row({ invoiceId: 'INV-WAIT', status: 'pending', days: 0, paidAt: null, createdAt: 4_000 }),
+      row({ invoiceId: 'INV-PAID', status: 'paid', createdAt: 3_000 }),
+      row({ invoiceId: 'INV-REV', status: 'reversed', createdAt: 2_000 }),
+      row({ invoiceId: 'INV-GONE', status: 'cancelled', days: 0, paidAt: null, createdAt: 1_000 }),
+    ];
+    const { api } = statement(rows);
+    render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
+
+    const items = within(await screen.findByRole('list')).getAllByRole('listitem');
+    const links = items.map((item) => within(item).queryAllByRole('link', { name: 'Receipt' }));
+    expect(links.map((found) => found.length)).toEqual([0, 1, 1, 0]);
+    expect(links[1]?.[0]?.getAttribute('href')).toBe('/connect/payments/INV-PAID');
+    expect(links[2]?.[0]?.getAttribute('href')).toBe('/connect/payments/INV-REV');
+    // No disabled button and no placeholder stands where a link is not.
+    for (const index of [0, 3]) {
+      expect(within(items[index] as HTMLElement).queryByRole('button')).toBeNull();
+      expect(items[index]?.textContent).not.toMatch(/receipt/i);
+    }
+  });
+});

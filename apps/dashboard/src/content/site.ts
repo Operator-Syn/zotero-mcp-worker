@@ -13,3 +13,9 @@ export const ZOTERO_KEYS_URL = 'https://www.zotero.org/settings/keys';
  * tells a person what is stored. Written once here, so the page cannot drift from the policy it links to.
  */
 export const FILE_COPY_DAYS = 7;
+
+/**
+ * The operator's published contact address, the first of `CONTACT_EMAILS` in `apps/landing/src/content/legal.ts`. The
+ * receipt prints it; `tests/jsdom/receipt.test.tsx` reads the landing source and fails if the two differ.
+ */
+export const CONTACT_EMAIL = 'operator.synaciel@gmail.com';

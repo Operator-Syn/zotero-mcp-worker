@@ -402,17 +402,17 @@ they land, are money too and belong in the same list.
 
 **Slices, in order.**
 
-| Issue | What it delivers                                      | Waits on   | State  |
-| ----- | ----------------------------------------------------- | ---------- | ------ |
-| #161  | The currency on every stored amount                   | —          | landed |
-| #164  | `paid` means paid, in the grant's batch               | —          | landed |
-| #166  | `paid_at`, and a refund state the page can read       | #161, #164 | landed |
-| #168  | `GET /connect/payments`: the customer's own list      | #166       | landed |
-| #169  | The statement page, reached from the allowance drawer | #168       | landed |
-| #170  | One transaction in full: the receipt                  | #166, #168 | open   |
-| #171  | A redeemed code appears in the same history           | #154       | open   |
-| #172  | What the history says after the key is gone           | #168       | open   |
-| #182  | An unpaid invoice expires, and a sweep closes it      | #166       | open   |
+| Issue | What it delivers                                      | Waits on   | State     |
+| ----- | ----------------------------------------------------- | ---------- | --------- |
+| #161  | The currency on every stored amount                   | —          | landed    |
+| #164  | `paid` means paid, in the grant's batch               | —          | landed    |
+| #166  | `paid_at`, and a refund state the page can read       | #161, #164 | landed    |
+| #168  | `GET /connect/payments`: the customer's own list      | #166       | landed    |
+| #169  | The statement page, reached from the allowance drawer | #168       | landed    |
+| #170  | One transaction in full: the receipt                  | #166, #168 | in review |
+| #171  | A redeemed code appears in the same history           | #154       | open      |
+| #172  | What the history says after the key is gone           | #168       | open      |
+| #182  | An unpaid invoice expires, and a sweep closes it      | #166       | open      |
 
 **The shape that has to hold.** One list, newest first, one row per payment, each naming its amount,
 its currency, its status and the days it added. Nothing that looks like a balance: donations buy time,

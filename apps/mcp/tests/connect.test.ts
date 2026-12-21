@@ -1674,3 +1674,89 @@ describe('GET /connect/payments (issue #168)', () => {
     expect(refused.headers.get('access-control-allow-origin')).toBeNull();
   });
 });
+
+describe('GET /connect/payments/{invoiceId} (issue #170)', () => {
+  async function accountOf(tenantId: string): Promise<number> {
+    const row = await db()
+      .prepare('SELECT account_id FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ account_id: number }>();
+    return Number(row?.account_id);
+  }
+
+  async function invoiceRow(tenantId: string, invoiceId: string, status: string): Promise<void> {
+    await db()
+      .prepare(
+        'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, status, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        invoiceId,
+        tenantId,
+        '5.00',
+        'USD',
+        1_000,
+        status,
+        status === 'paid' || status === 'reversed' ? 2_000 : null,
+      )
+      .run();
+  }
+
+  async function read(accountId: number | null, id: string, session: string | null = LIVE_SESSION) {
+    return worker.fetch(
+      connectRequest(`/connect/payments/${id}`, session),
+      envFor(accountId === null ? null : { accountId }),
+      CTX,
+    );
+  }
+
+  it('answers the caller’s own invoice, with the days it bought and no boost end', async () => {
+    await seed(tenantA());
+    await invoiceRow('tenant-a', 'INV-OWN', 'paid');
+    const response = await read(await accountOf('tenant-a'), 'INV-OWN');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      invoiceId: 'INV-OWN',
+      amount: '5.00',
+      currency: 'USD',
+      status: 'paid',
+      createdAt: 1_000,
+      paidAt: 2_000,
+      days: BOOST_DURATION_DAYS,
+    });
+  });
+
+  it('answers a pending invoice with no days, so the page can say why it has no receipt', async () => {
+    await seed(tenantA());
+    await invoiceRow('tenant-a', 'INV-WAIT', 'pending');
+    const body = (await (await read(await accountOf('tenant-a'), 'INV-WAIT')).json()) as {
+      status: string;
+      days: number;
+    };
+    expect(body).toMatchObject({ status: 'pending', days: 0 });
+  });
+
+  it('another tenant’s invoice is 404, never 403, the same answer as an unknown id', async () => {
+    await seed(tenantA());
+    await seed(tenantB());
+    await invoiceRow('tenant-b', 'INV-THEIRS', 'paid');
+    const theirs = await read(await accountOf('tenant-a'), 'INV-THEIRS');
+    const unknown = await read(await accountOf('tenant-a'), 'INV-NOPE');
+    expect(theirs.status).toBe(404);
+    expect(unknown.status).toBe(404);
+    expect(await theirs.json()).toEqual(await unknown.json());
+  });
+
+  it('a malformed id is the same 404', async () => {
+    await seed(tenantA());
+    for (const id of ['%E0%A4%A', 'a%20b', "x'--", 'A'.repeat(65)]) {
+      expect((await read(await accountOf('tenant-a'), id)).status, id).toBe(404);
+    }
+  });
+
+  it('signed out is 401', async () => {
+    const response = await read(null, 'INV-OWN', null);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'Sign in to continue.' });
+  });
+});

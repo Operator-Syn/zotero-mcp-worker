@@ -302,6 +302,29 @@ never read. It selects only what the row holds (invoice id, amount, currency, st
 - **What it never carries.** No payer, funding source, address or fee, and no total. Summing money would
   have to name a currency, and a running figure reads as a balance when a donation buys time.
 
+### One transaction: `GET /connect/payments/{invoiceId}` (#170)
+
+The receipt's source. The invoice id is the one PayPal assigned; the route invents no number. The row is
+selected with the session's tenant and the id both bound, so another tenant's invoice, an unknown id and
+a malformed one are one `404`, never `403`. The answer is a row of the list and nothing more:
+
+```json
+{
+  "invoiceId": "INV2-...",
+  "amount": "10.00",
+  "currency": "USD",
+  "status": "paid",
+  "createdAt": 1766300000000,
+  "paidAt": 1766300060000,
+  "days": 30
+}
+```
+
+There is no boost end. `boost_until` is the account's, and after a second donation it is not a fact about
+this transaction; the receipt says the days this one added. A `pending` or `cancelled` row is answered
+too, with `days: 0`, because the page needs the status to say why it has no receipt: only `paid` and
+`reversed` get one.
+
 ## Idempotency
 
 `donation_events.event_id` is PayPal's `event.id` as the primary key.

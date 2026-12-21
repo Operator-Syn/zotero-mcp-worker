@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ConnectPaymentsRouteImport } from './routes/connect.payments'
+import { Route as ConnectPaymentsInvoiceIdRouteImport } from './routes/connect.payments.$invoiceId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -22,31 +23,40 @@ const ConnectPaymentsRoute = ConnectPaymentsRouteImport.update({
   path: '/connect/payments',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ConnectPaymentsInvoiceIdRoute =
+  ConnectPaymentsInvoiceIdRouteImport.update({
+    id: '/$invoiceId',
+    path: '/$invoiceId',
+    getParentRoute: () => ConnectPaymentsRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/connect/payments': typeof ConnectPaymentsRoute
+  '/connect/payments': typeof ConnectPaymentsRouteWithChildren
+  '/connect/payments/$invoiceId': typeof ConnectPaymentsInvoiceIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/connect/payments': typeof ConnectPaymentsRoute
+  '/connect/payments': typeof ConnectPaymentsRouteWithChildren
+  '/connect/payments/$invoiceId': typeof ConnectPaymentsInvoiceIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/connect/payments': typeof ConnectPaymentsRoute
+  '/connect/payments': typeof ConnectPaymentsRouteWithChildren
+  '/connect/payments/$invoiceId': typeof ConnectPaymentsInvoiceIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/connect/payments'
+  fullPaths: '/' | '/connect/payments' | '/connect/payments/$invoiceId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/connect/payments'
-  id: '__root__' | '/' | '/connect/payments'
+  to: '/' | '/connect/payments' | '/connect/payments/$invoiceId'
+  id: '__root__' | '/' | '/connect/payments' | '/connect/payments/$invoiceId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  ConnectPaymentsRoute: typeof ConnectPaymentsRoute
+  ConnectPaymentsRoute: typeof ConnectPaymentsRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -65,12 +75,31 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConnectPaymentsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/connect/payments/$invoiceId': {
+      id: '/connect/payments/$invoiceId'
+      path: '/$invoiceId'
+      fullPath: '/connect/payments/$invoiceId'
+      preLoaderRoute: typeof ConnectPaymentsInvoiceIdRouteImport
+      parentRoute: typeof ConnectPaymentsRoute
+    }
   }
 }
 
+interface ConnectPaymentsRouteChildren {
+  ConnectPaymentsInvoiceIdRoute: typeof ConnectPaymentsInvoiceIdRoute
+}
+
+const ConnectPaymentsRouteChildren: ConnectPaymentsRouteChildren = {
+  ConnectPaymentsInvoiceIdRoute: ConnectPaymentsInvoiceIdRoute,
+}
+
+const ConnectPaymentsRouteWithChildren = ConnectPaymentsRoute._addFileChildren(
+  ConnectPaymentsRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  ConnectPaymentsRoute: ConnectPaymentsRoute,
+  ConnectPaymentsRoute: ConnectPaymentsRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
