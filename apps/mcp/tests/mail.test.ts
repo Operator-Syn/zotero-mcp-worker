@@ -3,6 +3,8 @@ import { EmailLogRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
 import { isMailAddress, MAIL_FROM, type MailEnv, type SendMailInput, sendMail } from '../src/mail';
+import { allowanceSpent } from '../src/mail-templates/allowance-spent';
+import { boostEnding } from '../src/mail-templates/boost-ending';
 import { keyAdded } from '../src/mail-templates/key-added';
 import { keyRemoved } from '../src/mail-templates/key-removed';
 import {
@@ -442,6 +444,118 @@ describe('the notice that the legal pages changed', () => {
   it('points at the two landing pages and nowhere else', () => {
     expect(POLICY_PAGES).toEqual(['https://eisora.syn-forge.com/privacy', 'https://eisora.syn-forge.com/terms']);
     expect(rendered.html.match(/word-break:break-all/g) ?? []).toHaveLength(2);
+  });
+});
+
+describe('the two notices that are also mailed (#138)', () => {
+  // `notice-mail.ts` holds the instant and spells it; these fixtures are what the template
+  // receives, which is words. The ISO form stays here as the thing that gets refused.
+  const RESET = '20 December 2026 at 00:00 UTC';
+  const ISO_RESET = '2026-12-20T00:00:00.000Z';
+  const spent = allowanceSpent.render({ resetAt: RESET });
+  const ending = boostEnding.render({ endsOn: '26 December 2026' });
+  const both = [
+    ['allowance-spent', allowanceSpent, spent],
+    ['boost-ending', boostEnding, ending],
+  ] as const;
+
+  it('are service messages that declare exactly their one var', () => {
+    expect(allowanceSpent.class).toBe('service');
+    expect(allowanceSpent.vars).toEqual(['resetAt']);
+    expect(boostEnding.class).toBe('service');
+    expect(boostEnding.vars).toEqual(['endsOn']);
+  });
+
+  it('are recognisable from the subject alone', () => {
+    expect(spent.subject).toBe('Your Eisora allowance for today is used up');
+    expect(ending.subject).toBe('Your Eisora donor boost is ending');
+  });
+
+  it('say the one fact each exists for, with the date as it was given', () => {
+    expect(spent.text).toContain(`Until ${RESET}, its calls to your library will be refused.`);
+    expect(spent.text).toContain('Nothing is wrong with your account or your Zotero key');
+    expect(ending.text).toContain(
+      'Your donor boost ends on 26 December 2026. After that, your limits return to the base rate.',
+    );
+    // The date is the fact; a countdown beside it would be a second way to be wrong.
+    expect(ending.text).not.toMatch(/\b(days?|hours?|tomorrow|today)\b/i);
+  });
+
+  it('obey the copy rules: no shout, no unsubscribe, no footer, no reply invitation, no offer, nothing remote', () => {
+    for (const [, , rendered] of both) {
+      for (const part of [rendered.subject, rendered.text, rendered.html.replace('<!doctype html>', '')]) {
+        expect(part).not.toContain('!');
+        expect(part).not.toMatch(
+          /unsubscribe|manage (your )?(email|preferences)|\breply\b|get in touch|write to us|donate again|upgrade/i,
+        );
+      }
+      expect(rendered.html).not.toMatch(/<img|<link|<script|url\(/i);
+      expect(rendered.html).not.toMatch(/<footer/i);
+      expect((rendered.html.match(new RegExp(`background-color:${marker}`, 'g')) ?? []).length).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('are written on the same paper, with every colour a palette hex', () => {
+    const allowed = new Set([paper, paperOld, desk, deskDeep, ink, inkSoft, redPen, marker, manila]);
+    for (const [, , rendered] of both) {
+      expect(rendered.html).toContain(`background-color:${paper}`);
+      expect(rendered.html).toContain(`background-color:${manila}`);
+      expect(rendered.html).toContain(`font-family:${serif}`);
+      const hexes = rendered.html.match(/#[0-9a-f]{6}\b/gi) ?? [];
+      expect(hexes.length).toBeGreaterThan(0);
+      for (const hex of hexes) expect(allowed.has(hex.toLowerCase()), hex).toBe(true);
+    }
+  });
+
+  it('carry the same words in the text part as in the HTML part, undecorated', () => {
+    for (const [, , rendered] of both) {
+      expect(rendered.text).not.toMatch(/<[a-z/]/i);
+      for (const sentence of rendered.text
+        .split('\n\n')
+        .map((line) => line.trim())
+        .filter(Boolean)) {
+        expect(rendered.html).toContain(escapeHtml(sentence));
+      }
+    }
+  });
+
+  it('refuse a var that is not what it says, so a bad call fails before anything is claimed', async () => {
+    expect(() => allowanceSpent.render({ resetAt: '' })).toThrow();
+    // The template refuses the machine form on purpose: a date it has to spell is a date the
+    // caller should have spelled, and a bare `2026-12-26` in a letter is the defect the
+    // token-created mail was corrected for.
+    expect(() => boostEnding.render({ endsOn: '' })).toThrow();
+    expect(() => boostEnding.render({ endsOn: '2026-12-26' })).toThrow();
+    expect(() => allowanceSpent.render({ resetAt: ISO_RESET })).toThrow();
+    await expect(
+      sendMail(db, SECRETS, {
+        tenantId: TENANT,
+        to: 'person@example.com',
+        template: 'boost-ending',
+        vars: { endsOn: '' },
+        idempotencyKey: 'notice:boost:86400000:1',
+      }),
+    ).resolves.toMatchObject({ status: 'failed', reason: 'config' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
+  });
+
+  it('are registered, and go out through the one entry point with their own subjects', async () => {
+    const sent = await sendMail(db, SECRETS, {
+      tenantId: TENANT,
+      to: 'person@example.com',
+      template: 'allowance-spent',
+      vars: { resetAt: RESET },
+      idempotencyKey: 'notice:usage:100:2026-12-19',
+    });
+    expect(sent).toMatchObject({ status: 'sent' });
+    const message = (
+      JSON.parse(String(((fetchMock.mock.calls[0]?.[1] ?? {}) as RequestInit).body)) as {
+        Messages: { Subject: string; TextPart: string }[];
+      }
+    ).Messages[0];
+    expect(message?.Subject).toBe(spent.subject);
+    expect(message?.TextPart).toBe(spent.text);
   });
 });
 
