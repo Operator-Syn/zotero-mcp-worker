@@ -58,6 +58,16 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122;
 }
 
+/*
+ * How far a floating control stands off the window's corner (issue #162). It was a flat 1rem, which read as a button
+ * glued to the frame and put it in the same corner as the browser's scrollbar; the gap grows with the window and
+ * shrinks on a narrow one. On :root because two rules need it — the donation button's placement, and the foot of the
+ * page reserving that corner so nothing is laid under the button.
+ */
+:root {
+  --donate-inset: clamp(1.5rem, 4vw, 3rem);
+}
+
 @theme {
   --font-serif: "Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
   --font-pen: "Reenie Beanie", "Segoe Print", "Bradley Hand", cursive;
@@ -487,11 +497,7 @@
    * for a visitor who asked for less, in the system block and in `data-motion="off"`, without hiding the panel.
    */
   .donate-fab {
-    /* How far the button stands off the corner (issue #162). It was a flat 1rem, which read as a button glued to
-       the frame and put it in the same corner as the browser's scrollbar; the gap now grows with the window and
-       shrinks on a narrow one. One value, because the widths below are derived from it: the gap cannot widen
-       without the panel following it inwards. */
-    --donate-inset: clamp(1.5rem, 4vw, 3rem);
+    /* The inset itself is `--donate-inset` on :root: the colophon reserves the corner from the same number. */
     position: fixed;
     z-index: 30;
     right: max(var(--donate-inset), env(safe-area-inset-right));
@@ -504,6 +510,18 @@
   }
   .donate-fab-button {
     background-color: var(--color-paper);
+  }
+  /*
+   * The foot of every page reserves the corner the donation button stands in (owner, 2026-12-22: "at the bottom most
+   * of the page the fab covers a setting fix this layout overlap"). The button is fixed to the window's bottom right,
+   * and the motion switch sits at the footer's right end, so on a page scrolled to its end the two occupied the same
+   * square and the button covered the switch's label. The reserve is the inset the button stands off, plus the
+   * button's own height and a gap: the footer's content now ends above the button instead of under it. It is on the
+   * footer rather than on the button so it holds for every page, including the ones with no donation button, where it
+   * is simply room at the foot.
+   */
+  .colophon {
+    padding-bottom: calc(max(var(--donate-inset), env(safe-area-inset-bottom)) + 4.5rem);
   }
   .donate-panel {
     width: min(24rem, calc(100vw - 2 * var(--donate-inset)));
