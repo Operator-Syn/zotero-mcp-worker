@@ -23,9 +23,9 @@ import {
   AuditRepository,
   allowedDashboardOrigin,
   BOOST_DURATION_DAYS,
+  DONATION_INVOICE_TTL_MS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
-  DONATION_INVOICE_TTL_MS,
   DONATION_RESUME_WINDOW_MS,
   DonationInvoiceRepository,
   dashboardPreflight,
@@ -898,12 +898,20 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
     const invoice = { tenantId: tenant.id, amount, email, invoiceNumber };
     let invoiceId: string;
     try {
-      invoiceId = await createInvoice(env, donationInvoice({ ...invoice, expiresAt: now + DONATION_INVOICE_TTL_MS }), token);
+      invoiceId = await createInvoice(
+        env,
+        donationInvoice({ ...invoice, expiresAt: now + DONATION_INVOICE_TTL_MS }),
+        token,
+      );
     } catch (error) {
       // The due date is a courtesy to the payer, and our own expiry still closes the invoice, so a refusal of
       // it must not stop a donation: log it and create the invoice without the date.
       if (!(error instanceof PayPalError) || (error.status !== 400 && error.status !== 422)) throw error;
-      console.error('donate: PayPal refused the due date, creating the invoice without it', error.status, error.debugId);
+      console.error(
+        'donate: PayPal refused the due date, creating the invoice without it',
+        error.status,
+        error.debugId,
+      );
       invoiceId = await createInvoice(env, donationInvoice(invoice), token);
     }
     await sendInvoice(env, invoiceId, token);
