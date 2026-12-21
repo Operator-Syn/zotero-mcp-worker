@@ -341,11 +341,30 @@ export const DONATION_INVOICE_SQL = {
   pending: `SELECT invoice_id, amount, created_at FROM donation_invoices
      WHERE tenant_id = ? AND status = 'pending' AND amount = ? AND created_at >= ?
      ORDER BY created_at DESC LIMIT 1`,
+  /**
+   * One tenant's own invoices, newest first. `?2` is the exclusive upper bound on `created_at` (the
+   * cursor; a number above any real instant starts at the top) and `?3` the row count. The tenant is
+   * the only filter that names a person, and it is a bound parameter the caller took from the session.
+   * No payer, funding source, address or fee is selected: the row holds none, and the list shows none.
+   */
+  listForTenant: `SELECT invoice_id, amount, currency, status, created_at, paid_at FROM donation_invoices
+     WHERE tenant_id = ?1 AND created_at < ?2
+     ORDER BY created_at DESC, invoice_id DESC LIMIT ?3`,
   /** `?1` the instant it cleared, `?2` the invoice. Moves a `pending` row at most once, status and `paid_at` together. */
   markPaid: "UPDATE donation_invoices SET status = 'paid', paid_at = ? WHERE invoice_id = ? AND status = 'pending'",
   /** `?1` the invoice. Only a row already `paid` moves, so a reversal never applies to an unpaid invoice. */
   markReversed: "UPDATE donation_invoices SET status = 'reversed' WHERE invoice_id = ? AND status = 'paid'",
 } as const;
+
+/** A row of the customer's own history, as stored: what they gave, when, and whether it cleared. */
+export interface DonationInvoiceRow {
+  invoiceId: string;
+  amount: string;
+  currency: string;
+  status: string;
+  createdAt: number;
+  paidAt: number | null;
+}
 
 export interface DonationInvoiceInput {
   invoiceId: string;
@@ -413,6 +432,33 @@ export class DonationInvoiceRepository {
   async markReversed(invoiceId: string): Promise<boolean> {
     const result = await this.markReversedStatement(invoiceId).run();
     return (result.meta.changes ?? 0) > 0;
+  }
+
+  /**
+   * The tenant's invoices newest first, strictly older than `before` when one is given. The cursor
+   * is a `created_at`, so two rows of one tenant created in the same millisecond at a page boundary
+   * would be read as one; an invoice is a PayPal round trip, so the case does not arise in practice.
+   */
+  async listForTenant(tenantId: string, before: number | null, limit: number): Promise<DonationInvoiceRow[]> {
+    const result = await this.db
+      .prepare(DONATION_INVOICE_SQL.listForTenant)
+      .bind(tenantId, before ?? Number.MAX_SAFE_INTEGER, limit)
+      .all<{
+        invoice_id: string;
+        amount: string;
+        currency: string;
+        status: string;
+        created_at: number;
+        paid_at: number | null;
+      }>();
+    return result.results.map((row) => ({
+      invoiceId: row.invoice_id,
+      amount: row.amount,
+      currency: row.currency,
+      status: row.status,
+      createdAt: row.created_at,
+      paidAt: row.paid_at,
+    }));
   }
 
   async pendingFor(tenantId: string, amount: string, since: number): Promise<PendingDonationInvoice | null> {

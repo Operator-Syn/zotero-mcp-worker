@@ -216,6 +216,43 @@ The boost is untouched by a reversal, so a `reversed` row still carries the thir
 Apply `0018` to the remote database by hand (`packages/core/docs/01-schema-and-migrations.md`); the
 deployed Worker must not run ahead of it, because its insert names the new column.
 
+## Reading the history: `GET /connect/payments` (#168)
+
+The customer's own list of donations, for the statement page. Same session as every Connect
+route: the tenant is the one `AUTH.validateConnectSession` names, and a `tenant` in the query is
+never read. It selects only what the row holds (invoice id, amount, currency, status, `created_at`,
+`paid_at`) and shapes it:
+
+```json
+{
+  "payments": [
+    {
+      "invoiceId": "INV2-...",
+      "amount": "10.00",
+      "currency": "USD",
+      "status": "paid",
+      "createdAt": 1766300000000,
+      "paidAt": 1766300060000,
+      "days": 30
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+- **Order and paging.** Newest first. `limit` defaults to 25 and is capped at 100; `before` is an
+  exclusive `createdAt`. `nextCursor` is the last row's `createdAt` as a string when an older row
+  exists, otherwise `null`; the route reads one row past the page to know. `createdAt` and `paidAt`
+  are epoch milliseconds, numbers. A cursor on `createdAt` alone cannot split two rows of one
+  tenant created in the same millisecond; an invoice is a PayPal round trip, so that does not arise.
+- **`days`.** `BOOST_DURATION_DAYS` for `paid` and for `reversed` (it was paid, and a reversal
+  shortens nothing), `0` for `pending` and `cancelled`.
+- **Who may read.** Any signed-in account, suspended or not: money is not a reason to hide the record.
+  Signed out is `401`; an account with no tenant, or a tenant with no invoices, is `200` with an empty
+  list.
+- **What it never carries.** No payer, funding source, address or fee, and no total. Summing money would
+  have to name a currency, and a running figure reads as a balance when a donation buys time.
+
 ## Idempotency
 
 `donation_events.event_id` is PayPal's `event.id` as the primary key.

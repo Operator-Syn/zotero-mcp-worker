@@ -1,5 +1,6 @@
 import {
   AdmissionRepository,
+  BOOST_DURATION_DAYS,
   BOOST_MULTIPLIER,
   decryptKey,
   FileLinksRepository,
@@ -545,6 +546,7 @@ describe('connect CORS: the dashboard origin only', () => {
       ['/connect/key', 'POST'],
       ['/connect/state', 'GET'],
       ['/connect/usage', 'GET'],
+      ['/connect/payments', 'GET'],
       ['/connect/disconnect', 'POST'],
       ['/connect/signout', 'POST'],
     ] as const) {
@@ -1409,5 +1411,266 @@ describe('/connect/state names a suspension, to its own session only (issue #111
     expect(mcp.status).toBe(401);
     expect(await mcp.text()).toBe(await unknown.text());
     expect((await invoke(connectRequest('/connect/key', LIVE_SESSION, 'GET'))).status).not.toBe(200);
+  });
+});
+
+describe('GET /connect/payments (issue #168)', () => {
+  interface Payment {
+    invoiceId: string;
+    amount: string;
+    currency: string;
+    status: string;
+    createdAt: number;
+    paidAt: number | null;
+    days: number;
+  }
+  interface Page {
+    payments: Payment[];
+    nextCursor: string | null;
+  }
+
+  async function accountOf(tenantId: string): Promise<number> {
+    const row = await db()
+      .prepare('SELECT account_id FROM tenants WHERE id = ?')
+      .bind(tenantId)
+      .first<{ account_id: number }>();
+    return Number(row?.account_id);
+  }
+
+  async function invoiceRow(
+    tenantId: string,
+    invoiceId: string,
+    createdAt: number,
+    status = 'pending',
+    amount = '5.00',
+  ): Promise<void> {
+    await db()
+      .prepare(
+        'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, status, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        invoiceId,
+        tenantId,
+        amount,
+        'USD',
+        createdAt,
+        status,
+        status === 'paid' || status === 'reversed' ? createdAt + 1000 : null,
+      )
+      .run();
+  }
+
+  async function read(accountId: number, query = ''): Promise<Response> {
+    return worker.fetch(connectRequest(`/connect/payments${query}`, LIVE_SESSION), envFor({ accountId }), CTX);
+  }
+
+  async function page(accountId: number, query = ''): Promise<Page> {
+    const response = await read(accountId, query);
+    expect(response.status).toBe(200);
+    return (await response.json()) as Page;
+  }
+
+  it('answers the contract shape, newest first, with no extra field on a row', async () => {
+    await seed(tenantA());
+    await invoiceRow('tenant-a', 'INV-OLD', 1_000, 'paid', '10.00');
+    await invoiceRow('tenant-a', 'INV-NEW', 2_000, 'pending', '1.25');
+    const response = await read(await accountOf('tenant-a'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const body = (await response.json()) as Page;
+    expect(Object.keys(body).sort()).toEqual(['nextCursor', 'payments']);
+    expect(body.nextCursor).toBeNull();
+    expect(body.payments).toEqual([
+      {
+        invoiceId: 'INV-NEW',
+        amount: '1.25',
+        currency: 'USD',
+        status: 'pending',
+        createdAt: 2_000,
+        paidAt: null,
+        days: 0,
+      },
+      {
+        invoiceId: 'INV-OLD',
+        amount: '10.00',
+        currency: 'USD',
+        status: 'paid',
+        createdAt: 1_000,
+        paidAt: 2_000,
+        days: BOOST_DURATION_DAYS,
+      },
+    ]);
+  });
+
+  it('never shows a second tenant’s rows, and ignores a tenant parameter in the query', async () => {
+    await seed(tenantA());
+    await seed(tenantB());
+    await invoiceRow('tenant-a', 'INV-A', 1_000);
+    await invoiceRow('tenant-b', 'INV-B', 2_000, 'paid');
+
+    const own = await page(await accountOf('tenant-a'));
+    expect(own.payments.map((p) => p.invoiceId)).toEqual(['INV-A']);
+
+    for (const query of ['?tenant=tenant-b', '?tenantId=tenant-b&tenant=tenant-b', '?account=tenant-b']) {
+      const named = await page(await accountOf('tenant-a'), query);
+      expect(
+        named.payments.map((p) => p.invoiceId),
+        query,
+      ).toEqual(['INV-A']);
+    }
+    const other = await page(await accountOf('tenant-b'));
+    expect(other.payments.map((p) => p.invoiceId)).toEqual(['INV-B']);
+  });
+
+  it('401 with no cookie, without asking AUTH, and 401 for a session AUTH does not know', async () => {
+    const asked: string[] = [];
+    const noCookie = await worker.fetch(
+      connectRequest('/connect/payments', null),
+      envFor(null, (id) => asked.push(id)),
+      CTX,
+    );
+    expect(noCookie.status).toBe(401);
+    expect(await noCookie.json()).toEqual({ error: 'Sign in to continue.' });
+    expect(asked).toEqual([]);
+
+    const unknown = await worker.fetch(connectRequest('/connect/payments', LIVE_SESSION), envFor(null), CTX);
+    expect(unknown.status).toBe(401);
+    expect(await unknown.json()).toEqual({ error: 'Sign in to continue.' });
+  });
+
+  it('pages every row exactly once with the cursor, and the last page has no cursor', async () => {
+    await seed(tenantA());
+    for (let i = 1; i <= 7; i++) await invoiceRow('tenant-a', `INV-${i}`, i * 1_000);
+    const accountId = await accountOf('tenant-a');
+
+    const seen: string[] = [];
+    let query = '?limit=3';
+    const sizes: number[] = [];
+    for (let guard = 0; guard < 10; guard++) {
+      const result = await page(accountId, query);
+      sizes.push(result.payments.length);
+      seen.push(...result.payments.map((p) => p.invoiceId));
+      if (result.nextCursor === null) break;
+      expect(result.nextCursor).toBe(String(result.payments.at(-1)?.createdAt));
+      query = `?limit=3&before=${result.nextCursor}`;
+    }
+    expect(sizes).toEqual([3, 3, 1]);
+    expect(seen).toEqual(['INV-7', 'INV-6', 'INV-5', 'INV-4', 'INV-3', 'INV-2', 'INV-1']);
+  });
+
+  it('a page that ends exactly at the last row has no cursor', async () => {
+    await seed(tenantA());
+    for (let i = 1; i <= 3; i++) await invoiceRow('tenant-a', `INV-${i}`, i * 1_000);
+    const result = await page(await accountOf('tenant-a'), '?limit=3');
+    expect(result.payments).toHaveLength(3);
+    expect(result.nextCursor).toBeNull();
+  });
+
+  it('defaults to 25 rows, caps limit at 100, and refuses a malformed limit or cursor', async () => {
+    await seed(tenantA());
+    const accountId = await accountOf('tenant-a');
+    await db().batch(
+      Array.from({ length: 120 }, (_, i) =>
+        db()
+          .prepare(
+            "INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at) VALUES (?, 'tenant-a', '1.25', 'USD', ?)",
+          )
+          .bind(`INV-${i}`, 10_000 + i),
+      ),
+    );
+
+    expect((await page(accountId)).payments).toHaveLength(25);
+    expect((await page(accountId, '?limit=500')).payments).toHaveLength(100);
+    expect((await page(accountId, '?limit=1')).payments).toHaveLength(1);
+    for (const bad of [
+      '?limit=0',
+      '?limit=-1',
+      '?limit=abc',
+      '?limit=2.5',
+      '?before=abc',
+      '?before=-5',
+      '?before=1e3',
+    ]) {
+      const response = await read(accountId, bad);
+      expect(response.status, bad).toBe(400);
+    }
+  });
+
+  it('carries the days a row bought: paid and reversed the boost length, pending and cancelled none', async () => {
+    await seed(tenantA());
+    await invoiceRow('tenant-a', 'INV-P', 4_000, 'paid');
+    await invoiceRow('tenant-a', 'INV-R', 3_000, 'reversed');
+    await invoiceRow('tenant-a', 'INV-W', 2_000, 'pending');
+    await invoiceRow('tenant-a', 'INV-C', 1_000, 'cancelled');
+
+    const rows = (await page(await accountOf('tenant-a'))).payments;
+    expect(rows.map((p) => [p.invoiceId, p.status, p.days])).toEqual([
+      ['INV-P', 'paid', BOOST_DURATION_DAYS],
+      ['INV-R', 'reversed', BOOST_DURATION_DAYS],
+      ['INV-W', 'pending', 0],
+      ['INV-C', 'cancelled', 0],
+    ]);
+    expect(BOOST_DURATION_DAYS).toBe(30);
+  });
+
+  it('answers 200 with an empty list for a tenant with no invoices, and for an account with no tenant', async () => {
+    await seed(tenantA());
+    expect(await page(await accountOf('tenant-a'))).toEqual({ payments: [], nextCursor: null });
+
+    const created = await new TenantsRepository(db()).createAccount({
+      authIssuer: 'https://accounts.google.com',
+      authSubject: 'no-tenant-yet',
+    });
+    expect(await page(created.id)).toEqual({ payments: [], nextCursor: null });
+  });
+
+  it('a suspended tenant still reads its own history', async () => {
+    await seed(tenantA({ status: 'suspended' }));
+    await invoiceRow('tenant-a', 'INV-S', 1_000, 'paid');
+    const result = await page(await accountOf('tenant-a'));
+    expect(result.payments.map((p) => p.invoiceId)).toEqual(['INV-S']);
+  });
+
+  it('answers no payer, funding, address, fee or total, and charges nothing', async () => {
+    await seed(tenantA());
+    await invoiceRow('tenant-a', 'INV-X', 1_000, 'paid');
+    const accountId = await accountOf('tenant-a');
+    const before = await db().prepare('SELECT COUNT(*) AS n FROM usage_daily').first<{ n: number }>();
+
+    const text = await (await read(accountId)).text();
+
+    expect(text).not.toMatch(/payer|email|address|fee|funding|total|sum|balance/i);
+    const after = await db().prepare('SELECT COUNT(*) AS n FROM usage_daily').first<{ n: number }>();
+    expect(after?.n).toBe(before?.n);
+  });
+
+  it('only GET: a POST is 405', async () => {
+    const response = await worker.fetch(
+      connectRequest('/connect/payments', LIVE_SESSION, 'POST'),
+      envFor({ accountId: 1 }),
+      CTX,
+    );
+    expect(response.status).toBe(405);
+    expect(response.headers.get('allow')).toBe('GET');
+  });
+
+  it('answers the dashboard with its CORS headers and a foreign origin with 403', async () => {
+    await seed(tenantA());
+    const accountId = await accountOf('tenant-a');
+    const dashboard = new Request(new URL('/connect/payments', RESOURCE), {
+      headers: { cookie: `connect_session=${LIVE_SESSION}`, origin: DASHBOARD },
+    });
+    const ok = await worker.fetch(dashboard, envFor({ accountId }), CTX);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('access-control-allow-origin')).toBe(DASHBOARD);
+    expect(ok.headers.get('access-control-allow-credentials')).toBe('true');
+
+    const foreign = new Request(new URL('/connect/payments', RESOURCE), {
+      headers: { cookie: `connect_session=${LIVE_SESSION}`, origin: 'https://evil.example' },
+    });
+    const refused = await worker.fetch(foreign, envFor({ accountId }), CTX);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('access-control-allow-origin')).toBeNull();
   });
 });
