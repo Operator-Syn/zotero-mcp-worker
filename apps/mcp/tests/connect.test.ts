@@ -1612,7 +1612,7 @@ describe('GET /connect/payments (issue #168)', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     const body = (await response.json()) as Page;
-    expect(Object.keys(body).sort()).toEqual(['nextCursor', 'payments']);
+    expect(Object.keys(body).sort()).toEqual(['account', 'nextCursor', 'payments']);
     expect(body.nextCursor).toBeNull();
     expect(body.payments).toEqual([
       {
@@ -1749,13 +1749,17 @@ describe('GET /connect/payments (issue #168)', () => {
 
   it('answers 200 with an empty list for a tenant with no invoices, and for an account with no tenant', async () => {
     await seed(tenantA());
-    expect(await page(await accountOf('tenant-a'))).toEqual({ payments: [], nextCursor: null });
+    expect(await page(await accountOf('tenant-a'))).toEqual({
+      account: { email: null },
+      payments: [],
+      nextCursor: null,
+    });
 
     const created = await new TenantsRepository(db()).createAccount({
       authIssuer: 'https://accounts.google.com',
       authSubject: 'no-tenant-yet',
     });
-    expect(await page(created.id)).toEqual({ payments: [], nextCursor: null });
+    expect(await page(created.id)).toEqual({ account: { email: null }, payments: [], nextCursor: null });
   });
 
   it('a suspended tenant still reads its own history', async () => {
@@ -1771,11 +1775,36 @@ describe('GET /connect/payments (issue #168)', () => {
     const accountId = await accountOf('tenant-a');
     const before = await db().prepare('SELECT COUNT(*) AS n FROM usage_daily').first<{ n: number }>();
 
-    const text = await (await read(accountId)).text();
+    const response = await read(accountId);
+    const text = await response.clone().text();
+    const body = (await response.json()) as { account: { email: string | null }; payments: Record<string, unknown>[] };
 
-    expect(text).not.toMatch(/payer|email|address|fee|funding|total|sum|balance/i);
+    // The answer may name the account once, at the top: that is whose statement this
+    // is. A row still carries none of it, which is what this test is for.
+    expect(body.payments).toHaveLength(1);
+    const row = JSON.stringify(body.payments[0]);
+    expect(row).not.toMatch(/payer|email|address|fee|funding|total|sum|balance/i);
+    expect(text).not.toMatch(/payer|funding|address|fee|total|sum|balance/i);
     const after = await db().prepare('SELECT COUNT(*) AS n FROM usage_daily').first<{ n: number }>();
     expect(after?.n).toBe(before?.n);
+  });
+
+  it('names the statement’s own account, and no other', async () => {
+    await seed(tenantA());
+    await seed(tenantB());
+    await invoiceRow('tenant-a', 'INV-A', 1_000, 'paid');
+    const mine = await accountOf('tenant-a');
+    const other = await accountOf('tenant-b');
+    await db().prepare('UPDATE accounts SET email = ? WHERE id = ?').bind('payer@example.com', mine).run();
+    await db().prepare('UPDATE accounts SET email = ? WHERE id = ?').bind('stranger@example.com', other).run();
+
+    const response = await read(mine);
+    const body = (await response.json()) as { account: { email: string | null } };
+    expect(body.account).toEqual({ email: 'payer@example.com' });
+
+    const theirs = await (await read(other)).text();
+    expect(theirs).toContain('stranger@example.com');
+    expect(theirs).not.toContain('payer@example.com');
   });
 
   it('only GET: a POST is 405', async () => {
