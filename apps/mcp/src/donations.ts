@@ -21,10 +21,12 @@
 import {
   type AuditAction,
   AuditRepository,
+  DonationInvoiceRepository,
   type DonationOutcome,
   DonationRepository,
   invoiceAmount,
   invoiceFromEvent,
+  invoiceIdOf,
   invoiceTenantId,
   isFullyPaid,
   TenantsRepository,
@@ -211,7 +213,14 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
     } else if (resource === null || !isFullyPaid(resource)) {
       await recordOutcome(donations, eventId, 'refused:not_fully_paid');
     } else {
-      await new TenantsRepository(env.DB).recordBoost(tenant.id, new Date(receivedAt));
+      // One batch, so the grant and the invoice's state cannot disagree. A delivery that
+      // names no invoice id (or one this service never sent) still grants: the UPDATE
+      // just matches nothing.
+      const grant = new TenantsRepository(env.DB).boostStatement(tenant.id, new Date(receivedAt));
+      const invoiceId = invoiceIdOf(resource);
+      await env.DB.batch(
+        invoiceId === null ? [grant] : [grant, new DonationInvoiceRepository(env.DB).markPaidStatement(invoiceId)],
+      );
       await auditDonation(env, tenant.id, 'donation_received', eventId, amount, receivedAt);
       await recordOutcome(donations, eventId, 'granted');
     }
