@@ -503,10 +503,7 @@ export class DonationInvoiceRepository {
    * returned: a paid, reversed or cancelled row is never a candidate for the sweep.
    */
   async expired(now: number, limit: number): Promise<{ invoiceId: string }[]> {
-    const result = await this.db
-      .prepare(DONATION_INVOICE_SQL.expired)
-      .bind(now, limit)
-      .all<{ invoice_id: string }>();
+    const result = await this.db.prepare(DONATION_INVOICE_SQL.expired).bind(now, limit).all<{ invoice_id: string }>();
     return result.results.map((row) => ({ invoiceId: row.invoice_id }));
   }
 
