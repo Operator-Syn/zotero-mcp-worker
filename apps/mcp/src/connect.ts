@@ -25,6 +25,7 @@ import {
   BOOST_DURATION_DAYS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
+  DONATION_INVOICE_TTL_MS,
   DONATION_RESUME_WINDOW_MS,
   DonationInvoiceRepository,
   dashboardPreflight,
@@ -882,7 +883,7 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
   try {
     // Resume before create: the invoice already sent is the one intent. Its row
     // is only ever written after a confirmed send, so it is safe to hand back.
-    const pending = await invoices.pendingFor(tenant.id, amount, now - DONATION_RESUME_WINDOW_MS);
+    const pending = await invoices.pendingFor(tenant.id, amount, now - DONATION_RESUME_WINDOW_MS, now);
     if (pending !== null) {
       const payUrl = recipientViewUrl(await readInvoice(env, pending.invoiceId));
       if (payUrl === null) {
@@ -894,8 +895,17 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
 
     const token = await accessToken(env);
     const invoiceNumber = `EISORA-${now.toString(36)}-${hex(crypto.getRandomValues(new Uint8Array(4)))}`;
-    const payload = donationInvoice({ tenantId: tenant.id, amount, email, invoiceNumber });
-    const invoiceId = await createInvoice(env, payload, token);
+    const invoice = { tenantId: tenant.id, amount, email, invoiceNumber };
+    let invoiceId: string;
+    try {
+      invoiceId = await createInvoice(env, donationInvoice({ ...invoice, expiresAt: now + DONATION_INVOICE_TTL_MS }), token);
+    } catch (error) {
+      // The due date is a courtesy to the payer, and our own expiry still closes the invoice, so a refusal of
+      // it must not stop a donation: log it and create the invoice without the date.
+      if (!(error instanceof PayPalError) || (error.status !== 400 && error.status !== 422)) throw error;
+      console.error('donate: PayPal refused the due date, creating the invoice without it', error.status, error.debugId);
+      invoiceId = await createInvoice(env, donationInvoice(invoice), token);
+    }
     await sendInvoice(env, invoiceId, token);
 
     // The invoice is sent before it is recorded: a crash between the two leaves
