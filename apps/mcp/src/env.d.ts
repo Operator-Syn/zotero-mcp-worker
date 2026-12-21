@@ -40,6 +40,15 @@ interface Env {
    */
   MAILJET_API_KEY: string;
   MAILJET_SECRET_KEY: string;
+  /**
+   * The shared secret the landing deploy presents to `/notices/policy`. Not a
+   * customer credential and not a tenant: it authorises one request that tells
+   * connected customers the legal pages changed, and the per-tenant claim bounds
+   * it to one notice per customer per published day. Set with
+   * `wrangler secret put POLICY_NOTICE_TOKEN`, and the same value is the
+   * `landing-production` secret of that name.
+   */
+  POLICY_NOTICE_TOKEN: string;
 }
 
 /**
