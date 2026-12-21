@@ -104,7 +104,7 @@ export function ReceiptPage({ api, invoiceId, signInHref }: ReceiptPageProps) {
 }
 
 function Document({ receipt }: { readonly receipt: Extract<ReceiptResult, { kind: 'found' }>['receipt'] }) {
-  const ROW = 'receipt-row grid grid-cols-1 gap-x-8 gap-y-1 border-b border-ink/30 py-3 sm:grid-cols-[9rem_1fr]';
+  const ROW = 'receipt-row grid grid-cols-1 items-baseline gap-x-8 gap-y-1 border-b border-ink/30 py-3 sm:grid-cols-[9rem_1fr]';
   const LABEL = 'receipt-label text-[0.95rem] text-ink-soft';
   return (
     <article aria-labelledby="receipt-title" className="receipt-doc">
