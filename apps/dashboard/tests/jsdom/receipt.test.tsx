@@ -35,7 +35,7 @@ function body(overrides: Record<string, unknown> = {}) {
 }
 
 function receipt(answer: Response) {
-  const stub = vi.fn(async () => answer);
+  const stub = vi.fn(async (_input: RequestInfo | URL) => answer);
   return { api: createConnectApi(MCP, stub as unknown as typeof fetch), stub };
 }
 
