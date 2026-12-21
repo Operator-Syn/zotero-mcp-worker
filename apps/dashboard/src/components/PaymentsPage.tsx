@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { ConnectApi, Payment } from '~/lib/api';
-import { paymentDate, paymentStatusSentence } from '~/lib/payments';
+import { hasReceipt, paymentDate, paymentStatusSentence, receiptPath } from '~/lib/payments';
 import { Colophon } from './Colophon';
 import { Masthead } from './Masthead';
 import { SquiggleMark } from './marks';
@@ -244,6 +244,13 @@ function Statement({
               <span>{paymentStatusSentence(payment.status)}</span>
               <span>{plural(payment.days, 'day')}</span>
             </p>
+            {hasReceipt(payment.status) && (
+              <p className="mt-1 text-[0.95rem]">
+                <a href={receiptPath(payment.invoiceId)} className={LINK}>
+                  Receipt
+                </a>
+              </p>
+            )}
           </li>
         ))}
       </ul>
