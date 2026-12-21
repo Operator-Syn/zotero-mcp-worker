@@ -195,6 +195,12 @@ export function invoiceAmount(invoiceResource: unknown): string | null {
  */
 export const TENANT_REFERENCE_PREFIX = 'eisora-tenant:';
 
+/** PayPal's id for the invoice an event carries, or null when it names none. */
+export function invoiceIdOf(invoiceResource: unknown): string | null {
+  const id = asRecord(invoiceResource)?.id;
+  return typeof id === 'string' && id !== '' ? id : null;
+}
+
 /** The tenant named by the invoice that paid, or null when the invoice names none. */
 export function invoiceTenantId(invoiceResource: unknown): string | null {
   const resource = asRecord(invoiceResource);
@@ -328,6 +334,8 @@ export const DONATION_INVOICE_SQL = {
   pending: `SELECT invoice_id, amount, created_at FROM donation_invoices
      WHERE tenant_id = ? AND status = 'pending' AND amount = ? AND created_at >= ?
      ORDER BY created_at DESC LIMIT 1`,
+  /** `?1` the new status, `?2` the invoice, `?3` the status it must still have. Moves a row at most once. */
+  markPaid: 'UPDATE donation_invoices SET status = ? WHERE invoice_id = ? AND status = ?',
 } as const;
 
 export interface DonationInvoiceInput {
@@ -351,8 +359,9 @@ export interface PendingDonationInvoice {
  *
  * `record` is called once, after the send is confirmed, and a duplicate id is a
  * conflict rather than a second row. `pendingFor` is the resume lookup: pending,
- * the same amount, inside the window. Nothing here marks an invoice paid; that
- * is the webhook's later slice, so this table has exactly one writer today.
+ * the same amount, inside the window. `markPaid` is the one transition: the paid
+ * delivery moves `pending` to `paid`, so `pending` means unpaid and a paid
+ * invoice is never offered back (#164).
  */
 export class DonationInvoiceRepository {
   constructor(private readonly db: D1Database) {}
@@ -362,6 +371,21 @@ export class DonationInvoiceRepository {
       .prepare(DONATION_INVOICE_SQL.insert)
       .bind(invoice.invoiceId, invoice.tenantId, invoice.amount, invoice.createdAt)
       .run();
+  }
+
+  /**
+   * The statement that marks an invoice paid, unrun, so the caller can put it in the
+   * same `db.batch` as the grant. It matches only a row still `pending`: a replay, an
+   * unknown id or a `cancelled` invoice changes nothing. No clock: marking needs no time.
+   */
+  markPaidStatement(invoiceId: string): D1PreparedStatement {
+    return this.db.prepare(DONATION_INVOICE_SQL.markPaid).bind('paid', invoiceId, 'pending');
+  }
+
+  /** Mark one invoice paid. True when a pending row moved, false when there was nothing to move. */
+  async markPaid(invoiceId: string): Promise<boolean> {
+    const result = await this.markPaidStatement(invoiceId).run();
+    return (result.meta.changes ?? 0) > 0;
   }
 
   async pendingFor(tenantId: string, amount: string, since: number): Promise<PendingDonationInvoice | null> {
