@@ -113,6 +113,8 @@ describe('what the client makes of the answers', () => {
     expect(result).toEqual({
       kind: 'connected',
       account: {
+        // Absent from this answer, so the page shows no name rather than a guess.
+        email: null,
         zoteroUserId: '12345',
         permissions: PERMISSIONS,
         libraries: [
@@ -122,6 +124,37 @@ describe('what the client makes of the answers', () => {
         error: null,
       },
     });
+  });
+
+  it('reads the signed-in address out of the state, and keeps it out of every other field', async () => {
+    const { api } = clientAnswering(() =>
+      Response.json({
+        account: { email: 'reader@example.com' },
+        connected: true,
+        zoteroUserId: '12345',
+        permissions: PERMISSIONS,
+        libraries: [],
+      }),
+    );
+    const result = await api.state();
+    expect(result.kind).toBe('connected');
+    expect(result.kind === 'connected' ? result.account.email : 'unreached').toBe('reader@example.com');
+  });
+
+  it('answers a state with no account or an empty address as no name at all', async () => {
+    for (const account of [undefined, null, {}, { email: null }, { email: '' }, { email: 7 }]) {
+      const { api } = clientAnswering(() =>
+        Response.json({
+          ...(account === undefined ? {} : { account }),
+          connected: true,
+          zoteroUserId: '1',
+          permissions: PERMISSIONS,
+          libraries: [],
+        }),
+      );
+      const result = await api.state();
+      expect(result.kind === 'connected' ? result.account.email : 'unreached', JSON.stringify(account)).toBeNull();
+    }
   });
 
   it('keeps the server’s own words when it stores a key it cannot use', async () => {

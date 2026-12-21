@@ -1443,6 +1443,9 @@ describe('/connect/state names a suspension, to its own session only (issue #111
     const response = await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), envFor({ accountId }), CTX);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
+      // Whose account is paused, which matters as much here as on the connected
+      // page: a person who sees "paused" still needs to know it is theirs.
+      account: { email: null },
       connected: true,
       suspended: true,
       suspendedAt: '2026-12-21T02:11:00.000Z',
@@ -1451,6 +1454,30 @@ describe('/connect/state names a suspension, to its own session only (issue #111
       libraries: [],
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('names the signed-in address, and never another account\u2019s', async () => {
+    const accountId = await suspendedAccount(tenantA({ status: 'suspended' }));
+    const other = await suspendedAccount(tenantB({ status: 'suspended' }), { at: null, reason: null });
+    await db().prepare('UPDATE accounts SET email = ? WHERE id = ?').bind('mine@example.com', accountId).run();
+    await db().prepare('UPDATE accounts SET email = ? WHERE id = ?').bind('theirs@example.com', other).run();
+
+    const mine = await worker.fetch(connectRequest('/connect/state', LIVE_SESSION), envFor({ accountId }), CTX);
+    const mineBody = (await mine.json()) as { account?: unknown };
+    expect(mineBody.account).toEqual({ email: 'mine@example.com' });
+
+    // The other account's session answers its own address. Nothing in either
+    // response carries the other one: the address is read by the session's own id.
+    // `envFor` is what binds a session to an account in this suite, so the other
+    // account simply gets its own binding; the request shape does not decide it.
+    const theirs = await worker.fetch(
+      connectRequest('/connect/state', LIVE_SESSION),
+      envFor({ accountId: other }),
+      CTX,
+    );
+    const body = JSON.stringify(await theirs.json());
+    expect(JSON.parse(body).account).toEqual({ email: 'theirs@example.com' });
+    expect(body).not.toContain('mine@example.com');
   });
 
   it('gives a blank or missing note the default sentence, and a missing instant null', async () => {

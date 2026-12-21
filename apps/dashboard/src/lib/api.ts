@@ -40,6 +40,12 @@ export interface Library {
 }
 
 export interface Account {
+  /**
+   * The address Google signed this person in with, so the page can say whose
+   * account it is showing. Null when the account carries no address; the page then
+   * says nothing rather than guessing.
+   */
+  readonly email: string | null;
   readonly zoteroUserId: string;
   /** Null when the server could not read the stored key: `error` then says why. */
   readonly permissions: Permissions | null;
@@ -54,7 +60,12 @@ export type StateResult =
   | { readonly kind: 'no-key' }
   | { readonly kind: 'connected'; readonly account: Account }
   /** The operator paused this account. `reason` is the server's own sentence; `suspendedAt` is an ISO instant or null. */
-  | { readonly kind: 'suspended'; readonly reason: string; readonly suspendedAt: string | null }
+  | {
+      readonly kind: 'suspended';
+      readonly reason: string;
+      readonly suspendedAt: string | null;
+      readonly email: string | null;
+    }
   | { readonly kind: 'failed'; readonly message: string };
 
 export type SubmitResult =
@@ -370,6 +381,17 @@ function parseTokenList(body: unknown): TokenListResult {
  * `admitted` is not read: the beta is open, so no server sends it and no answer here may be narrowed by it. A server
  * that still sends `admitted: false` is one this page has outlived, and its own refusal would carry the reason.
  */
+/**
+ * The address the server reports for the signed-in account, or null. Absent on an
+ * older Worker, which is why this never fails the parse: a page that has outlived
+ * its server should lose a line, not the whole view.
+ */
+function signedInEmail(body: unknown): string | null {
+  if (!isRecord(body) || !isRecord(body.account)) return null;
+  const email = body.account.email;
+  return typeof email === 'string' && email !== '' ? email : null;
+}
+
 function parseState(body: unknown): StateResult {
   if (!isRecord(body) || typeof body.connected !== 'boolean') return { kind: 'failed', message: UNREADABLE };
   if (body.suspended === true) {
@@ -378,6 +400,7 @@ function parseState(body: unknown): StateResult {
       kind: 'suspended',
       reason: body.reason,
       suspendedAt: typeof body.suspendedAt === 'string' ? body.suspendedAt : null,
+      email: signedInEmail(body),
     };
   }
   if (!body.connected) return { kind: 'no-key' };
@@ -385,6 +408,7 @@ function parseState(body: unknown): StateResult {
   return {
     kind: 'connected',
     account: {
+      email: signedInEmail(body),
       zoteroUserId: body.zoteroUserId,
       permissions: parsePermissions(body.permissions),
       libraries: parseLibraries(body.libraries),

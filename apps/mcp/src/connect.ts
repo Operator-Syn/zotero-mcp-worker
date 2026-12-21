@@ -401,6 +401,16 @@ async function tenantForAccount(db: D1Database, accountId: number): Promise<Tena
 }
 
 /** The suspension note, read by account so a session can only ever see its own tenant's. */
+/**
+ * The address Google gave us for this account, or null when it gave none. Read by
+ * the session's own id: which account a page is showing is a fact the person needs
+ * before the key matters, and "signed in as somebody else" is the mistake it
+ * prevents.
+ */
+const SIGNED_IN_EMAIL = `
+  SELECT email FROM accounts WHERE id = ?
+`;
+
 const SUSPENSION_BY_ACCOUNT = `
   SELECT status, suspended_at, suspended_reason FROM tenants
   WHERE id = (${TENANT_ID_BY_ACCOUNT})
@@ -614,6 +624,11 @@ async function handleState(request: Request, env: Env): Promise<Response> {
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  // One read, before any branch: the suspended answer needs it as much as the
+  // connected one, because a paused account still belongs to somebody. Never taken
+  // from the request; only the session decides whose address this is.
+  const signedIn = await env.DB.prepare(SIGNED_IN_EMAIL).bind(accountId).first<{ email: string | null }>();
+  const account = { email: signedIn?.email ?? null };
 
   // The one route that names a suspension, and only to the session's own
   // account. It returns before the credential is read or decrypted: a suspended
@@ -625,6 +640,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   if (suspension !== null && suspension.status === 'suspended') {
     const note = suspension.suspended_reason?.trim() ?? '';
     return json({
+      account,
       connected: true,
       suspended: true,
       suspendedAt: suspension.suspended_at === null ? null : new Date(suspension.suspended_at).toISOString(),
@@ -638,11 +654,11 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   // page to render, and a field that is always true is a field that will lie
   // when the beta closes again.
   const tenant = await tenantForAccount(env.DB, accountId);
-  if (tenant === null) return json({ connected: false, permissions: null, libraries: [] });
+  if (tenant === null) return json({ account, connected: false, permissions: null, libraries: [] });
 
   const repository = new TenantsRepository(env.DB);
   const credential = await repository.getActiveCredential(tenant.id);
-  if (credential === null) return json({ connected: false, permissions: null, libraries: [] });
+  if (credential === null) return json({ account, connected: false, permissions: null, libraries: [] });
 
   // The warning is read, not re-derived from Zotero: the grants were recorded
   // when the key was accepted, so a reload repeats the same alarm.
@@ -665,6 +681,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   });
   if (!decrypted.ok) {
     return json({
+      account,
       connected: true,
       zoteroUserId: credential.zoteroUserId,
       permissions: storedSummary,
@@ -677,6 +694,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   if (!lookup.ok) {
     if (lookup.kind === 'rejected') {
       return json({
+        account,
         connected: true,
         zoteroUserId: credential.zoteroUserId,
         permissions: storedSummary,
@@ -697,6 +715,7 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   if (groups === null) return json({ error: 'Zotero did not answer. Try again.' }, 502);
 
   return json({
+    account,
     connected: true,
     zoteroUserId: lookup.userID,
     permissions: storedSummary ?? summarizePermissions(lookup.permissions),

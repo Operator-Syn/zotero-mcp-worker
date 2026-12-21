@@ -36,7 +36,7 @@ type View =
   | { readonly phase: 'unavailable'; readonly message: string }
   | { readonly phase: 'signed-out'; readonly message: string | null }
   | { readonly phase: 'no-key'; readonly form: FormStatus }
-  | { readonly phase: 'suspended'; readonly reason: string }
+  | { readonly phase: 'suspended'; readonly reason: string; readonly email: string | null }
   | { readonly phase: 'connected'; readonly account: Account; readonly disconnect: DisconnectStatus };
 
 const IDLE_FORM: FormStatus = { status: 'idle' };
@@ -58,7 +58,7 @@ function viewFor(result: StateResult): View {
     case 'connected':
       return { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT };
     case 'suspended':
-      return { phase: 'suspended', reason: result.reason };
+      return { phase: 'suspended', reason: result.reason, email: result.email };
     case 'failed':
       return { phase: 'unavailable', message: result.message };
   }
@@ -124,6 +124,10 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
         setView({
           phase: 'connected',
           account: {
+            // No name on this path: the submit answer carries the key's verdict and
+            // not the account, and the state call that would have supplied the
+            // address did not come back connected. A blank line beats a wrong one.
+            email: null,
             zoteroUserId: result.zoteroUserId,
             permissions: result.permissions,
             libraries: null,
@@ -168,9 +172,13 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
     setView({ phase: 'signed-out', message: null });
   }
 
+  // Whose account this page is showing, on every phase that has one. The signed-out
+  // phase deliberately has none: nobody is signed in, so there is nothing to name.
+  const signedInAs = view.phase === 'connected' ? view.account.email : view.phase === 'suspended' ? view.email : null;
+
   return (
     <div className="flex min-h-dvh flex-col">
-      <Masthead />
+      <Masthead email={signedInAs} />
       <main className="mx-auto w-full max-w-[44rem] flex-1 px-5 py-14 lg:py-20">
         <Sheet className="[--tilt:-0.5deg] px-6 pb-10 pt-10 sm:px-10" tape={['top-left', 'bottom-right']}>
           {/* A new phase is a new element, so each one arrives with the same short rise. */}
