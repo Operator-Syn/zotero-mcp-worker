@@ -260,7 +260,7 @@
     line-height: 1;
     color: var(--color-red-pen);
     border: 3px solid currentColor;
-    border-radius: 62% 38% 54% 46% / 52% 58% 42% 48%;
+    border-radius: 1.9rem 1.5rem 1.7rem 1.6rem / 1.3rem 1.5rem 1.2rem 1.4rem;
     background: transparent;
     rotate: var(--ring-tilt, -2deg);
     transition:
@@ -274,7 +274,7 @@
     position: absolute;
     inset: -7px -9px -5px -6px;
     border: 2px solid currentColor;
-    border-radius: 46% 54% 40% 60% / 58% 44% 56% 42%;
+    border-radius: 1.7rem 1.4rem 1.6rem 1.5rem / 1.2rem 1.4rem 1.1rem 1.3rem;
     opacity: 0.55;
     rotate: 3deg;
     pointer-events: none;
@@ -306,6 +306,12 @@
   .pen-button-small {
     font-size: 1.5rem;
     padding: 0.2rem 1rem 0.35rem;
+    /* The ring's radii are percentages of the box, so a long, short label scales them into a lens that
+       curves inward through the words. A small button sizes its radii for its own height instead. */
+    border-radius: 1.5rem 1.1rem 1.3rem 1.2rem / 0.9rem 1.1rem 0.8rem 1rem;
+  }
+  .pen-button-small::after {
+    border-radius: 1.3rem 1rem 1.2rem 1.1rem / 0.8rem 1rem 0.7rem 0.9rem;
   }
   /* The daily meter: a native <progress>, so the fill is the element's own value and no inline style is needed. */
   .meter {
