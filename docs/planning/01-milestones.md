@@ -389,8 +389,12 @@ they land, are money too and belong in the same list.
 - **Days come from `BOOST_DURATION_DAYS`,** never a literal, so the statement and `recordBoost` cannot
   disagree about what a donation bought.
 - **No library contents.** Money and days. A statement is not a second copy of the customer's data.
-- **A refund is recorded, and it shortens nothing** (M6). The statement says so in words rather than
-  leaving a gap a customer has to interpret.
+- **Donations are not refundable, and a reversal is recorded anyway** (M6, owner's correction 2026-12-21).
+  Nothing in the product offers, requests or promises a refund, and there is no refund flow. But PayPal can
+  still reverse a payment — a dispute, a chargeback, or the operator refunding from their own side — and the
+  row says `reversed` when it happens, because a page that keeps calling that money "paid" contradicts the
+  customer's own PayPal statement. The word is `reversed`, not `refunded`: it is a fact about what the rail
+  did, never an offer. The boost is not shortened either way.
 - **A statement is not a receipt.** The receipt is one payment, complete and keepable (#170, and #137
   for the emailed one). This is the history.
 - **It survives the credential.** Disconnecting removes the key, the copies and the tokens; a payment
@@ -419,7 +423,7 @@ product would eventually disagree with it. Cross-currency totals. Operator analy
 audit, which answers a different question for a different reader. And a per-item breakdown of what the
 allowance was spent on: that is usage, and the page already shows it.
 
-**Done when** a customer with two donations, one of them refunded, and one redeemed code opens the
+**Done when** a customer with two donations, one of them reversed by PayPal, and one redeemed code opens the
 statement and can read every line without asking anybody — and the page has never shown them another
 tenant's money, a payment that is not theirs, or a single library title.
 
