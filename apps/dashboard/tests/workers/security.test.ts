@@ -105,6 +105,24 @@ describe('the security headers on a Worker response', () => {
     expect(second.headers.get('x-render-nonce')).toBe(nonceOf(second));
   });
 
+  it('still sends every header when the handler throws, synchronously or not, with a nonce of the same shape', async () => {
+    const throwing = [
+      () => {
+        throw new Error('render crashed');
+      },
+      () => Promise.reject(new Error('stream setup failed')),
+    ];
+    for (const fails of throwing) {
+      startFetch.mockImplementationOnce(fails);
+      const answered = await worker.fetch(new Request(`${SITE}/`));
+      expect(answered.status).toBe(500);
+      expect(answered.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(answered.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+      const csp = directives(answered.headers.get('content-security-policy') ?? '');
+      expect(csp.get('script-src')).toMatch(/^'self' 'nonce-[0-9a-f]{32}'$/);
+    }
+  });
+
   it('names exactly the two API origins in connect-src, with no wildcard anywhere', async () => {
     const answered = await respondAs(DOCUMENT.clone());
     const csp = answered.headers.get('content-security-policy') ?? '';
