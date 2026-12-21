@@ -28,7 +28,11 @@ export const keyRemoved = {
 
   render(_vars: KeyRemovedVars): RenderedMail {
     return compose('Your Zotero key was removed from Eisora', [
-      'Your Zotero key is disconnected. The encrypted copy of it is gone, and so is every stored copy of your files.',
+      // "the copies of your files are deleted" and not "every copy": `deleteTenantCopies`
+      // stops at a page cap and logs that more may remain, so a completeness guarantee here
+      // would be a promise the code refuses to make. What the customer is told is what the
+      // disconnect did, and the policy owns the scheduled expiry and the backup copy.
+      'Your Zotero key is disconnected. The encrypted copy of it is gone, and Eisora deleted the copies of your files it had stored.',
       'Your account is still here, and anything you have paid for is still on it.',
       {
         text: 'The key itself stays valid at zotero.org. If you did not disconnect it, delete it there so it can no longer be used.',
