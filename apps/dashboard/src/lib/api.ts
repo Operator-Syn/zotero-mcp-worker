@@ -9,6 +9,8 @@
  * cases the server cannot speak in: the request never completed, or the answer was not the shape the route promises.
  */
 
+import { isReceiptId } from '~/lib/payments';
+
 export interface WriteScopeWarning {
   readonly code: 'write_scope';
   readonly scope: 'user' | 'groups';
@@ -521,6 +523,8 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
     },
 
     async getReceipt(invoiceId) {
+      // Refused before any request: an id that is not one shape this page builds is not a receipt it can ask for.
+      if (!isReceiptId(invoiceId)) return { kind: 'gone', message: 'There is no receipt at that address.' };
       const reply = await call(`/connect/payments/${encodeURIComponent(invoiceId)}`, 'GET');
       if (reply === null) return { kind: 'failed', message: 'The server could not be reached.' };
       if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
