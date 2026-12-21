@@ -696,7 +696,10 @@ describe('the floating button', () => {
     // Off the corner rather than against it (issue #162): both offsets come from one inset, the panel's width is
     // derived from that same value so a wider gap cannot leave the panel hanging over the edge, and no literal offset
     // is left behind to drift back against the frame.
-    expect(fab).toMatch(/--donate-inset: clamp\(1\.5rem, 4vw, 3rem\)/);
+    // The value lives on :root now, because the colophon reserves this same corner and must not hold a second copy of
+    // it; `colophon.test.ts` holds that the button derives both offsets from it and never redefines it.
+    const root = /:root \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(root).toMatch(/--donate-inset: clamp\(1\.5rem, 4vw, 3rem\)/);
     expect(fab).toMatch(/right: max\(var\(--donate-inset\), env\(safe-area-inset-right\)\)/);
     expect(fab).toMatch(/bottom: max\(var\(--donate-inset\), env\(safe-area-inset-bottom\)\)/);
     expect(fab).not.toMatch(/(?:right|bottom): max\(1rem/);
