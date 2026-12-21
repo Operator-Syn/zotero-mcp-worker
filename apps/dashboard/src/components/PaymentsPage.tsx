@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { ConnectApi, Payment } from '~/lib/api';
 import { paymentDate, paymentStatusSentence } from '~/lib/payments';
@@ -5,6 +6,15 @@ import { Colophon } from './Colophon';
 import { Masthead } from './Masthead';
 import { SquiggleMark } from './marks';
 import { Sheet } from './Sheet';
+
+/** What the query holds: the rows known so far, newest first, and the cursor for the page after the oldest of them. */
+type Statement =
+  | {
+      readonly kind: 'listed';
+      readonly payments: readonly Payment[];
+      readonly nextCursor: string | null;
+    }
+  | { readonly kind: 'signed-out'; readonly message: string };
 
 /** The page is in exactly one of these. Nothing is shown that the server did not say. */
 type View =
@@ -26,8 +36,43 @@ interface PaymentsPageProps {
 
 const LINK = 'underline decoration-blue-pen decoration-2 underline-offset-4';
 
+/** How often the statement is asked for again, only while a payment is still waiting at PayPal. */
+const POLL_MS = 5000;
+const QUERY_KEY = ['payments'] as const;
+
 function plural(count: number, noun: string): string {
   return `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+/** Newest first, the order the server sends: `createdAt`, then the invoice id, both descending. */
+function newestFirst(a: Payment, b: Payment): number {
+  return b.createdAt - a.createdAt || (a.invoiceId < b.invoiceId ? 1 : a.invoiceId > b.invoiceId ? -1 : 0);
+}
+
+/**
+ * The rows of two answers as one list. A row in `fresh` replaces the same invoice in `known` (a changed row updates in
+ * place); a row only `known` has stays (a page the reader paged to is not forgotten); a new row lands in its place.
+ */
+function mergeRows(known: readonly Payment[], fresh: readonly Payment[]): readonly Payment[] {
+  const byId = new Map<string, Payment>();
+  for (const row of known) byId.set(row.invoiceId, row);
+  for (const row of fresh) byId.set(row.invoiceId, row);
+  return [...byId.values()].sort(newestFirst);
+}
+
+/**
+ * The cursor for what is older than the merged list: the cursor of whichever answer reached further back, so a refetch of
+ * the first page never throws away the place the reader had paged to.
+ */
+function olderCursor(
+  known: Extract<Statement, { kind: 'listed' }> | undefined,
+  fresh: Extract<Statement, { kind: 'listed' }>,
+) {
+  const knownOldest = known?.payments.at(-1);
+  const freshOldest = fresh.payments.at(-1);
+  if (known === undefined || knownOldest === undefined) return fresh.nextCursor;
+  if (freshOldest === undefined) return known.nextCursor;
+  return newestFirst(knownOldest, freshOldest) > 0 ? known.nextCursor : fresh.nextCursor;
 }
 
 /**
@@ -37,39 +82,81 @@ function plural(count: number, noun: string): string {
  * and a sixth would have no home. The rows are the server's, in the server's order; the date is formatted here, and the
  * amount, the currency, the status and the days are shown as sent. Nothing is added up: a donation buys time, so there is
  * no balance to show, and a sum of money would have to name its currency.
+ *
+ * It keeps itself current (issue #183), because the payment happens in PayPal's tab and nothing there comes back here:
+ * the first page is asked for again every five seconds while any row is `pending`, and when the window regains focus. The
+ * QueryClient is made per instance, as `UsagePanel` does, so a server render never shares one between visitors.
  */
 export function PaymentsPage({ api, signInHref }: PaymentsPageProps) {
-  const [view, setView] = useState<View>({ phase: 'checking' });
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  return (
+    <QueryClientProvider client={client}>
+      <StatementPage api={api} signInHref={signInHref} client={client} />
+    </QueryClientProvider>
+  );
+}
 
+function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readonly client: QueryClient }) {
+  const [more, setMore] = useState<'idle' | 'working' | { readonly failed: string }>('idle');
+
+  const query = useQuery<Statement>({
+    queryKey: QUERY_KEY,
+    // Always the first page. What the reader has paged to is folded in from the cache after the answer arrives, so a
+    // refetch that is in flight while "Show older payments" resolves loses neither.
+    queryFn: async () => {
+      const result = await api.getPayments();
+      if (result.kind === 'signed-out') return { kind: 'signed-out', message: result.message };
+      if (result.kind === 'failed') throw new Error(result.message);
+      const known = client.getQueryData<Statement>(QUERY_KEY);
+      const before = known?.kind === 'listed' ? known : undefined;
+      return {
+        kind: 'listed',
+        payments: mergeRows(before?.payments ?? [], result.payments),
+        nextCursor: olderCursor(before, { kind: 'listed', payments: result.payments, nextCursor: result.nextCursor }),
+      };
+    },
+    // Only while something is waiting; a settled statement costs no requests.
+    refetchInterval: (state) =>
+      state.state.data?.kind === 'listed' && state.state.data.payments.some((row) => row.status === 'pending')
+        ? POLL_MS
+        : false,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+
+  // The library listens for the tab becoming visible, which is not the same event as the window being focused (another
+  // window in front, the same tab). The payment is made in another tab, so both count; the library dedupes a fetch
+  // already in flight and this does not cancel it.
+  const { refetch } = query;
   useEffect(() => {
-    let current = true;
-    void api.getPayments().then((result) => {
-      if (!current) return;
-      if (result.kind === 'signed-out') setView({ phase: 'signed-out', message: result.message });
-      else if (result.kind === 'failed') setView({ phase: 'unavailable', message: result.message });
-      else setView({ phase: 'listed', payments: result.payments, nextCursor: result.nextCursor, more: 'idle' });
-    });
-    return () => {
-      current = false;
-    };
-  }, [api]);
+    const onFocus = () => void refetch({ cancelRefetch: false });
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refetch]);
+
+  const view: View =
+    query.data?.kind === 'listed'
+      ? { phase: 'listed', payments: query.data.payments, nextCursor: query.data.nextCursor, more }
+      : query.data?.kind === 'signed-out'
+        ? { phase: 'signed-out', message: query.data.message }
+        : query.isError
+          ? { phase: 'unavailable', message: query.error.message }
+          : { phase: 'checking' };
 
   async function older() {
     if (view.phase !== 'listed' || view.nextCursor === null) return;
-    const { payments, nextCursor } = view;
-    setView({ ...view, more: 'working' });
-    const result = await api.getPayments(nextCursor);
+    setMore('working');
+    const result = await api.getPayments(view.nextCursor);
     if (result.kind === 'listed') {
-      setView({
-        phase: 'listed',
-        payments: [...payments, ...result.payments],
-        nextCursor: result.nextCursor,
-        more: 'idle',
+      client.setQueryData<Statement>(QUERY_KEY, (current) => {
+        const held = current?.kind === 'listed' ? current.payments : [];
+        return { kind: 'listed', payments: mergeRows(held, result.payments), nextCursor: result.nextCursor };
       });
+      setMore('idle');
     } else if (result.kind === 'signed-out') {
-      setView({ phase: 'signed-out', message: result.message });
+      client.setQueryData<Statement>(QUERY_KEY, { kind: 'signed-out', message: result.message });
     } else {
-      setView({ phase: 'listed', payments, nextCursor, more: { failed: result.message } });
+      setMore({ failed: result.message });
     }
   }
 
