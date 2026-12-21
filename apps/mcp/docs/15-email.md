@@ -158,8 +158,8 @@ person meets the lower rate as a refusal. Anything softer, mailed, is a newslett
 three mails a day for one allowance would be exactly that. Both mails make no offer and ask for nothing:
 the first says when calls resume, the second says the date.
 
-- **Templates.** `allowance-spent` (var `resetAt`, the charge's own string, passed through) and
-  `boost-ending` (var `endsOn`, the UTC date the in-product sentence prints). Both are `service`: no
+- **A letter spells its dates; a tool result carries the machine's.** The two notices share one instant and render it twice, on purpose: the in-product sentence prints the charge's `resetAt` as the ISO string it is, because that rides a JSON answer, while the mail prints `22 December 2026 at 16:00 UTC`. `notice-mail.ts` holds the instant and does the spelling, so the templates still read no clock, and each template refuses the machine form (`2026-12-26`, `2026-12-22T16:00:00.000Z`) as a var rather than printing it — a date a template has to spell is a date the caller should have spelled. This is the same correction the `token-created` mail needed on 2026-12-21, when it shipped a timestamp in the middle of a sentence.
+- **Templates.** `allowance-spent` (var `resetAt`) and `boost-ending` (var `endsOn`). Both are `service`: no
   unsubscribe line, no footer, no invitation to reply, sent whatever any list state says. Neither reads a
   clock, and `boost-ending` states the date once rather than adding a countdown beside it.
 - **Keys.** One mail per threshold per cycle, and the `email_log` key reuses the identity `usage_notices`
