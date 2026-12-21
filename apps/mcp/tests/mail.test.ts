@@ -18,6 +18,7 @@ import {
   redPen,
   serif,
 } from '../src/mail-templates/palette';
+import { policyUpdated } from '../src/mail-templates/policy-updated';
 import { escapeHtml } from '../src/mail-templates/shared';
 import { tokenCreated } from '../src/mail-templates/token-created';
 import { tokenRevoked } from '../src/mail-templates/token-revoked';
@@ -410,14 +411,32 @@ describe('the key-added and key-removed copy', () => {
   });
 });
 
+describe('the notice that a policy changed', () => {
+  it('names the day, what changed, and what did not change', () => {
+    const rendered = policyUpdated.render({ changedOn: '21 December 2026', pages: 'privacy policy' });
+    expect(policyUpdated.class).toBe('service');
+    expect(policyUpdated.vars).toEqual(['changedOn', 'pages']);
+    for (const part of [rendered.text, rendered.html.replace('<!doctype html>', '')]) {
+      expect(part).toContain('21 December 2026');
+      expect(part).toContain('privacy policy');
+      expect(part).toContain('never holds your Zotero key');
+      expect(part).toContain('the same key, the same tools, the same limits');
+      // A notice about an agreement is not marketing: no leaving, no selling, no shout.
+      expect(part).not.toMatch(/unsubscribe|!/i);
+    }
+    expect(rendered.subject).toContain('privacy policy');
+  });
+});
+
 describe('the paper every message is written on', () => {
   const added = keyAdded.render({ endpoint: ENDPOINT });
   const removed = keyRemoved.render({});
   const created = tokenCreated.render({ label: 'Claude Desktop' });
   const revoked = tokenRevoked.render({});
-  const messages = [added, removed, created, revoked];
+  const policy = policyUpdated.render({ changedOn: '21 December 2026', pages: 'privacy policy' });
+  const messages = [added, removed, created, revoked, policy];
   const theMark = new RegExp(
-    `background-color:${marker}[^>]*>(If this was not you|The key itself stays valid|If you did not revoke it)`,
+    `background-color:${marker}[^>]*>(If this was not you|The key itself stays valid|If you did not revoke it|Nothing here needs doing)`,
   );
 
   it('is the sheet the product uses: paper on a desk, in ink, in its own serif', () => {
