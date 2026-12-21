@@ -136,6 +136,28 @@ export type DonateResult =
   | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
 
+/**
+ * One row of the statement, exactly as `GET /connect/payments` answers it. `status` is the server's word and is kept as
+ * a string on purpose: the page maps the ones it knows and says something neutral about the rest. `amount` is the exact
+ * decimal string the invoice carried; `createdAt` and `paidAt` are epoch milliseconds (`paidAt` null until it cleared);
+ * `days` is what the row bought, from the server's constant.
+ */
+export interface Payment {
+  readonly invoiceId: string;
+  readonly amount: string;
+  readonly currency: string;
+  readonly status: string;
+  readonly createdAt: number;
+  readonly paidAt: number | null;
+  readonly days: number;
+}
+
+/** `nextCursor` is the `createdAt` to ask for the next page with, or null when this was the last. */
+export type PaymentsResult =
+  | { readonly kind: 'listed'; readonly payments: readonly Payment[]; readonly nextCursor: string | null }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
 export interface ConnectApi {
   state(): Promise<StateResult>;
   /**
@@ -160,6 +182,12 @@ export interface ConnectApi {
    * address the person pays at; a resumed invoice (`reused: true`) carries one too and is not an error.
    */
   donate(amount: string): Promise<DonateResult>;
+  /**
+   * The person's own donations, newest first. With no argument it asks for the first page; `before` is the `nextCursor`
+   * the previous answer carried, the one value in this client that rides in a query string (a number the server issued,
+   * never a key or anything typed).
+   */
+  getPayments(before?: string): Promise<PaymentsResult>;
 }
 
 type Reply = { readonly status: number; readonly body: unknown } | null;
@@ -250,6 +278,28 @@ function parseUsage(body: unknown): Usage | null {
   if (typeof resetAt !== 'string' || Number.isNaN(Date.parse(resetAt))) return null;
   if (boostUntil !== null && (typeof boostUntil !== 'number' || !Number.isFinite(boostUntil))) return null;
   return { limit, used, readCalls, pages, remaining, pagesRemaining, resetAt, boostUntil };
+}
+
+function parsePayment(raw: unknown): Payment | null {
+  if (!isRecord(raw)) return null;
+  const { invoiceId, amount, currency, status, createdAt, paidAt, days } = raw;
+  if (typeof invoiceId !== 'string' || typeof amount !== 'string' || typeof currency !== 'string') return null;
+  if (typeof status !== 'string' || !isCount(createdAt) || !isCount(days)) return null;
+  if (paidAt !== null && !isCount(paidAt)) return null;
+  return { invoiceId, amount, currency, status, createdAt, paidAt, days };
+}
+
+function parsePayments(body: unknown): PaymentsResult {
+  if (!isRecord(body) || !Array.isArray(body.payments)) return { kind: 'failed', message: UNREADABLE };
+  const nextCursor = body.nextCursor;
+  if (nextCursor !== null && typeof nextCursor !== 'string') return { kind: 'failed', message: UNREADABLE };
+  const payments: Payment[] = [];
+  for (const row of body.payments as unknown[]) {
+    const payment = parsePayment(row);
+    if (payment === null) return { kind: 'failed', message: UNREADABLE };
+    payments.push(payment);
+  }
+  return { kind: 'listed', payments, nextCursor };
 }
 
 function parseToken(raw: unknown): AccessToken | null {
@@ -445,6 +495,17 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
         return { kind: 'failed', message: UNREADABLE };
       }
       return { kind: 'started', payUrl, reused };
+    },
+
+    async getPayments(before) {
+      // The cursor is a whole number the server issued. Anything else is not sent, so a query string here can carry
+      // nothing but that.
+      const cursor = before !== undefined && /^[0-9]{1,16}$/.test(before) ? `?before=${before}` : '';
+      const reply = await call(`/connect/payments${cursor}`, 'GET');
+      if (reply === null) return { kind: 'failed', message: 'The server could not be reached.' };
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      return parsePayments(reply.body);
     },
 
     async signOut() {

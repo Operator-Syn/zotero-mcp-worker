@@ -157,6 +157,11 @@ function Figures({ usage, now }: FiguresProps) {
         One request is one question to your assistant. A scanned page counts as 20 requests.
       </p>
       {boosted || boost === null ? null : <p className="mt-2 text-[0.95rem] text-ink">{boost}</p>}
+      <p className="mt-2 text-[0.95rem]">
+        <a href="/connect/payments" className="underline decoration-blue-pen decoration-2 underline-offset-4">
+          Your payments
+        </a>
+      </p>
     </>
   );
 }

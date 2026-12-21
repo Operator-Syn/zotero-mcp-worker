@@ -201,7 +201,7 @@ describe('the usage panel', () => {
     expect((init?.headers as Record<string, string> | undefined)?.Accept).toBe('application/json');
   });
 
-  it('lays the meter out in three rows: used and reset together, spent and left together, one line of explanation', async () => {
+  it('lays the meter out in three rows: used and reset together, spent and left together, one line of explanation, then the way to the statement', async () => {
     const { api } = stubUsage(() => Response.json(usageBody({ readCalls: 26, pages: 1, pagesRemaining: 498 })));
     const { container } = render(<UsagePanel api={api} />);
     await settle();
@@ -211,6 +211,8 @@ describe('the usage panel', () => {
       expect.stringMatching(/^16% of today’s allowance used Resets in 6h 12m$/),
       '26 requests, 1 scanned page About 498 scanned pages left today.',
       'One request is one question to your assistant. A scanned page counts as 20 requests.',
+      // The statement's door (issue #169): a link, not a figure, so the three rows above stay the whole of the meter.
+      'Your payments',
     ]);
     // Compact is not hidden: every figure is on the page, none behind a hidden attribute or a collapsed element.
     expect(section?.querySelector('[hidden], [aria-hidden="true"]')).toBeNull();
