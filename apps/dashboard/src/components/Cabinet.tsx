@@ -32,7 +32,8 @@ function drawerFor(id: string): HTMLDetailsElement | null {
  *
  * What it does with the page, all of it read from the real drawers so no number is written twice:
  * - a cabinet drawer slides out while its page drawer is open, with the drawer's name and number on its card and one flag
- *   for each thing it holds (`data-label`, `data-tag`, `data-folders`);
+ *   for each thing it holds (`data-label`, `data-tag`, `data-folders`), and wears the wax seal a donation earns when the
+ *   page marks it `data-boost`;
  * - the real tab leans its cabinet drawer out on hover and on keyboard focus, and the cabinet drawer marks its real tab;
  * - a press pushes a drawer in, a click toggles the real drawer and brings it into view;
  * - the whole cabinet turns toward the pointer.
@@ -94,6 +95,8 @@ export function Cabinet() {
           if (drawer === undefined || drawer === null) return;
           cabinet.setCard(index, drawer.dataset.label ?? '', drawer.dataset.tag ?? '');
           cabinet.setFolders(index, flagCount(drawer.dataset.folders));
+          // A donation's wax seal stands on the drawer the page marks boosted, and nowhere else.
+          cabinet.setSeal(index, drawer.dataset.boost === 'true');
         };
 
         // Hover has two sources, the pointer on the cabinet and the real tab (pointer or keyboard focus), and the cabinet
@@ -112,7 +115,10 @@ export function Cabinet() {
           sync(index);
           listen(drawer, 'toggle', () => cabinet.setOpen(index, drawer.open));
           const watcher = new MutationObserver(() => sync(index));
-          watcher.observe(drawer, { attributes: true, attributeFilter: ['data-tag', 'data-label', 'data-folders'] });
+          watcher.observe(drawer, {
+            attributes: true,
+            attributeFilter: ['data-tag', 'data-label', 'data-folders', 'data-boost'],
+          });
           cleanups.push(() => watcher.disconnect());
 
           const tab = drawer.firstElementChild;

@@ -1,0 +1,27 @@
+# The wax seal a donation earns: a pressed dollop of wax with an engraved ring in its face and a ribbon behind it, standing on
+# the allowance drawer's front while a boost is live. The numbers are the contract with src/lib/seal.ts (a test reads these
+# lines). It is modelled face-up in its own XY plane; the scene turns it to lie against the drawer.
+seal_r = 0.095
+seal_h = 0.026
+ring_r = 0.052
+ring_t = 0.005
+tuck = 0.025
+ribbon_w = 0.082
+ribbon_h = 0.11
+ribbon_t = 0.006
+
+# A dollop: the profile rises fast from the table, rounds over the rim and domes across the face.
+wax = revolve([(0, 0), (seal_r * 0.55, 0), (seal_r * 0.88, seal_h * 0.2), (seal_r, seal_h * 0.46),
+               (seal_r * 0.92, seal_h * 0.8), (seal_r * 0.6, seal_h * 0.97), (0, seal_h)], segs=48)
+  | cut(torus(ring_r, ring_t, segs=32, rings=10) | move(0, 0, seal_h * 0.9))
+  | mat("seal_wax", color=(0.70, 0.16, 0.13), metallic=0.0, roughness=0.5)
+
+# The ribbon hangs from under the dollop in the wax's own plane, its top edge curved to follow the rim and tucked a little
+# under it, so the two read as one object: a ribbon pressed under a seal. The arc sits inside the rim by `tuck`, which is why
+# the ribbon and the wax meet rather than merely touching.
+def _edge(i) = -ribbon_w * 0.5 + ribbon_w * i / 8
+_arc = [(_edge(i), -sqrt(seal_r * seal_r - _edge(i) * _edge(i)) + tuck) for i in range(9)]
+ribbon = extrude2d(
+    _arc + [(ribbon_w * 0.44, -seal_r - ribbon_h), (0, -seal_r - ribbon_h * 0.72), (-ribbon_w * 0.44, -seal_r - ribbon_h)],
+    0, ribbon_t)
+  | mat("seal_ribbon", color=(0.55, 0.11, 0.09), metallic=0.0, roughness=0.62)
