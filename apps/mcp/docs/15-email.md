@@ -82,10 +82,10 @@ get added by giving a template the `service` label.
 
 Two, both in `src/connect.ts`, and both answer something the customer just did.
 
-| Route | Template | `idempotencyKey` | Vars |
-| --- | --- | --- | --- |
-| `POST /connect/key` (`handleKey`) | `key-added` | `` `key-added:${auditId}` `` | `{ endpoint: env.MCP_RESOURCE }` |
-| `POST /connect/disconnect` (`handleDisconnect`) | `key-removed` | `` `key-removed:${auditId}` `` | none |
+| Route                                           | Template      | `idempotencyKey`               | Vars                             |
+| ----------------------------------------------- | ------------- | ------------------------------ | -------------------------------- |
+| `POST /connect/key` (`handleKey`)               | `key-added`   | `` `key-added:${auditId}` ``   | `{ endpoint: env.MCP_RESOURCE }` |
+| `POST /connect/disconnect` (`handleDisconnect`) | `key-removed` | `` `key-removed:${auditId}` `` | none                             |
 
 - **When, and the ordering.** `key-added` is sent after the key passed every check, `replaceCredential`
   stored it, the `connect` or `credential_rotated` audit row was written and `admitIfNeeded` ran. Every
