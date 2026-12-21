@@ -694,6 +694,35 @@ describe('POST /connect/donate', () => {
     expect(await keyOf('INV2-TEST-2')).toBe(idempotencyKey);
   });
 
+  it('5o: a key that names a lapsed invoice closes it and answers cancelled, with no payUrl (#243)', async () => {
+    // The sweep runs on its own cron, so between an invoice lapsing and the next sweep the row is still
+    // pending while PayPal has already stopped taking money for it. A retry must not hand that payer URL
+    // back: it closes the row with the sweep's own statement and answers what the invoice now is.
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const idempotencyKey = crypto.randomUUID();
+    await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+    const callsAfterCreate = paypal.calls.length;
+    await db().prepare('UPDATE donation_invoices SET expires_at = ? WHERE invoice_id = ?').bind(1, 'INV2-TEST-1').run();
+
+    const retry = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({
+      invoiceId: 'INV2-TEST-1',
+      amount: '25.00',
+      status: 'cancelled',
+      reused: true,
+    });
+    // Nothing was asked of PayPal: a lapsed invoice has no payer URL worth reading.
+    expect(paypal.calls.slice(callsAfterCreate)).toEqual([]);
+    const stored = await db()
+      .prepare('SELECT status FROM donation_invoices WHERE invoice_id = ?')
+      .bind('INV2-TEST-1')
+      .first<{ status: string }>();
+    expect(stored).toEqual({ status: 'cancelled' });
+  });
+
   it('6: a foreign Origin is 403 before the session is read', async () => {
     const accountId = await account();
     const reads: string[] = [];
