@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { allowanceWarning } from '~/lib/allowance';
 import type { ConnectApi, Usage } from '~/lib/api';
 import { Drawer } from './Drawer';
 
@@ -111,6 +112,7 @@ interface FiguresProps {
 function Figures({ usage, now }: FiguresProps) {
   const percent = percentUsed(usage);
   const boost = boostLine(usage.boostUntil, now);
+  const warning = allowanceWarning(usage);
   return (
     <>
       <p className="text-[1.05rem] text-ink">
@@ -122,6 +124,7 @@ function Figures({ usage, now }: FiguresProps) {
         max={usage.limit}
         value={Math.min(usage.used, usage.limit)}
       />
+      {warning === null ? null : <p className="mt-2 text-[0.95rem] text-ink-soft">{warning}</p>}
       <p className="mt-2 text-[1.05rem] text-ink">
         {plural(usage.readCalls, 'request')}, {plural(usage.pages, 'scanned page')}
       </p>
