@@ -698,6 +698,55 @@ async function handlePayments(request: Request, env: Env): Promise<Response> {
   });
 }
 
+const INVOICE_ID = /^[A-Za-z0-9-]{1,64}$/;
+
+/** One of the tenant's own invoices. Both columns are bound: the invoice alone never selects a row. */
+const INVOICE_FOR_TENANT = `
+  SELECT invoice_id, amount, currency, status, created_at, paid_at FROM donation_invoices
+  WHERE tenant_id = ? AND invoice_id = ?
+`;
+
+/**
+ * `GET /connect/payments/{invoiceId}`: one of the signed-in person's own donations, for the receipt (issue #170).
+ *
+ * The tenant is the session's, as in the list. An invoice that belongs to another tenant, one that does not exist and
+ * one whose id is not the shape PayPal issues are the same `404`, never `403`, so the route cannot be used to learn
+ * which ids exist. `days` follows the list's rule (`daysBought`). There is no `boostUntil`: the boost end is the
+ * tenant's, and after a second donation it is not a fact about this one. It answers every status the person's own row can have: whether a row earns a receipt is the
+ * page's decision, because the status is the fact the page needs to explain a refusal. Reading charges nothing.
+ */
+async function handlePayment(request: Request, env: Env, invoiceId: string): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  const notFound = () => json({ error: 'There is no payment with that id on this account.' }, 404);
+  if (!INVOICE_ID.test(invoiceId)) return notFound();
+
+  const tenant = await env.DB.prepare(TENANT_ID_BY_ACCOUNT).bind(accountId).first<{ id: string }>();
+  if (tenant === null) return notFound();
+
+  const row = await env.DB.prepare(INVOICE_FOR_TENANT).bind(tenant.id, invoiceId).first<{
+    invoice_id: string;
+    amount: string;
+    currency: string;
+    status: string;
+    created_at: number;
+    paid_at: number | null;
+  }>();
+  if (row === null) return notFound();
+  return json({
+    invoiceId: row.invoice_id,
+    amount: row.amount,
+    currency: row.currency,
+    status: row.status,
+    createdAt: row.created_at,
+    paidAt: row.paid_at,
+    days: daysBought(row.status),
+  });
+}
+
 /**
  * Clear the shared session cookie. Its attributes must match the one
  * `apps/auth/src/session.ts` sets, including the production registrable domain,
@@ -1043,8 +1092,19 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleDonate(request, env);
     case '/connect/payments':
       return handlePayments(request, env);
-    default:
+    default: {
+      const receipt = /^\/connect\/payments\/([^/]+)$/.exec(pathname);
+      if (receipt !== null) {
+        let invoiceId = '';
+        try {
+          invoiceId = decodeURIComponent(receipt[1] ?? '');
+        } catch {
+          // A malformed escape is an id nothing issued: the same 404 as any other.
+        }
+        return handlePayment(request, env, invoiceId);
+      }
       return textResponse(404, 'Not found');
+    }
   }
 }
 
