@@ -8,12 +8,22 @@ import { Sheet } from './Sheet';
 export const NO_RECEIPT_SENTENCE = 'This payment has no receipt, because it has not been paid.';
 
 /**
- * The closing note: a thank-you and one true sentence about what a donation does. The receipt states no limits. That a
- * donation is not refundable is in the terms (`apps/landing`), where a person agrees to it, and nothing here says a
- * donation is deductible, so there is nothing to disclaim. Do not add a disclaimer back to this page.
+ * The closing note, in the first person of the person behind the project: three short paragraphs. It thanks, says what a
+ * donation does, and hopes. The receipt states no limits. That a donation is not refundable is in the terms
+ * (`apps/landing`), where a person agrees to it, and nothing here says a donation is deductible, so there is nothing to
+ * disclaim. Do not add a disclaimer back to this page.
  */
-export const THANKS_LINE = 'Thank you for supporting Eisora.';
-export const THANKS_NOTE = 'Donations are what keep it running, and yours is genuinely appreciated.';
+export const THANKS_LINE = 'Thank you for this.';
+export const THANKS_HOPE = 'I hope the tool earns what you have put into it.';
+
+/** What the donation did, from the receipt's own `days`: a row that bought nothing says nothing of a doubled allowance. */
+export function thanksNote(days: number): string {
+  const kept =
+    'Eisora is a small project, and small projects live on exactly this kind of kindness. Your donation goes toward keeping it running \u2014 the servers, the storage, and the hours between';
+  if (days < 1) return `${kept}.`;
+  const span = days === 1 ? 'one day' : `the next ${days.toLocaleString()} days`;
+  return `${kept} \u2014 and it buys a doubled allowance for ${span}.`;
+}
 
 /** The one line about what the print dialog offers. The browser decides where a saved file goes, so nothing downloads. */
 export const PRINT_DIALOG_LINE = 'Your browser’s print dialog lets you print this page or save it as a PDF.';
@@ -144,12 +154,17 @@ function Document({ receipt }: { readonly receipt: Extract<ReceiptResult, { kind
         </div>
       </dl>
 
-      <section className="receipt-thanks mt-12">
-        <p className="font-serif text-[1.6rem] font-bold italic leading-snug text-balance">{THANKS_LINE}</p>
-        <p className="mt-3 max-w-[34rem] text-[1.1rem] leading-relaxed text-pretty">{THANKS_NOTE}</p>
+      <section className="receipt-thanks mt-16">
+        <p className="receipt-thanks-line font-serif text-[1.9rem] font-bold italic leading-snug text-balance">
+          {THANKS_LINE}
+        </p>
+        <p className="receipt-thanks-note mt-5 max-w-[34rem] text-[1.1rem] leading-relaxed text-pretty">
+          {thanksNote(receipt.days)}
+        </p>
+        <p className="receipt-thanks-hope mt-5 text-[1.05rem] italic text-ink-soft">{THANKS_HOPE}</p>
       </section>
 
-      <p className="receipt-foot mt-12 border-t border-ink/30 pt-3 text-[0.9rem] text-ink-soft">
+      <p className="receipt-foot mt-16 border-t border-ink/30 pt-3 text-[0.9rem] text-ink-soft">
         Receipt issued by {PRODUCT_NAME} on {paymentDateLabel(Date.now())}.
       </p>
 
