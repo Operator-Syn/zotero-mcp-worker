@@ -31,6 +31,14 @@ interface Env {
   PAYPAL_CLIENT_ID: string;
   PAYPAL_CLIENT_SECRET: string;
   PAYPAL_WEBHOOK_ID: string;
+  /**
+   * The Mailjet API key and secret `src/mail.ts` builds its Basic header from.
+   * OPTIONAL on purpose: until both are set, `sendMail` answers a failed result
+   * instead of sending, and a deployment without them still deploys. Set with
+   * `wrangler secret put MAILJET_API_KEY` and `wrangler secret put MAILJET_SECRET_KEY`.
+   */
+  MAILJET_API_KEY?: string;
+  MAILJET_SECRET_KEY?: string;
 }
 
 /**

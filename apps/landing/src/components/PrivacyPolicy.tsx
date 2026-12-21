@@ -25,6 +25,11 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           we keep both. Your Google identifier is what identifies you. The email is shown back to you and is not used to
           decide who you are.
         </Item>
+        <Item title="Mail we send you">
+          Messages about your account go through Mailjet, which receives your email address to deliver them and nothing
+          else. We keep a record of each message we send: which message, which address, what Mailjet answered and when,
+          so the same message can never be sent twice.
+        </Item>
         <Item title="Your Zotero key">
           You paste in a Zotero API key so the service can reach your library, and we keep it encrypted with
           AES-256-GCM, bound to your connection so it cannot be opened as anyone else&apos;s. We decrypt it to make the
@@ -152,6 +157,11 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           payment under its own policy.
         </p>
         <p>
+          <strong className="font-bold italic">Mailjet</strong> delivers the messages we send you. It receives your
+          email address for that delivery and reports back whether the message was accepted; it handles that address
+          under its own policy.
+        </p>
+        <p>
           <strong className="font-bold italic">A page-rendering service we run</strong> receives a PDF when your
           assistant asks for page images, and returns pictures of its pages.
         </p>
@@ -176,8 +186,8 @@ const SECTIONS: readonly LegalSectionSpec[] = [
         </Item>
         <Item title="Your account record">
           Disconnecting does not remove your Google identifier, your email or your usage counts. Nor does it remove the
-          log of changes to your connection. To have them deleted, write to either address above and we will delete
-          them.
+          log of changes to your connection, or the record of the messages we sent you. To have them deleted, write to
+          either address above and we will delete them.
         </Item>
       </>
     ),
