@@ -191,8 +191,7 @@ function Contents({ sections }: { readonly sections: readonly LegalSectionSpec[]
         ref={paper}
         aria-label="On this page"
         data-contract-scroll
-        className="contents-scroll fixed top-[6.25rem] hidden h-[min(40rem,calc(100lvh-9rem))] w-[16rem] flex-col justify-center overflow-hidden lg:flex"
-        style={{ left: 'calc(max(0px, (100vw - 65rem) / 2) + 1.25rem)' }}
+        className="contents-scroll fixed top-[6.25rem] hidden h-[min(40rem,calc(100lvh-9rem))] w-[16rem] flex-col justify-center overflow-hidden lg:flex left-[calc(max(0px,(100vw-65rem)/2)+1.25rem)]"
       >
         <ul ref={list} className="relative overflow-y-auto px-6 py-2 font-serif text-[1rem] leading-snug">
           {sections.map((section) => (

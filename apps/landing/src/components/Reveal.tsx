@@ -12,6 +12,15 @@ interface RevealProps {
   readonly from?: From;
 }
 
+/** A stagger step as a class; the page uses these delays and no others, and an unlisted one plays without a delay. */
+const DELAY_CLASS: Readonly<Record<number, string>> = {
+  60: '[--reveal-delay:60ms]',
+  70: '[--reveal-delay:70ms]',
+  80: '[--reveal-delay:80ms]',
+  120: '[--reveal-delay:120ms]',
+  140: '[--reveal-delay:140ms]',
+};
+
 /** Springs in each time it scrolls into view, and resets once it is off screen. With script off, the content is simply there. */
 export function Reveal({ children, className, delay = 0, from = 'below' }: RevealProps) {
   const { ref, inView } = useInView<HTMLDivElement>();
@@ -20,8 +29,7 @@ export function Reveal({ children, className, delay = 0, from = 'below' }: Revea
       ref={ref}
       data-reveal={from}
       data-inview={inView}
-      className={className}
-      style={{ '--reveal-delay': `${delay}ms` }}
+      className={`${DELAY_CLASS[delay] ?? ''} ${className ?? ''}`.trim()}
     >
       {children}
     </div>
