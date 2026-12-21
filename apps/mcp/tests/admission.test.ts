@@ -2,7 +2,6 @@ import { AdmissionRepository, TenantsRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DISCLOSURE, runAdmit } from '../scripts/admit.mjs';
 import worker from '../src/index';
-import { acquireRender, releaseRender } from '../src/rendergate';
 import {
   bodyOf,
   db,
@@ -14,7 +13,6 @@ import {
   tenantA,
   tenantEnv,
   toolRequest,
-  upstreamCalls,
 } from './helpers/isolation';
 
 /**

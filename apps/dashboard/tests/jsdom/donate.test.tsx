@@ -537,7 +537,7 @@ describe('the floating button', () => {
     // holds that the panel is what carries it, that the origin is the corner the sheet comes out of, and that the
     // reduced-motion reset reaches it (the universal `*` block, asserted by `theme.test.ts`).
     expect(css).toMatch(/--animate-sheet: sheet-out 420ms var\(--ease-out-expo\) both/);
-    const sheet = /@keyframes sheet-out \{[\s\S]*?\n  \}/.exec(css)?.[0] ?? '';
+    const sheet = /@keyframes sheet-out \{[\s\S]*?\n {2}\}/.exec(css)?.[0] ?? '';
     expect(sheet).toContain('translate: 0 0.75rem');
     expect(sheet).toContain('scale: 0.97');
     expect(sheet).toContain('rotate: 0.8deg');
