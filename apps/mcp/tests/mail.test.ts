@@ -18,6 +18,7 @@ import {
   redPen,
   serif,
 } from '../src/mail-templates/palette';
+import { POLICY_PAGES, policyUpdated } from '../src/mail-templates/policy-updated';
 import { escapeHtml } from '../src/mail-templates/shared';
 import { tokenCreated } from '../src/mail-templates/token-created';
 import { tokenRevoked } from '../src/mail-templates/token-revoked';
@@ -410,14 +411,49 @@ describe('the key-added and key-removed copy', () => {
   });
 });
 
+describe('the notice that the legal pages changed', () => {
+  const rendered = policyUpdated.render({ changedOn: '21 December 2026' });
+
+  it('names both pages every time, whichever one moved', () => {
+    expect(policyUpdated.class).toBe('service');
+    expect(policyUpdated.vars).toEqual(['changedOn']);
+    for (const part of [rendered.text, rendered.html.replace('<!doctype html>', '')]) {
+      expect(part).toContain('privacy policy and terms of service');
+      expect(part).toContain('21 December 2026');
+      // Both addresses ride on their own slip, so one message serves every change.
+      expect(part).toContain('https://eisora.syn-forge.com/privacy');
+      expect(part).toContain('https://eisora.syn-forge.com/terms');
+      expect(part).toContain('Nothing here needs doing');
+      // A notice about an agreement is not marketing: no leaving, no selling, no shout.
+      expect(part).not.toMatch(/unsubscribe|!/i);
+    }
+  });
+
+  it('does not summarise the change, because a summary would be a second copy of the page', () => {
+    // The one thing that must never come back: a sentence describing what changed.
+    // It is the sentence that goes stale while the page is corrected.
+    expect(rendered.text).toContain('Thank you for being someone who reads this');
+    expect(rendered.text).toContain('word for word');
+    for (const forbidden of ['now records', 'we have added', 'no longer', 'this update says']) {
+      expect(rendered.text.toLowerCase()).not.toContain(forbidden);
+    }
+  });
+
+  it('points at the two landing pages and nowhere else', () => {
+    expect(POLICY_PAGES).toEqual(['https://eisora.syn-forge.com/privacy', 'https://eisora.syn-forge.com/terms']);
+    expect(rendered.html.match(/word-break:break-all/g) ?? []).toHaveLength(2);
+  });
+});
+
 describe('the paper every message is written on', () => {
   const added = keyAdded.render({ endpoint: ENDPOINT });
   const removed = keyRemoved.render({});
   const created = tokenCreated.render({ label: 'Claude Desktop' });
   const revoked = tokenRevoked.render({});
-  const messages = [added, removed, created, revoked];
+  const policy = policyUpdated.render({ changedOn: '21 December 2026' });
+  const messages = [added, removed, created, revoked, policy];
   const theMark = new RegExp(
-    `background-color:${marker}[^>]*>(If this was not you|The key itself stays valid|If you did not revoke it)`,
+    `background-color:${marker}[^>]*>(If this was not you|The key itself stays valid|If you did not revoke it|Nothing here needs doing)`,
   );
 
   it('is the sheet the product uses: paper on a desk, in ink, in its own serif', () => {

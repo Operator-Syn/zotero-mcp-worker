@@ -21,6 +21,7 @@
 import { EmailLogRepository } from '@zmcp/core';
 import { keyAdded } from './mail-templates/key-added';
 import { keyRemoved } from './mail-templates/key-removed';
+import { policyUpdated } from './mail-templates/policy-updated';
 import type { RenderedMail } from './mail-templates/shared';
 import { tokenCreated } from './mail-templates/token-created';
 import { tokenRevoked } from './mail-templates/token-revoked';
@@ -57,6 +58,7 @@ export interface TemplateVars {
   'key-removed': Parameters<typeof keyRemoved.render>[0];
   'token-created': Parameters<typeof tokenCreated.render>[0];
   'token-revoked': Parameters<typeof tokenRevoked.render>[0];
+  'policy-updated': Parameters<typeof policyUpdated.render>[0];
 }
 
 export type MailTemplate = keyof TemplateVars;
@@ -66,6 +68,7 @@ const TEMPLATES: { [K in MailTemplate]: TemplateDefinition<TemplateVars[K]> } = 
   'key-removed': keyRemoved,
   'token-created': tokenCreated,
   'token-revoked': tokenRevoked,
+  'policy-updated': policyUpdated,
 };
 
 export type MailFailureReason =

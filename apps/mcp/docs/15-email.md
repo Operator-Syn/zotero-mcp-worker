@@ -167,3 +167,38 @@ so the highlighter goes behind it; no template writes a colour, a font or a pixe
   for its own sake. A test asserts exactly one mark per message and what it covers.
 - **No images and no invented logo.** The repository holds no mail-safe asset; the wordmark is the tab's
   text. A template that wanted a picture would need that asset to exist first.
+
+## The notice that a policy changed
+
+`policy-updated` is the fifth message, and the only one no customer action causes: the product owes it.
+It goes out when `LAST_UPDATED` in `apps/landing/src/content/legal.ts` moves.
+
+**It names both pages every time, whichever one moved.** One message covers the privacy policy and the
+terms together — both on their own slip — so a customer never has to work out which of two mails
+matters. The body says the page that changed carries the date at its top, which is true whether one
+moved or both did, so the message never states something false about the page that did not move.
+
+**It never describes the change.** A hand-written summary is a second copy of the policy, and the second
+copy is the one that stays wrong after the page is corrected; a change big enough to explain needs a page
+of its own, and this message points at it. That is also what keeps it a template: the copy serves every
+future change and nothing is composed per version — the only var is the day.
+
+- **It is sent by `scripts/notify-policy-change.ts`, not by a route.** There is no request that
+  corresponds to "the policy changed", and nothing in the Worker should be able to trigger a message to
+  every customer. The script renders the real template (so the notice is exactly what `mail.test.ts`
+  exercises), mails only accounts that have an address and a connected key, and claims each send in
+  `email_log` as `policy-updated` / `policy:<version>` — the version being the day the text changed.
+  Run it twice and nobody is mailed twice; run it next month with a new version and everybody is.
+- **A claimed key is never sent over**, whatever its status. A `pending` row means a previous run died
+  mid-flight and the person may already have the message, so a second copy is the mistake and clearing
+  the row is the deliberate act.
+- **It is `service`, not marketing**, and it carries no unsubscribe link for the same reason a receipt
+  does not: it is the notice that makes a changed agreement reach the person it binds. A customer who
+  wants out disconnects the key or asks for the account record to be deleted, which is what the marked
+  sentence says.
+- **Local by default.** Like `scripts/tenant-status.mjs`, it needs `--remote` to touch the deployed
+  database, and it prints the database, the message and every recipient before it writes. `--dry-run`
+  renders and lists without sending or claiming.
+- **A test holds the copy to the page's own vocabulary**: the day in the pages' spelling, what changed,
+  the reassurance that nothing about the key changed, and the absence of an unsubscribe link and an
+  exclamation mark.
