@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { allowanceWarning } from '~/lib/allowance';
+import { allowanceWarning, BOOST_ENDED_VISIBLE_MS } from '~/lib/allowance';
 import type { ConnectApi, Usage } from '~/lib/api';
 import { BoostThanks } from './BoostThanks';
 import { Drawer } from './Drawer';
@@ -215,8 +215,15 @@ function calendarDays(from: number, to: number): number {
  */
 export function boostLine(boostUntil: number | null, now: number): string | null {
   if (boostUntil === null) return null;
-  if (boostUntil <= now) return `Boost ended on ${calendarDate(boostUntil)}. Limits are back to the base rate.`;
-  if (sameDay(boostUntil, now)) return 'Donor boost ends today.';
-  const days = calendarDays(now, boostUntil);
-  return `Donor boost until ${calendarDate(boostUntil)} — ${plural(days, 'day')} left.`;
+  if (boostUntil > now) {
+    if (sameDay(boostUntil, now)) return 'Donor boost ends today.';
+    const days = calendarDays(now, boostUntil);
+    return `Donor boost until ${calendarDate(boostUntil)} — ${plural(days, 'day')} left.`;
+  }
+  // Ended, and still inside the week in which the drop is news rather than history (issue #128). Past it the line
+  // goes rather than ageing into a permanent footnote about a donation from months ago.
+  if (now - boostUntil <= BOOST_ENDED_VISIBLE_MS) {
+    return `Boost ended on ${calendarDate(boostUntil)}. Limits are back to the base rate.`;
+  }
+  return null;
 }

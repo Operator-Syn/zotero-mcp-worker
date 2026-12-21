@@ -574,6 +574,29 @@ describe('boostLine', () => {
     expect(boostLine(null, T)).toBeNull();
   });
 
+  it('keeps the ended line for a week after the end, inclusive, and then stops saying it', () => {
+    const ended = new Date(2026, 11, 20, 12, 0, 0, 0).getTime();
+    const day = 86_400_000;
+    // Inside the week: the limits halved and the person should be able to see it was not their mistake.
+    expect(boostLine(ended, ended + 1)).toContain('Boost ended on');
+    expect(boostLine(ended, ended + 6 * day)).toContain('Boost ended on');
+    // Exactly seven days is still the week; a millisecond past it is history and says nothing.
+    expect(boostLine(ended, ended + 7 * day)).toBe('Boost ended on 2026-12-20. Limits are back to the base rate.');
+    expect(boostLine(ended, ended + 7 * day + 1)).toBeNull();
+  });
+
+  it('brings every live line back when the same tenant donates again', () => {
+    // Ageing out is display-only: the panel derives everything from `boostUntil`, so a new donation (which
+    // `recordBoost` sets to MAX(existing, now) + thirty days) restores the line, the note and the chip with no
+    // stored marker of its own.
+    const before = new Date(2026, 11, 1, 12, 0, 0, 0).getTime();
+    const now = new Date(2026, 11, 20, 12, 0, 0, 0).getTime();
+    expect(boostLine(before, now)).toBeNull();
+    const redonated = now + 30 * 86_400_000;
+    expect(boostLine(redonated, now)).toContain('Donor boost until');
+    expect(boostLine(redonated, now)).toContain('30 days left');
+  });
+
   // Only meaningful where the visitor's zone differs from UTC: a UTC runner cannot tell the two apart, and the
   // first version of this suite could not either.
   it.runIf(new Date(2026, 11, 26, 12, 0, 0, 0).getTimezoneOffset() !== 0)(

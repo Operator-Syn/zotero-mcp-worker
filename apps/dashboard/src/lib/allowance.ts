@@ -5,6 +5,17 @@ import type { Usage } from './api';
  * `USAGE_NOTICE_PERCENTS` in `packages/core/src/notices.ts` (this app imports no `@zmcp/core`); `tests/jsdom/usage.test.tsx`
  * reads that file and fails if the two differ.
  */
+/**
+ * How long an ended boost still earns a sentence, in milliseconds: a week.
+ *
+ * Display only, and deliberately the dashboard's own number rather than a mirrored one — the Worker says nothing
+ * about a boost that has ended, and `tenants.boost_until` keeps its value either way. Seven days is roughly the
+ * window in which a person notices that limits halved and wonders why; after it the line is history that answers
+ * nothing on the screen, and it disappears, which makes a lapsed tenant read exactly like one that never donated
+ * (issue #128). A new donation moves `boost_until` forward, so every live line comes back on its own.
+ */
+export const BOOST_ENDED_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000;
+
 export const ALLOWANCE_WARNINGS = [50, 75, 90] as const;
 
 /**
