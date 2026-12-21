@@ -1,16 +1,17 @@
 # Sending mail
 
-Issue #134. `src/mail.ts` is the only code in this repository that sends email, and nothing calls it
-yet: the first call site is the route that connects a key (issue #135). The table it writes is
-documented in `packages/core/docs/07-email-log.md`.
+Issue #134. `src/mail.ts` is the only code in this repository that sends email, and it has one call
+site: the route that connects a key (issue #135, described at the end of this page). The table it
+writes is documented in `packages/core/docs/07-email-log.md`.
 
 ## Consent comes first
 
-**Nothing may be sent to a customer until the consent decision (issue #136) is recorded.** This page
-owns that prerequisite. The route that sends the first message, #135, is the gate for it: it does not
-call `sendMail` until the decision exists, and a reviewer of that route checks it. The mailer itself
-cannot know whether consent was given, which is why the rule is stated here and not left to be
-inferred from the code.
+**A message that is not a direct answer to something the customer did may not be sent until the
+consent decision (issue #136) is recorded.** This page owns that prerequisite. The welcome is a
+`service` message: pasting a Zotero key is the customer's own action and the mail answers it, which is
+why issue #136 lists the connect-key slice as one that "may ship first". It is therefore not held by the
+decision. Any template that is not `service` is, and the mailer itself cannot know which is which, so the
+rule is stated here and a reviewer of the route that adds such a template checks it.
 
 ## The rules
 
@@ -39,9 +40,10 @@ inferred from the code.
 ## The two secrets and the sender
 
 - `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` are Worker secrets, set with `wrangler secret put`. They
-  are optional in `src/env.d.ts` and **not** in `secrets.required`: a required secret would block every
-  deploy until the values exist, and #135 adds them to the required list once they are set. Until
-  then `sendMail` answers a failed result with reason `config`, calls nothing and spends no key.
+  are required: in `src/env.d.ts` and in `secrets.required`, so a deployment without them refuses to
+  deploy instead of quietly sending nothing (#135, once both were set in production). `sendMail` still
+  answers a failed result with reason `config`, calls nothing and spends no key when a value is missing
+  or empty at runtime, because a type cannot see an empty string.
 - The Basic header is `base64(key:secret)`, built in code and sent only as the `Authorization` header.
   It never appears in a URL, a log line, a result or a log row.
 - `MAIL_FROM` is `notices@eisora.syn-forge.com`, named "Eisora". It must match an Active sender on the
@@ -75,3 +77,26 @@ Each template declares a class. `service` is the only one: a message the recipie
 caused (connecting a key), which is why it carries no unsubscribe link. A message the customer did not cause
 (an announcement, a reminder) is not `service`, needs its own class with its own rules, and does not
 get added by giving a template the `service` label.
+
+## The welcome call site
+
+`handleKey` in `src/connect.ts` (`POST /connect/key`) is the only caller. It sends the `welcome`
+template with `idempotencyKey: 'welcome'` and `vars: { endpoint: env.MCP_RESOURCE }`.
+
+- **When.** After the key passed every check and `replaceCredential` stored it, after the `connect` or
+  `credential_rotated` audit row, and after `admitIfNeeded`. Every refusal returns earlier, so a key
+  Zotero rejects, a key with no personal-library access and a failed credential write send nothing and
+  claim nothing. `tests/connect.test.ts` has a case for each.
+- **Who.** The address is `accounts.email`, read by the account id the session named. The request body
+  is never read for it.
+- **Why the key is the literal `welcome`.** `email_log` is unique on `(tenant, template, key)`, so the
+  literal makes a tenant's welcome a once-ever event. A timestamp, a random id or an invoice id would
+  make every connect a new key and send again. A rotation, a re-paste of the same key and a retry all
+  answer `duplicate` with no provider call. A first send that failed also keeps its key spent (see the
+  rules above): resending is a person's decision with a new key, not something connect does.
+- **Awaited inline.** The handler has no `ctx` for `waitUntil`. The call never throws, so awaiting cannot
+  fail the request, and awaiting keeps the log row settled before the response. The worst case is the
+  mailer's 10 s timeout (`REQUEST_TIMEOUT_MS`) on a slow provider, added to the connect response once per
+  tenant, because every later connect is a `duplicate` that makes no fetch.
+- **The result is not read.** A failed send was already logged by the mailer and never changes what the
+  customer is told.
