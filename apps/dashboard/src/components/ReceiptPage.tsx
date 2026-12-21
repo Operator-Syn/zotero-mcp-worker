@@ -21,7 +21,7 @@ export function thanksNote(days: number): string {
   const kept =
     'Eisora is a small project, and small projects live on exactly this kind of kindness. Your donation goes toward keeping it running \u2014 the servers, the storage, and the hours between';
   if (days < 1) return `${kept}.`;
-  const span = days === 1 ? 'one day' : `the next ${days.toLocaleString()} days`;
+  const span = days === 1 ? 'one day' : `${days.toLocaleString()} days`;
   return `${kept} \u2014 and it buys a doubled allowance for ${span}.`;
 }
 
@@ -169,7 +169,7 @@ function Document({ receipt }: { readonly receipt: Extract<ReceiptResult, { kind
       </section>
 
       <p className="receipt-foot mt-16 border-t border-ink/30 pt-3 text-[0.9rem] text-ink-soft">
-        Receipt issued by {PRODUCT_NAME} on {paymentDateLabel(Date.now())}.
+        Receipt issued by {PRODUCT_NAME}.
       </p>
 
       <div className="receipt-print-button mt-8">
