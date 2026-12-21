@@ -34,6 +34,10 @@
   // `bun run --cwd apps/auth dev` (port 8788) and `bun run dev` in another
   // terminal; Wrangler's local service registry resolves the binding by name.
   "services": [{ "binding": "AUTH", "service": "zotero-mcp-auth" }],
+  // The Worker's one Cron Trigger: every fifteen minutes it cancels donation invoices past their 24 hours
+  // in PayPal and marks them `cancelled` (issue #182, `src/donation-expiry.ts`). Fifteen minutes bounds how
+  // long an expired row reads "waiting"; the resume lookup refuses an expired invoice immediately anyway.
+  "triggers": { "crons": ["*/15 * * * *"] },
   // A custom domain on a zone in this account. Deploying this registers the
   // domain and issues a certificate, but it does NOT reliably create the zone's
   // DNS record: verify with `dig @<the zone's authoritative NS> <host> A` rather
