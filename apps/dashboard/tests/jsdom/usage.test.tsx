@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BoostThanks } from '~/components/BoostThanks';
 import { ConnectPage } from '~/components/ConnectPage';
 import { boostLine, countdown, UsagePanel } from '~/components/UsagePanel';
-import { ALLOWANCE_WARNINGS } from '~/lib/allowance';
+import { ALLOWANCE_WARNINGS, BOOST_MULTIPLIER, everydayLimit } from '~/lib/allowance';
 import { createConnectApi } from '~/lib/api';
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
@@ -302,22 +302,62 @@ describe('the usage panel', () => {
     expect(screen.queryByText(/boost/i)).toBeNull();
   });
 
-  it('thanks a donor with a note, in that person’s own numbers, while the boost is live', async () => {
+  it('thanks a donor with a note that says what changed, in that person’s own numbers, while the boost is live', async () => {
     const { api } = stubUsage(() =>
-      Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000, remaining: 12400, pagesRemaining: 620 })),
+      Response.json(
+        usageBody({
+          boostUntil: NOW.getTime() + 6 * 86_400_000,
+          limit: 20000,
+          used: 7600,
+          remaining: 12400,
+          pagesRemaining: 620,
+        }),
+      ),
     );
     render(<UsagePanel api={api} />);
     await settle();
 
     const note = screen.getByRole('complementary', { name: /thank you/i });
     expect(within(note).getByRole('heading', { name: 'Thank you.' })).toBeTruthy();
-    // The numbers are the API's, not a constant here.
-    expect(within(note).getByText('12,400')).toBeTruthy();
-    expect(within(note).getByText('620')).toBeTruthy();
+    // The whole sentence, because the point of it is that it says a number: what a day allows now, what it goes back to,
+    // and that what is left is one pool. "The everyday allowance is back when it ends" said none of that.
+    const body = note.querySelector('.thanks-body')?.textContent?.replace(/\s+/g, ' ');
+    expect(body).toBe(
+      'Your donation doubled your daily allowance: 20,000 requests a day instead of 10,000, until the date below. ' +
+        'Left today: 12,400 requests, or 620 scanned pages, or a mix.',
+    );
+    // One pool, never two budgets: nothing in the note may join the two figures with "and".
+    expect(body).not.toMatch(/requests and/);
     // The end date is #110's sentence, shown inside the note rather than as a second copy of the arithmetic.
     expect(within(note).getByText(/^Donor boost until \d{4}-\d{2}-\d{2} — 6 days left\.$/)).toBeTruthy();
-    // The seal is decoration; a screen reader is told the meaning in words, not the glyph.
-    expect(note.querySelector('.thanks-seal')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('draws the stamp as decoration: flat, hidden from a screen reader, and carrying no meaning the sentence lacks', async () => {
+    const { api } = stubUsage(() =>
+      Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000, limit: 20000 })),
+    );
+    render(<UsagePanel api={api} />);
+    await settle();
+    const note = screen.getByRole('complementary', { name: /thank you/i });
+    const stamp = note.querySelector('.thanks-stamp');
+    expect(stamp?.getAttribute('aria-hidden')).toBe('true');
+    // It says what it is for: the multiplier large, with its two words.
+    expect(stamp?.textContent?.replace(/\s+/g, '')).toBe('donor2×boost');
+    // The earlier wax disc, with its ribbon, is gone: a stamp is an impression, and the 3D seal belongs to the cabinet.
+    expect(note.querySelector('.thanks-seal')).toBeNull();
+  });
+
+  it('works out the everyday limit from the boosted one, and mirrors the multiplier the Worker uses', () => {
+    expect(everydayLimit(20000)).toBe(10000);
+    expect(everydayLimit(20001)).toBe(10000);
+    expect(everydayLimit(2)).toBe(1);
+    const source = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../../../packages/core/src/tenants.ts'),
+      'utf8',
+    );
+    const multiplier = /export const BOOST_MULTIPLIER = (\d+);/.exec(source)?.[1];
+    expect(multiplier).toBeDefined();
+    expect(BOOST_MULTIPLIER).toBe(Number(multiplier));
   });
 
   it('says one thing in one place: the note while live, the plain sentence once it has ended', async () => {
@@ -372,16 +412,38 @@ describe('the usage panel', () => {
 
   it('counts one request and one page in the singular, because a note that says "1 requests" is not a thank-you', async () => {
     const { api } = stubUsage(() =>
-      Response.json(usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000, remaining: 1, pagesRemaining: 1 })),
+      Response.json(
+        usageBody({ boostUntil: NOW.getTime() + 6 * 86_400_000, limit: 20000, remaining: 1, pagesRemaining: 1 }),
+      ),
     );
     render(<UsagePanel api={api} />);
     await settle();
     const note = screen.getByRole('complementary', { name: /thank you/i });
-    const body = within(note)
-      .getByText(/still have/i)
-      .closest('p');
-    expect(body?.textContent).toMatch(/1 request and 1 scanned page to spend/);
-    expect(body?.textContent).not.toMatch(/1 (requests|scanned pages)/);
+    const body = note.querySelector('.thanks-body')?.textContent?.replace(/\s+/g, ' ');
+    expect(body).toMatch(/Left today: 1 request, or 1 scanned page, or a mix\.$/);
+    expect(body).not.toMatch(/1 (requests|scanned pages)/);
+  });
+
+  it('says plainly that nothing is left when the pool is spent, instead of listing zeros', async () => {
+    const { api } = stubUsage(() =>
+      Response.json(
+        usageBody({
+          boostUntil: NOW.getTime() + 6 * 86_400_000,
+          limit: 20000,
+          used: 20000,
+          remaining: 0,
+          pagesRemaining: 0,
+        }),
+      ),
+    );
+    render(<UsagePanel api={api} />);
+    await settle();
+    const note = screen.getByRole('complementary', { name: /thank you/i });
+    const body = note.querySelector('.thanks-body')?.textContent?.replace(/\s+/g, ' ');
+    expect(body).toBe(
+      "Your donation doubled your daily allowance: 20,000 requests a day instead of 10,000, until the date below. Nothing is left of today's.",
+    );
+    expect(body).not.toMatch(/Left today/);
   });
 
   it('thanks nobody for a boost that has ended or never was, even when handed one', async () => {

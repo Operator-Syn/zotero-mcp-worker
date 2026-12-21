@@ -7,6 +7,19 @@ import type { Usage } from './api';
  */
 export const ALLOWANCE_WARNINGS = [50, 75, 90] as const;
 
+/**
+ * How many times a donation multiplies the daily allowance. Mirrored from `BOOST_MULTIPLIER` in
+ * `packages/core/src/tenants.ts` (this app imports no `@zmcp/core`); `tests/jsdom/usage.test.tsx` reads that file and fails
+ * if the two differ. The Worker sends only the limit that applies now, so while a boost is live the everyday limit the
+ * person goes back to is that limit divided by this.
+ */
+export const BOOST_MULTIPLIER = 2;
+
+/** The everyday daily limit, worked out from the boosted one the usage route reports while a boost is live. */
+export function everydayLimit(boostedLimit: number): number {
+  return Math.floor(boostedLimit / BOOST_MULTIPLIER);
+}
+
 const SPENT = "Today's allowance is spent. Calls are refused until it resets.";
 
 const WARNING_COPY: Readonly<Record<(typeof ALLOWANCE_WARNINGS)[number], string>> = {
