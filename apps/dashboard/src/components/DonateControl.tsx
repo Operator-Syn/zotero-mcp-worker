@@ -17,36 +17,79 @@ interface DonateControlProps {
 }
 
 /**
- * The entrance to a donation (issue #151).
+ * Where the press has got to.
+ *
+ * `waiting` is the state a donation leaves this page in, and it exists because of what PayPal cannot do: an invoice is
+ * a document, not a checkout, so it carries no return URL and the donor's browser is never sent back. The page that
+ * asked for the invoice is therefore the only thing that will ever tell the donor the boost landed, which means it has
+ * to still be there when they return to the tab.
+ */
+type Phase = 'ready' | 'starting' | 'waiting';
+
+/**
+ * Sends the tab the press opened to `payUrl`, and says whether that worked.
+ *
+ * `opener` is severed before the invoice loads, so the PayPal page cannot reach back into this one. The assignment is
+ * guarded because the visitor is free to close a blank tab they never asked for, and that closed window throws here
+ * rather than failing silently.
+ */
+function sendToInvoice(tab: Window | null, payUrl: string): boolean {
+  if (tab === null) return false;
+  try {
+    tab.opener = null;
+    tab.location.assign(payUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The entrance to a donation (issues #151, #157).
  *
  * Before the payment it says in numbers what the money buys, because the thank-you note inside the allowance drawer
  * explains that only afterwards: the multiple and the days come from the mirrored constants in `~/lib/donations` and
  * `~/lib/allowance`, never from a literal typed here.
  *
  * The amount is posted as the exact string the person typed, untouched: the route is the one that decides whether an
- * amount is one it accepts, and its refusal sentence is rendered verbatim rather than reworded here. The press itself
- * sends the person to the `payUrl` the route returned; nothing about the payment is drawn on this page.
+ * amount is one it accepts, and its refusal sentence is rendered verbatim rather than reworded here.
+ *
+ * The press opens the `payUrl` the route answered in a new tab and leaves this page where it is (issue #157).
+ * Navigating this tab used to be the whole journey, and it took the dashboard with it — so the drawer that shows the
+ * grant, which polls `GET /connect/usage` every five seconds, was gone by the time there was anything to show, and
+ * PayPal never sends the donor back to rebuild it. The page now stays and its own poll is what announces the
+ * donation. A blocked popup, or a tab the visitor closed before the route answered, falls back to this tab: the
+ * invoice has to stay reachable either way.
  */
 export function DonateControl({ api, topRule = true }: DonateControlProps) {
-  const [starting, setStarting] = useState(false);
+  const [phase, setPhase] = useState<Phase>('ready');
   const [problem, setProblem] = useState<string | null>(null);
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (starting) return;
+    if (phase === 'starting') return;
     const field = event.currentTarget.elements.namedItem('amount');
     if (!(field instanceof HTMLInputElement)) return;
 
-    setStarting(true);
+    setPhase('starting');
     setProblem(null);
+    // Opened here, inside the click, and pointed at the invoice only once the route has answered: a window opened
+    // after an `await` has lost the gesture that allows it, and the browser blocks it as a popup.
+    const tab = window.open('', '_blank');
     const result = await api.donate(field.value);
     if (result.kind === 'started') {
-      // A resumed invoice (`reused: true`) is the same journey as a new one: the pending invoice is the intent, and the
-      // person pays the same way. The button stays as it is, because the page is about to leave.
+      // A resumed invoice (`reused: true`) reaches exactly this: the pending invoice is the intent, and the person
+      // pays the same way.
+      if (sendToInvoice(tab, result.payUrl)) {
+        setPhase('waiting');
+        return;
+      }
       window.location.assign(result.payUrl);
       return;
     }
-    setStarting(false);
+    // Nothing was started, so the blank tab this press opened is closed rather than left on screen.
+    tab?.close();
+    setPhase('ready');
     setProblem(result.message);
   }
 
@@ -72,7 +115,7 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
           inputMode="decimal"
           autoComplete="off"
           spellCheck={false}
-          readOnly={starting}
+          readOnly={phase === 'starting'}
           aria-invalid={problem !== null}
           aria-describedby={problem === null ? 'donate-range' : 'donate-range donate-error'}
           className="mt-2 block w-full border-0 border-b-2 border-ink bg-transparent px-1 py-2 text-[1.05rem] text-ink focus:outline-none focus-visible:border-blue-pen"
@@ -85,12 +128,20 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
             {problem}
           </p>
         )}
-        <button type="submit" disabled={starting} className="pen-button pen-button-small mt-4">
-          {starting ? 'Opening PayPal…' : 'Donate'}
+        <button type="submit" disabled={phase === 'starting'} className="pen-button pen-button-small mt-4">
+          {phase === 'starting' ? 'Opening PayPal…' : phase === 'waiting' ? 'Open PayPal again' : 'Donate'}
         </button>
       </form>
+      {/* The news that this page is still watching. `role="status"` is what makes it spoken on arrival instead of a
+          paragraph that quietly appeared. */}
+      {phase === 'waiting' && (
+        <p role="status" className="mt-3 max-w-xl text-[1.05rem] text-ink">
+          PayPal opened in another tab. This page updates by itself when the payment is confirmed, so leaving it open is
+          enough.
+        </p>
+      )}
       <p className="mt-3 max-w-xl text-[0.95rem] text-ink-soft">
-        PayPal opens with the invoice already made out. Nothing is charged until you pay it there.
+        PayPal opens in a new tab with the invoice already made out. Nothing is charged until you pay it there.
       </p>
     </div>
   );

@@ -14,12 +14,15 @@ import { boostDaysAfter, DONATION_BOOST_DAYS, DONATION_MAX_AMOUNT, DONATION_MIN_
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
 /**
- * The donate control (now behind a floating button, issue #156) against a stubbed `POST /connect/donate` (issue #151): the amount as the exact string typed, the
- * route's own sentence on a refusal with no navigation, both `reused` answers reaching the `payUrl`, the control absent
- * when signed out, the mirrored bounds, and no inline `style` attribute (the CSP forbids it).
+ * The donate control (now behind a floating button, issue #156) against a stubbed `POST /connect/donate` (issues #151,
+ * #157): the amount as the exact string typed, the route's own sentence on a refusal with no navigation, both `reused`
+ * answers reaching the `payUrl` in a tab of its own, the control absent when signed out, the mirrored bounds, and no
+ * inline `style` attribute (the CSP forbids it).
  *
- * The navigation is a replaced `window.location` with an `assign` that records its argument instead of driving jsdom to
- * a real URL: what is under test is that the press goes to the route's address, not that jsdom can fetch it.
+ * The journey is two replaced windows: `window.open` answers a fake tab that records the address it was sent to, was
+ * closed or had its `opener` severed, and `window.location.assign` records instead of driving jsdom to a real URL.
+ * What is under test is which of the two got the invoice address — the tab, or this page — because a page navigated
+ * away is a page that can no longer show the boost.
  */
 
 const MCP = PRODUCTION_ORIGINS.mcp;
@@ -61,11 +64,26 @@ function stub(routes: Record<string, (body: unknown) => Response | Promise<Respo
 
 const invoices = (sent: Sent[]) => sent.filter((call) => `${call.method} ${call.path}` === 'POST /connect/donate');
 
+/** A tab `window.open` answered with: where it was sent, whether it was shut, and its severed `opener`. */
+interface FakeTab {
+  readonly url: string;
+  readonly sent: string[];
+  readonly shut: () => boolean;
+  readonly location: { assign: (url: string) => void };
+  opener: unknown;
+  close: () => void;
+}
+
 let assigned: string[] = [];
+let tabs: FakeTab[] = [];
+let popupsBlocked = false;
 let original: Location;
+let originalOpen: typeof window.open;
 
 beforeEach(() => {
   assigned = [];
+  tabs = [];
+  popupsBlocked = false;
   original = window.location;
   Reflect.deleteProperty(window, 'location');
   Object.defineProperty(window, 'location', {
@@ -73,6 +91,27 @@ beforeEach(() => {
     writable: true,
     value: { assign: (url: string) => void assigned.push(url), href: '', search: '' },
   });
+  // A popup blocker answers null; otherwise a blank tab, which the control points at the invoice once the route has
+  // answered. Recording the address it was opened with is what shows the tab is opened inside the click rather than
+  // after an `await`, where the gesture is gone and the browser refuses it.
+  originalOpen = window.open;
+  window.open = ((url?: string) => {
+    if (popupsBlocked) return null;
+    let shut = false;
+    const sent: string[] = [];
+    const tab: FakeTab = {
+      url: url ?? '',
+      sent,
+      shut: () => shut,
+      opener: {},
+      location: { assign: (target: string) => void sent.push(target) },
+      close: () => {
+        shut = true;
+      },
+    };
+    tabs.push(tab);
+    return tab as unknown as Window;
+  }) as unknown as typeof window.open;
   window.matchMedia = ((query: string) => ({
     matches: false,
     media: query,
@@ -84,6 +123,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   Object.defineProperty(window, 'location', { configurable: true, writable: true, value: original });
+  window.open = originalOpen;
   vi.restoreAllMocks();
 });
 
@@ -161,26 +201,72 @@ describe('an invoice', () => {
   it.each([
     ['a new invoice', false],
     ['a resumed one', true],
-  ])('takes the person to the payUrl for %s', async (_label, reused) => {
+  ])('opens the payUrl in a new tab for %s and leaves this page where it is', async (_label, reused) => {
     await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused }));
 
     // `reused: true` is ordinary success: the pending invoice came back instead of a second one.
-    expect(assigned).toEqual([SHOP]);
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]?.sent).toEqual([SHOP]);
+    // The drawer that polls the meter is the only thing that will ever say the boost landed, so this page must not be
+    // the one navigated away (issue #157). PayPal never sends the donor back to rebuild it.
+    expect(assigned).toEqual([]);
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('refuses a payUrl that is not an address to pay at, and navigates nowhere', async () => {
+  it('opens the tab blank, inside the click, so a popup blocker has nothing to refuse', async () => {
+    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }));
+    // The address is assigned once the route has answered, but the window itself is opened at the press: opened after
+    // the `await` it would have lost the gesture and been blocked.
+    expect(tabs[0]?.url).toBe('');
+  });
+
+  it('severs the new tab from this window before the invoice loads', async () => {
+    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }));
+    expect(tabs[0]?.opener).toBeNull();
+  });
+
+  it('says this page updates itself, and never tells the donor to come back and reload', async () => {
+    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }));
+
+    const status = screen.getByRole('status');
+    expect(status.textContent).toMatch(/PayPal opened in another tab/);
+    expect(status.textContent).toMatch(/updates by itself/);
+    expect(status.textContent).not.toMatch(/reload|refresh/i);
+    // A second press reopens the same pending invoice, so the button stays usable while waiting.
+    expect(screen.getByRole('button', { name: 'Open PayPal again' })).toBeTruthy();
+  });
+
+  it('falls back to this tab when the browser blocks the popup, so the invoice stays reachable', async () => {
+    popupsBlocked = true;
+    await pressed('25', () => Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, reused: false }));
+
+    expect(tabs).toEqual([]);
+    expect(assigned).toEqual([SHOP]);
+  });
+
+  it('closes the tab the press opened when the route refuses, and navigates nowhere', async () => {
+    await pressed('1', () => Response.json({ error: REFUSAL }, { status: 422 }));
+
+    expect(tabs[0]?.shut()).toBe(true);
+    expect(assigned).toEqual([]);
+    expect(screen.getByRole('alert').textContent).toBe(REFUSAL);
+  });
+
+  it('refuses a payUrl that is not an address to pay at, closes the tab and navigates nowhere', async () => {
     await pressed('25', () =>
       Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: 'javascript:alert(1)', reused: false }),
     );
     expect(assigned).toEqual([]);
+    expect(tabs[0]?.sent).toEqual([]);
+    expect(tabs[0]?.shut()).toBe(true);
     expect(screen.getByRole('alert').textContent).toBe('The server answered, but not in a shape this page can read.');
   });
 
-  it('reports a decisive failure as the server sent it, and navigates nowhere', async () => {
+  it('reports a decisive failure as the server sent it, closes the tab and navigates nowhere', async () => {
     await pressed('25', () => Response.json({ error: 'paypal_unavailable' }, { status: 502 }));
     expect(screen.getByRole('alert').textContent).toBe('paypal_unavailable');
     expect(assigned).toEqual([]);
+    expect(tabs[0]?.shut()).toBe(true);
   });
 });
 
@@ -410,7 +496,10 @@ describe('the floating button', () => {
     await userEvent.click(trigger);
     await userEvent.click(screen.getByRole('button', { name: 'Donate' }));
     expect(invoices(sent)[0]?.body).toBe('{"amount":" 25 "}');
-    expect(assigned).toEqual([SHOP]);
+    // The press reaches the invoice from behind the button too; it now opens a tab of its own rather than taking
+    // this page with it (issue #157), and the exact string above is what it asked PayPal for.
+    expect(tabs[0]?.sent).toEqual([SHOP]);
+    expect(assigned).toEqual([]);
   });
 
   it('is not hidden by the cabinet: it renders under reduced motion (jsdom has no WebGL2 either), and the stylesheet never gates it', async () => {

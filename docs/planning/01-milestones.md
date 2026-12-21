@@ -285,8 +285,10 @@ What is built:
   invoices to an arbitrary address is an invoice cannon wearing the business name.
 - **A customer reaches that route from the dashboard** (#151): the allowance drawer carries the
   donate control, which says what a donation buys before the payment, posts the amount as typed,
-  shows the route's own sentence on a refusal and follows the `payUrl` it answered — so the entrance
-  needs no hand-made request, and nothing new is bound or deployed for it.
+  shows the route's own sentence on a refusal and opens the `payUrl` it answered in a new tab while
+  the page stays on screen (#157) — so the entrance needs no hand-made request, and nothing new is
+  bound or deployed for it. The page stays because it is the only thing that will report the grant:
+  the PayPal invoice has no return URL, so the drawer's poll is what tells the donor it worked.
 - **The webhook is the only thing that grants.** `POST /paypal/webhook` verifies the delivery by
   postback against PayPal, answers `400` to anything unverified, records the event before it grants
   (PayPal retries for three days), and answers `200` to a legitimate event it ignores.
