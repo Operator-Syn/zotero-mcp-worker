@@ -121,14 +121,14 @@ describe('the closing note', () => {
     const { container } = render(<ReceiptPage api={api} invoiceId="INV-2026-0042" signInHref={SIGN_IN} />);
     await screen.findByRole('heading', { name: 'Receipt' });
     const text = container.textContent ?? '';
-    expect(text).toContain('a doubled allowance for the next 30 days.');
+    expect(text).toContain('a doubled allowance for 30 days.');
     expect(text).not.toMatch(/refund|tax|deduct|not a /i);
   });
 
   it('says what a row bought, not a typed number', () => {
     expect(thanksNote(1)).toContain('a doubled allowance for one day.');
     expect(thanksNote(1)).not.toContain('days');
-    expect(thanksNote(7)).toContain('for the next 7 days.');
+    expect(thanksNote(7)).toContain('for 7 days.');
     expect(thanksNote(0)).not.toMatch(/allowance|buys/);
     expect(thanksNote(0).endsWith('the hours between.')).toBe(true);
   });
