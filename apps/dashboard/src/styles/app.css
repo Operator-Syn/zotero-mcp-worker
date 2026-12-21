@@ -778,11 +778,16 @@ input:-webkit-autofill:active {
   .receipt-paper .receipt-thanks {
     margin-block: auto;
   }
-  .receipt-paper .receipt-thanks p:first-child {
-    font-size: 22pt;
+  .receipt-paper .receipt-thanks-line {
+    font-size: 24pt;
   }
-  .receipt-paper .receipt-thanks p:last-child {
+  .receipt-paper .receipt-thanks-note {
     font-size: 13pt;
+    max-width: 120mm;
+  }
+  .receipt-paper .receipt-thanks-hope {
+    font-size: 12pt;
+    color: var(--color-ink-soft);
   }
   .receipt-paper .receipt-foot {
     margin-top: 0;
