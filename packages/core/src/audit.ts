@@ -69,7 +69,7 @@ interface AuditRow {
  */
 export const AUDIT_SQL = {
   insertAuditEvent:
-    'INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, event_id, amount, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, event_id, amount, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
   listAuditEvents:
     'SELECT tenant_id, actor_kind, actor_id, action, field, event_id, amount, at FROM audit_events WHERE tenant_id = ? ORDER BY at ASC, id ASC',
 } as const;
@@ -93,8 +93,15 @@ export class AuditRepository {
       );
   }
 
-  async record(event: AuditEvent): Promise<void> {
-    await this.recordStatement(event).run();
+  /**
+   * Store the event and answer the id of the row it became, so a caller that
+   * reacts to the event (a mail, one per recorded action) can key on the row
+   * rather than on a literal. A caller that ignores the id is unaffected.
+   */
+  async record(event: AuditEvent): Promise<number> {
+    const row = await this.recordStatement(event).first<{ id: number }>();
+    if (row === null) throw new Error('audit: the insert returned no row');
+    return row.id;
   }
 
   async listForTenant(tenantId: string): Promise<AuditEvent[]> {
