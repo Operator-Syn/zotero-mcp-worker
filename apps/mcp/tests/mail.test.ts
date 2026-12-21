@@ -432,8 +432,8 @@ describe('the notice that the legal pages changed', () => {
   it('does not summarise the change, because a summary would be a second copy of the page', () => {
     // The one thing that must never come back: a sentence describing what changed.
     // It is the sentence that goes stale while the page is corrected.
-    expect(rendered.text).toContain('does not summarise the change');
-    expect(rendered.text).toContain('The pages are the text');
+    expect(rendered.text).toContain('Thank you for being someone who reads this');
+    expect(rendered.text).toContain('word for word');
     for (const forbidden of ['now records', 'we have added', 'no longer', 'this update says']) {
       expect(rendered.text.toLowerCase()).not.toContain(forbidden);
     }
