@@ -6,6 +6,11 @@
  * is the point: a row marked first and a cancel that then failed would leave a payable invoice this product
  * calls dead. A PayPal refusal leaves the row `pending` for the next pass, and the pass is idempotent.
  *
+ * A `reserve:` row is the exception (issue #227): it is a place held before PayPal was called, with an id
+ * PayPal never issued. Nothing can be cancelled at PayPal, so once it expires it is closed with the same
+ * guarded write and no outbound call at all — and a pass whose only candidates are reservations asks
+ * PayPal for no token either.
+ *
  * Nothing here can touch a paid or reversed row. The candidates come from `expired()`, which selects
  * `pending` only, and `markCancelled()` repeats the guard in its own statement, so a payment that lands
  * between the select and the write wins.
@@ -15,6 +20,7 @@
  */
 
 import { DonationInvoiceRepository } from '@zmcp/core';
+import { DONATION_RESERVATION_PREFIX } from './connect';
 import { accessToken, cancelInvoice, PayPalError, readInvoice } from './paypal';
 
 /** How many invoices one pass takes. The cron runs every fifteen minutes; a backlog drains over several. */
@@ -41,24 +47,51 @@ export async function sweepExpiredInvoices(env: Env, now: number = Date.now()): 
   summary.considered = candidates.length;
   if (candidates.length === 0) return summary;
 
-  let token: string;
-  try {
-    token = await accessToken(env);
-  } catch (error) {
-    console.error('invoice sweep: could not get a PayPal token', error instanceof PayPalError ? error.status : error);
-    summary.left = candidates.length;
-    return summary;
-  }
-
+  // A `reserve:` id names no invoice at PayPal, so there is nothing to cancel and no reason to ask: close
+  // it first, with no token and no outbound call. Real invoice ids keep the cancel-then-verify path.
+  const realIds: string[] = [];
   for (const { invoiceId } of candidates) {
+    if (!invoiceId.startsWith(DONATION_RESERVATION_PREFIX)) {
+      realIds.push(invoiceId);
+      continue;
+    }
     try {
-      if (await closeOne(env, invoices, invoiceId, token, now)) summary.cancelled += 1;
-      else summary.left += 1;
+      if (await invoices.markCancelled(invoiceId, now)) {
+        summary.cancelled += 1;
+        console.log(`invoice sweep: ${invoiceId} reservation closed without calling PayPal`);
+      } else {
+        summary.left += 1;
+      }
     } catch (error) {
       summary.left += 1;
       console.error(`invoice sweep: ${invoiceId} failed, left pending`, error);
     }
   }
+
+  if (realIds.length > 0) {
+    let token: string;
+    try {
+      token = await accessToken(env);
+    } catch (error) {
+      console.error('invoice sweep: could not get a PayPal token', error instanceof PayPalError ? error.status : error);
+      summary.left += realIds.length;
+      console.log(
+        `invoice sweep: ${summary.cancelled} cancelled, ${summary.left} left pending of ${summary.considered}`,
+      );
+      return summary;
+    }
+
+    for (const invoiceId of realIds) {
+      try {
+        if (await closeOne(env, invoices, invoiceId, token, now)) summary.cancelled += 1;
+        else summary.left += 1;
+      } catch (error) {
+        summary.left += 1;
+        console.error(`invoice sweep: ${invoiceId} failed, left pending`, error);
+      }
+    }
+  }
+
   console.log(`invoice sweep: ${summary.cancelled} cancelled, ${summary.left} left pending of ${summary.considered}`);
   return summary;
 }
