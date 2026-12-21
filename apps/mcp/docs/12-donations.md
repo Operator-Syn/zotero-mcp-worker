@@ -69,7 +69,13 @@ unhandled event type are recorded in `donation_events` as `refused:<reason>` or
 `INVOICING.INVOICE.REFUNDED` writes `donation_refunded` and leaves
 `tenants.boost_until` exactly as it was. A refund reverses money, not time the
 tenant already spent under the boost; shortening it would also race the
-expiry boundary the next admission reads.
+expiry boundary the next admission reads. The same batch also moves the invoice
+row from `paid` to `reversed` (#166, below).
+
+A donation is not refundable: nothing in the product offers, requests or promises a refund. The
+branch exists because PayPal can still reverse a payment after the fact (a dispute, a chargeback,
+or the operator refunding from PayPal's side), and the row has to say so rather than keep reading
+`paid`.
 
 ## Creating the invoice
 
@@ -184,9 +190,68 @@ grants; the UPDATE matches no row.
 Why it exists (#164): until this transition, `status` stayed `pending` forever, so inside
 `DONATION_RESUME_WINDOW_MS` a second donation of the same amount was handed the invoice that was
 already paid, and PayPal showed a page with $0.00 due. `DONATION_RESUME_WINDOW_MS` now gates only
-genuinely unpaid invoices. There is no `paid_at` column: the grant row in `donation_events` already
-records when the money arrived. Migration `0011`'s comment still says the webhook does not write
+genuinely unpaid invoices. Migration `0011`'s comment still says the webhook does not write
 this table; migrations are append-only, so that sentence is left as history.
+
+### What the row says now (#161, #166, migration `0018`)
+
+`0018_donation_invoices_currency_and_state.sql` rebuilt the table, as `0017` rebuilt the audit's,
+because SQLite cannot alter a CHECK. Three things changed and every row was copied:
+
+- `currency` (`NOT NULL DEFAULT 'USD'`): the currency the amount was charged in. The code writes it
+  from `DONATION_CURRENCY` in `@zmcp/core`, the same constant the invoice payload uses, so the Worker
+  types no currency literal. Existing rows read `USD` because they were. An amount is never converted
+  back to dollars for storage, and nothing sums across currencies.
+- `paid_at` (epoch milliseconds, `NULL` until cleared): written by the paid delivery in the **same
+  statement** as `status = 'paid'`, still guarded by `status = 'pending'`, so a row is never paid
+  without its instant. Rows that were already `paid` before `0018` keep `NULL`; nothing invents one.
+- `status` is `pending`, `paid`, `reversed` or `cancelled`. `reversed` is something PayPal did.
+  `markReversed` moves a row **only** from `paid`, so a reversal can never apply to an unpaid
+  invoice, a replay is a no-op, and a reversed row cannot be marked paid again (`markPaid` needs
+  `pending`). Only the webhook writes it, on `INVOICING.INVOICE.REFUNDED`, in the same batch as the
+  `donation_refunded` audit row. A failure of that batch is logged and the `200` stands, like every
+  audit write here: the event is already recorded, so a PayPal retry would be skipped as a replay.
+
+The boost is untouched by a reversal, so a `reversed` row still carries the thirty days it bought.
+Apply `0018` to the remote database by hand (`packages/core/docs/01-schema-and-migrations.md`); the
+deployed Worker must not run ahead of it, because its insert names the new column.
+
+## Reading the history: `GET /connect/payments` (#168)
+
+The customer's own list of donations, for the statement page. Same session as every Connect
+route: the tenant is the one `AUTH.validateConnectSession` names, and a `tenant` in the query is
+never read. It selects only what the row holds (invoice id, amount, currency, status, `created_at`,
+`paid_at`) and shapes it:
+
+```json
+{
+  "payments": [
+    {
+      "invoiceId": "INV2-...",
+      "amount": "10.00",
+      "currency": "USD",
+      "status": "paid",
+      "createdAt": 1766300000000,
+      "paidAt": 1766300060000,
+      "days": 30
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+- **Order and paging.** Newest first. `limit` defaults to 25 and is capped at 100; `before` is an
+  exclusive `createdAt`. `nextCursor` is the last row's `createdAt` as a string when an older row
+  exists, otherwise `null`; the route reads one row past the page to know. `createdAt` and `paidAt`
+  are epoch milliseconds, numbers. A cursor on `createdAt` alone cannot split two rows of one
+  tenant created in the same millisecond; an invoice is a PayPal round trip, so that does not arise.
+- **`days`.** `BOOST_DURATION_DAYS` for `paid` and for `reversed` (it was paid, and a reversal
+  shortens nothing), `0` for `pending` and `cancelled`.
+- **Who may read.** Any signed-in account, suspended or not: money is not a reason to hide the record.
+  Signed out is `401`; an account with no tenant, or a tenant with no invoices, is `200` with an empty
+  list.
+- **What it never carries.** No payer, funding source, address or fee, and no total. Summing money would
+  have to name a currency, and a running figure reads as a balance when a donation buys time.
 
 ## Idempotency
 

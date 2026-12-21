@@ -77,8 +77,9 @@ export const AUDIT_SQL = {
 export class AuditRepository {
   constructor(private readonly db: D1Database) {}
 
-  async record(event: AuditEvent): Promise<void> {
-    await this.db
+  /** The insert, unrun, for a caller that batches it with another write. */
+  recordStatement(event: AuditEvent): D1PreparedStatement {
+    return this.db
       .prepare(AUDIT_SQL.insertAuditEvent)
       .bind(
         event.tenantId,
@@ -89,8 +90,11 @@ export class AuditRepository {
         event.eventId ?? null,
         event.amount ?? null,
         event.at,
-      )
-      .run();
+      );
+  }
+
+  async record(event: AuditEvent): Promise<void> {
+    await this.recordStatement(event).run();
   }
 
   async listForTenant(tenantId: string): Promise<AuditEvent[]> {

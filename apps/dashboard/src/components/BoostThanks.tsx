@@ -45,6 +45,11 @@ export function BoostThanks({ usage, now }: BoostThanksProps) {
         )}
       </p>
       <p className="thanks-when">{when}</p>
+      <p className="mt-2 text-[0.95rem]">
+        <a href="/connect/payments" className="underline decoration-blue-pen decoration-2 underline-offset-4">
+          See what you have paid
+        </a>
+      </p>
       <p className="thanks-sign">— from the desk at Eisora</p>
     </aside>
   );

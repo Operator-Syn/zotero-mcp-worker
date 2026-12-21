@@ -22,6 +22,7 @@ import {
   type AuditAction,
   AuditRepository,
   allowedDashboardOrigin,
+  BOOST_DURATION_DAYS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
   DONATION_RESUME_WINDOW_MS,
@@ -632,6 +633,70 @@ async function handleUsage(request: Request, env: Env): Promise<Response> {
   });
 }
 
+const PAYMENTS_DEFAULT_LIMIT = 25;
+const PAYMENTS_MAX_LIMIT = 100;
+const POSITIVE_INTEGER = /^[1-9][0-9]{0,15}$/;
+
+/**
+ * Statuses a payment was ever cleared under. A `reversed` row was `paid` first, and PayPal taking the
+ * money back does not shorten the boost, so it still bought its days; `pending` and `cancelled` never
+ * did. The days are `BOOST_DURATION_DAYS`, the constant `recordBoost` extends by, never a literal here.
+ */
+function daysBought(status: string): number {
+  return status === 'paid' || status === 'reversed' ? BOOST_DURATION_DAYS : 0;
+}
+
+/**
+ * `GET /connect/payments?before=<createdAt>&limit=<n>`: the signed-in person's own donation history,
+ * newest first, cursor-paged.
+ *
+ * The tenant is the account's, resolved from `AUTH.validateConnectSession` and nothing else: a
+ * `tenant` in the query string is not read. A suspended tenant reads its own history too, because
+ * money is not a reason to hide the record. An account with no tenant, or a tenant with no invoices,
+ * is `200` with an empty list. Each row is invoice id, amount, currency, status, `createdAt`, `paidAt`
+ * and the days it bought; there is no payer, funding source, address, fee or total. `limit` defaults
+ * to 25 and is capped at 100; `nextCursor` is the last row's `createdAt` as a string, or `null` when
+ * nothing older remains. Reading history charges nothing.
+ */
+async function handlePayments(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  const query = new URL(request.url).searchParams;
+  const beforeText = query.get('before');
+  const limitText = query.get('limit');
+  if (beforeText !== null && !POSITIVE_INTEGER.test(beforeText)) {
+    return json({ error: 'before is the createdAt of the last payment you have, a whole number.' }, 400);
+  }
+  if (limitText !== null && !POSITIVE_INTEGER.test(limitText)) {
+    return json({ error: `limit is a whole number from 1 to ${PAYMENTS_MAX_LIMIT}.` }, 400);
+  }
+  const before = beforeText === null ? null : Number(beforeText);
+  const limit = limitText === null ? PAYMENTS_DEFAULT_LIMIT : Math.min(Number(limitText), PAYMENTS_MAX_LIMIT);
+
+  const tenant = await env.DB.prepare(TENANT_ID_BY_ACCOUNT).bind(accountId).first<{ id: string }>();
+  if (tenant === null) return json({ payments: [], nextCursor: null });
+
+  // One more than asked for: its presence is the only way to know a next page exists.
+  const rows = await new DonationInvoiceRepository(env.DB).listForTenant(tenant.id, before, limit + 1);
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return json({
+    payments: page.map((row) => ({
+      invoiceId: row.invoiceId,
+      amount: row.amount,
+      currency: row.currency,
+      status: row.status,
+      createdAt: row.createdAt,
+      paidAt: row.paidAt,
+      days: daysBought(row.status),
+    })),
+    nextCursor: rows.length > limit && last !== undefined ? String(last.createdAt) : null,
+  });
+}
+
 /**
  * Clear the shared session cookie. Its attributes must match the one
  * `apps/auth/src/session.ts` sets, including the production registrable domain,
@@ -934,6 +999,7 @@ const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
   '/connect/tokens/create': 'POST',
   '/connect/tokens/revoke': 'POST',
   '/connect/donate': 'POST',
+  '/connect/payments': 'GET',
 };
 
 async function route(request: Request, env: Env): Promise<Response> {
@@ -957,6 +1023,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleTokenRevoke(request, env);
     case '/connect/donate':
       return handleDonate(request, env);
+    case '/connect/payments':
+      return handlePayments(request, env);
     default:
       return textResponse(404, 'Not found');
   }
