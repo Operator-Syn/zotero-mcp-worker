@@ -17,23 +17,36 @@ arithmetic are `packages/core/src/donations.ts`, over migration
 1. All five signature headers must be present:
    `paypal-transmission-id`, `paypal-transmission-time`,
    `paypal-transmission-sig`, `paypal-cert-url`, `paypal-auth-algo`. Missing
-   any is `400` and nothing is read from the body beyond the raw text.
-2. The raw body is read **once** and parsed **once**; that parsed object is the
+   any is `400` and the body is not read at all.
+2. A delivery whose `Content-Length` declares more than `MAX_EVENT_BYTES`
+   (64 KiB) is `400 {error:'body_too_large'}` before the body is read, and the
+   read itself is bounded: a body that declares no length, or understates the
+   one it declares, is refused the moment the bytes it actually sends pass the
+   cap. A measured invoice event is a few kilobytes, so the cap is headroom
+   rather than a limit a real delivery meets. It exists because this route is
+   unauthenticated until step 4: without it a caller holding no credential
+   could make the isolate buffer and parse a body up to the platform's own
+   request cap.
+3. The raw body is read **once** and parsed **once**; that parsed object is the
    `webhook_event` sent to PayPal.
-3. `POST {PAYPAL_API_BASE}/v1/oauth2/token` with
-   `grant_type=client_credentials` and the client id/secret in the `Basic`
-   header mints the access token.
 4. `POST {PAYPAL_API_BASE}/v1/notifications/verify-webhook-signature` receives
-   the five header values, `PAYPAL_WEBHOOK_ID`, and the event. Only
+   the five header values, `PAYPAL_WEBHOOK_ID`, and the event. Its bearer is the
+   token `src/paypal.ts` caches, not a mint of its own: one `client_credentials`
+   `POST {PAYPAL_API_BASE}/v1/oauth2/token` (client id and secret in the `Basic`
+   header) is reused for the lifetime the answer declares, less a 60-second
+   margin, so a delivery costs one subrequest instead of two. The cache is keyed
+   by API base and client id, an answer without a usable `expires_in` is reused
+   for one minute rather than assumed to live, and a `401` from PayPal drops the
+   token so the next delivery mints again. Only
    `verification_status === 'SUCCESS'` continues.
 5. `recordIfNew` inserts PayPal's `event.id` before any side effect. A replay
    is `200` immediately.
 6. The event is handled, its outcome is written, and the answer is `200`.
 
-A failed postback, a malformed body, or a body that is not a webhook event is
-`400` and changes no state. Everything PayPal may legitimately deliver — a
-partial payment, an unknown tenant, a refund, an event this endpoint does not
-handle — is `200`, because a `4xx` costs three days of retries.
+A failed postback, an oversized body, a malformed body, or a body that is not a
+webhook event is `400` and changes no state. Everything PayPal may legitimately
+deliver — a partial payment, an unknown tenant, a refund, an event this endpoint
+does not handle — is `200`, because a `4xx` costs three days of retries.
 
 `PAYPAL_API_BASE` is a plain var (`https://api-m.paypal.com`); the client id,
 client secret and webhook id are Worker secrets. They are required bindings:

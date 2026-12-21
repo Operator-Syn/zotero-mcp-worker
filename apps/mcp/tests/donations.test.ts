@@ -1,6 +1,8 @@
 import { effectiveLimits, TenantsRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_EVENT_BYTES } from '../src/donations';
 import worker from '../src/index';
+import { forgetAccessToken } from '../src/paypal';
 import { db, resetSchema, seed, TEST_ENV, tenantA } from './helpers/isolation';
 
 /**
@@ -9,6 +11,10 @@ import { db, resetSchema, seed, TEST_ENV, tenantA } from './helpers/isolation';
  * fully paid invoice grants, and every handled event answers `200`. PayPal is
  * stubbed at the global fetch: the configured base is a test host, so a missed
  * stub fails on DNS instead of reaching the real API.
+ *
+ * Issue #207: the same route is unauthenticated until the signature check, so
+ * it refuses a body above `MAX_EVENT_BYTES` before reading it, and it spends
+ * the access token `paypal.ts` caches rather than minting one per delivery.
  */
 
 const CTX = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -25,8 +31,14 @@ interface PayPalCall {
 
 let paypalCalls: PayPalCall[] = [];
 
-function stubPaypal(status: 'SUCCESS' | 'FAILURE' = 'SUCCESS'): void {
+interface PaypalStubOptions {
+  /** The lifetime the token answer declares, in seconds; PayPal sends ~32400. */
+  expiresIn?: number;
+}
+
+function stubPaypal(status: 'SUCCESS' | 'FAILURE' = 'SUCCESS', options: PaypalStubOptions = {}): void {
   paypalCalls = [];
+  const expiresIn = options.expiresIn ?? 3600;
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -36,13 +48,25 @@ function stubPaypal(status: 'SUCCESS' | 'FAILURE' = 'SUCCESS'): void {
         url,
         body: raw?.startsWith('{') === true ? (JSON.parse(raw as string) as Record<string, unknown>) : null,
       });
-      if (url.pathname === '/v1/oauth2/token') return Response.json({ access_token: 'test-access-token' });
+      if (url.pathname === '/v1/oauth2/token') {
+        return Response.json({ access_token: 'test-access-token', expires_in: expiresIn });
+      }
       if (url.pathname === '/v1/notifications/verify-webhook-signature') {
         return Response.json({ verification_status: status });
       }
       throw new Error(`unexpected fetch: ${url.href}`);
     }),
   );
+}
+
+/** How many times a client-credentials token was minted. */
+function tokenMints(): number {
+  return paypalCalls.filter((call) => call.url.pathname === '/v1/oauth2/token').length;
+}
+
+/** How many deliveries reached the verification postback. */
+function verifications(): number {
+  return paypalCalls.filter((call) => call.url.pathname === '/v1/notifications/verify-webhook-signature').length;
 }
 
 function envFor(): Env {
@@ -144,11 +168,16 @@ async function boostUntil(): Promise<number | null> {
 beforeEach(async () => {
   await resetSchema();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  // The token cache is module scope, so each case starts cold; otherwise a
+  // mint from an earlier case would decide what this one observes.
+  forgetAccessToken(envFor());
   await seed(tenantA());
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('POST /paypal/webhook', () => {
@@ -455,5 +484,143 @@ describe('the measured delivery shape', () => {
     const response = await deliver(bare);
     expect(response.status).toBe(200);
     await expect(donationRows()).resolves.toMatchObject([{ outcome: 'granted' }]);
+  });
+});
+
+/**
+ * Issue #207: the route is unauthenticated until the signature check, so both
+ * costs it pays before that check are capped — the bytes it buffers, and the
+ * mints it can be made to spend.
+ */
+describe('what an unauthenticated delivery may cost (#207)', () => {
+  /** A request whose body is a stream, so what the sender declares and what it
+   *  actually sends can be set apart. */
+  function streamed(body: ReadableStream<Uint8Array>, headers: Record<string, string>): Request {
+    return new Request(new URL('/paypal/webhook', String(TEST_ENV.MCP_RESOURCE)), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...SIGNATURE_HEADERS, ...headers },
+      body,
+    });
+  }
+
+  /** Ten 8 KiB chunks of `x`: a body that really is over the cap. */
+  function oversizedStream(): ReadableStream<Uint8Array> {
+    const chunk = new Uint8Array(8 * 1024).fill(0x78);
+    let sent = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent === 10) {
+          controller.close();
+          return;
+        }
+        sent += 1;
+        controller.enqueue(chunk);
+      },
+    });
+  }
+
+  /**
+   * A body that never delivers anything. A stream is pulled once as it starts,
+   * so a byte counter proves nothing; a source that never resolves does: if the
+   * route consumed this body the delivery would hang, and only a refusal that
+   * happens before the read can answer.
+   */
+  function silentStream(): ReadableStream<Uint8Array> {
+    return new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise<void>(() => {});
+      },
+    });
+  }
+
+  it('refuses a declared oversized body without reading it and never calls PayPal', async () => {
+    stubPaypal();
+    const request = streamed(silentStream(), {});
+    // Set after construction: the constructor derives `Content-Length` from the
+    // body and would drop a declared one, and the length is the sender's word
+    // that this case is about.
+    request.headers.set('content-length', String(MAX_EVENT_BYTES + 1));
+    expect(request.headers.get('content-length')).toBe(String(MAX_EVENT_BYTES + 1));
+
+    const response = await worker.fetch(request, envFor(), CTX);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'body_too_large' });
+    // Answering at all is the proof: the source above never delivers a byte, so
+    // a route that read this body would still be waiting.
+    expect(paypalCalls).toEqual([]);
+    await expect(donationRows()).resolves.toEqual([]);
+  });
+
+  it('refuses a body that declares no length once the bytes pass the cap, and never calls PayPal', async () => {
+    stubPaypal();
+    const request = streamed(oversizedStream(), {});
+    // No length to check, so only the reader can refuse this one.
+    expect(request.headers.get('content-length')).toBeNull();
+
+    const response = await worker.fetch(request, envFor(), CTX);
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'body_too_large' });
+    expect(paypalCalls).toEqual([]);
+    await expect(donationRows()).resolves.toEqual([]);
+  });
+
+  it('a body exactly at the cap is still read, verified and granted', async () => {
+    stubPaypal();
+    const event = paypalEvent('WH-AT-CAP-1', PAID, invoice());
+    // JSON allows trailing whitespace, so this is the same event at exactly the limit.
+    const body = JSON.stringify(event).padEnd(MAX_EVENT_BYTES, ' ');
+    const request = new Request(new URL('/paypal/webhook', String(TEST_ENV.MCP_RESOURCE)), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...SIGNATURE_HEADERS },
+      body,
+    });
+    // The constructor sends no `Content-Length` of its own, and the boundary is
+    // the declared length: a cap that refused `== MAX_EVENT_BYTES` would refuse
+    // this delivery.
+    request.headers.set('content-length', String(MAX_EVENT_BYTES));
+    expect(request.headers.get('content-length')).toBe(String(MAX_EVENT_BYTES));
+
+    const response = await worker.fetch(request, envFor(), CTX);
+
+    expect(response.status).toBe(200);
+    await expect(donationRows()).resolves.toMatchObject([{ event_id: 'WH-AT-CAP-1', outcome: 'granted' }]);
+    await expect(boostUntil()).resolves.not.toBeNull();
+  });
+
+  it('two deliveries in a row mint the PayPal token once', async () => {
+    stubPaypal();
+
+    expect((await deliver(paypalEvent('WH-CACHE-1', PAID, invoice()))).status).toBe(200);
+    expect((await deliver(paypalEvent('WH-CACHE-2', PAID, invoice()))).status).toBe(200);
+
+    expect(verifications()).toBe(2);
+    expect(tokenMints()).toBe(1);
+  });
+
+  it('a cached token that has reached its lifetime is minted again, never reused', async () => {
+    stubPaypal('SUCCESS', { expiresIn: 3600 });
+    const issued = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(issued);
+
+    expect((await deliver(paypalEvent('WH-AGE-1', PAID, invoice()))).status).toBe(200);
+    expect(tokenMints()).toBe(1);
+
+    now.mockReturnValue(issued + 3_600_000);
+    expect((await deliver(paypalEvent('WH-AGE-2', PAID, invoice()))).status).toBe(200);
+    expect(tokenMints()).toBe(2);
+  });
+
+  it('a verification failure still answers 400 while a token is cached', async () => {
+    stubPaypal('FAILURE');
+
+    const first = await deliver(paypalEvent('WH-FAIL-1', PAID, invoice()));
+    const second = await deliver(paypalEvent('WH-FAIL-2', PAID, invoice()));
+
+    expect([first.status, second.status]).toEqual([400, 400]);
+    expect(tokenMints()).toBe(1);
+    await expect(boostUntil()).resolves.toBeNull();
+    await expect(donationRows()).resolves.toEqual([]);
   });
 });
