@@ -15,6 +15,7 @@ import migration0010 from '../../../../packages/core/migrations/0010_access_toke
 import migration0011Donation from '../../../../packages/core/migrations/0011_donation_invoices.sql?raw';
 import migration0012 from '../../../../packages/core/migrations/0012_audit_credential_rotated.sql?raw';
 import migration0013 from '../../../../packages/core/migrations/0013_admissions.sql?raw';
+import migration0014 from '../../../../packages/core/migrations/0014_usage_notices.sql?raw';
 import migration0015FileLinks from '../../../../packages/core/migrations/0015_file_links.sql?raw';
 import worker from '../../src/index';
 
@@ -138,6 +139,7 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 export async function resetSchema(): Promise<void> {
   await db().batch([
+    db().prepare('DROP TABLE IF EXISTS usage_notices'),
     db().prepare('DROP TABLE IF EXISTS tenant_admissions'),
     db().prepare('DROP TABLE IF EXISTS donation_invoices'),
     db().prepare('DROP TABLE IF EXISTS file_links'),
@@ -164,6 +166,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0015FileLinks),
     ...statements(migration0012),
     ...statements(migration0013),
+    ...statements(migration0014),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }
