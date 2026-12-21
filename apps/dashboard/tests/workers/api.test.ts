@@ -112,7 +112,6 @@ describe('what the client makes of the answers', () => {
     const result = await api.state();
     expect(result).toEqual({
       kind: 'connected',
-      admitted: true,
       account: {
         zoteroUserId: '12345',
         permissions: PERMISSIONS,
@@ -144,37 +143,39 @@ describe('what the client makes of the answers', () => {
 
   it('reads connected:false as no key', async () => {
     const { api } = clientAnswering(() => Response.json({ connected: false, permissions: null, libraries: [] }));
-    await expect(api.state()).resolves.toEqual({ kind: 'no-key', admitted: true });
+    await expect(api.state()).resolves.toEqual({ kind: 'no-key' });
   });
 
   /**
-   * Admission decides whether the page shows a key field at all, so it is read strictly: absent is the pre-gate server,
-   * where everyone was admitted; anything present that is not the boolean `true` must not widen access.
+   * The beta is open, so `admitted` is not a claim this page reads. A server still sending it — an old one, or a
+   * rollback — must not narrow the page: the field would only ever say what the route in front of it already decided.
    */
-  it('reads admission, defaulting a missing field to admitted and refusing any other claim', async () => {
+  it('ignores an `admitted` claim in the state, whatever it says', async () => {
     const state = (admitted: unknown, present = true) => {
       const body: Record<string, unknown> = { connected: false, permissions: null, libraries: [] };
       if (present) body.admitted = admitted;
       return clientAnswering(() => Response.json(body)).api.state();
     };
 
-    await expect(state(false)).resolves.toMatchObject({ admitted: false });
-    await expect(state(undefined, false)).resolves.toMatchObject({ admitted: true });
-    await expect(state('true')).resolves.toMatchObject({ admitted: false });
-    await expect(state(1)).resolves.toMatchObject({ admitted: false });
-    await expect(state({ admitted: true })).resolves.toMatchObject({ admitted: false });
-    await expect(state(true)).resolves.toMatchObject({ admitted: true });
+    await expect(state(false)).resolves.toEqual({ kind: 'no-key' });
+    await expect(state(undefined, false)).resolves.toEqual({ kind: 'no-key' });
+    await expect(state(true)).resolves.toEqual({ kind: 'no-key' });
+    await expect(state('true')).resolves.toEqual({ kind: 'no-key' });
   });
 
-  it('reads a 403 not_admitted as waiting, and any other 403 as the server wrote it', async () => {
+  it('reports a 403 from the paste as the server wrote it, because the retired refusal is gone', async () => {
     const answer = (body: unknown) => clientAnswering(() => Response.json(body, { status: 403 })).api.submitKey(KEY);
 
+    // A body that still carries the old code is not special-cased: whatever a 403 says is what the person reads.
     await expect(
       answer({
         error: 'Your account is not admitted to the beta yet. We will email you when it is.',
         code: 'not_admitted',
       }),
-    ).resolves.toEqual({ kind: 'not-admitted' });
+    ).resolves.toEqual({
+      kind: 'failed',
+      message: 'Your account is not admitted to the beta yet. We will email you when it is.',
+    });
     await expect(answer({ error: 'That key belongs to another account.' })).resolves.toEqual({
       kind: 'failed',
       message: 'That key belongs to another account.',

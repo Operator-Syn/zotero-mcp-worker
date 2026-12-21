@@ -16,11 +16,10 @@
  * undecryptable rows. Only the caller's own policy refusal (read-only, no write
  * opt-in) names its reason, and that reveals nothing about another tenant.
  *
- * Beta admission is its own refusal, `403` with `code: "not_admitted"`, and it
- * comes before every other check that hands the tenant a capability: an
- * unadmitted tenant must not spend budget, take a render slot or reach Zotero.
- * It is deliberately not a `401`: the credential is real and the account is
- * waiting, and calling that a broken login is the wrong message.
+ * Beta admission is no longer a refusal. It used to be `403 not_admitted` for a
+ * tenant the operator had not admitted; the beta is open, so a tenant seen for
+ * the first time is recorded in `tenant_admissions` and the request continues.
+ * Nothing in this file turns a tenant away for not being on a list.
  *
  * The interim principal is an opaque bearer token stored as SHA-256 in
  * `tenant_tokens`; M2 replaces `authorizeTenantRequest` with a JWT `iss`/`sub`
@@ -36,6 +35,7 @@ import {
   decryptKey,
   effectiveLimits,
   type MasterKeyring,
+  OPEN_BETA_ADMITTED_BY,
   type RateRefused,
   type Tenant,
   TenantsRepository,
@@ -146,31 +146,31 @@ export async function authorized(request: Request, env: Env): Promise<boolean> {
 }
 
 /**
- * The beta-admission refusal, next to the others so the shape cannot drift.
+ * Record that a tenant is in the beta, the first time it is seen.
  *
- * `403`, never `401`: a signed-in person with a real credential reads a `401` as
- * a broken login, while `403` with a code says the account is real and waiting.
- * `/connect/state` is the one route that answers an unadmitted account instead
- * of refusing it, so the dashboard can render a waiting state.
+ * The beta is open (Yashindo, 2026-12-21), so this admits instead of refusing:
+ * there is no state in which a signed-in person holding a valid key is turned
+ * away. `ON CONFLICT DO NOTHING` keeps the first row exactly as written, so an
+ * admission an operator recorded by hand is never relabelled by a later
+ * sighting.
+ *
+ * A failure here is logged and the request continues. Admission is now
+ * bookkeeping, and a D1 hiccup must not lock a customer out of something they
+ * are paying for; the next request writes the row.
  */
-export function notAdmitted(): Response {
-  return new Response(
-    JSON.stringify({
-      error: 'Your account is not admitted to the beta yet. We will email you when it is.',
-      code: 'not_admitted',
-    }),
-    { status: 403, headers: { 'Content-Type': 'application/json' } },
-  );
-}
-
-/**
- * The one admission check every path that hands a tenant its capability calls.
- * `null` means admitted; a response means refuse with it. One statement, one
- * answer, so the gate and the Connect routes cannot disagree about a tenant.
- */
-export async function admissionRefused(env: Env, tenantId: string): Promise<Response | null> {
-  if (await new AdmissionRepository(env.DB).isAdmitted(tenantId)) return null;
-  return notAdmitted();
+export async function admitIfNeeded(env: Env, tenantId: string): Promise<void> {
+  try {
+    const repository = new AdmissionRepository(env.DB);
+    if (await repository.isAdmitted(tenantId)) return;
+    await repository.admit({
+      tenantId,
+      at: Date.now(),
+      by: OPEN_BETA_ADMITTED_BY,
+      note: 'first seen while the beta was open',
+    });
+  } catch (error) {
+    console.error('admission: could not record', error);
+  }
 }
 
 export function unauthorized(): Response {
@@ -407,11 +407,9 @@ async function continueWithTenant(
   // are 401 with the same body, and neither reaches the credential row.
   if (tenant.status === 'suspended') return { ok: false, response: unauthorized() };
 
-  // Admission is the operator's allow-list and it precedes everything else a
-  // tenant could spend: no budget, no render slot, no Zotero request. A refused
-  // tenant is checked here so a later `consumeUsage` can never be reached.
-  const notInBeta = await admissionRefused(env, tenant.id);
-  if (notInBeta !== null) return { ok: false, response: notInBeta };
+  // The beta is open, so the fact is recorded rather than demanded: a tenant
+  // seen for the first time gets its row here, before anything is charged.
+  await admitIfNeeded(env, tenant.id);
 
   const credential = await repository.getActiveCredential(tenant.id);
   if (credential === null) return { ok: false, response: refused(403, NO_KEY) };

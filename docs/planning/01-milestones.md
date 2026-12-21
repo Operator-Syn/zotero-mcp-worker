@@ -317,6 +317,36 @@ Still open before M6 is finished:
 with a `donation_received` audit row; an unsigned delivery refused `400`; the donate route refusing
 an unauthenticated call; and a schema built from every migration into an empty database.
 
+## M7 — Email, built in slices
+
+**Opened 2026-12-21, because the beta opened without it.**
+
+The dashboard used to hold every signed-in stranger at a page that ended _We will email you when
+it is._ That promise was the reason the wait was tolerable and it was the one thing the deployment
+could not do: no sending identity, no provider, no consent record, no bounce handling. Opening the
+beta retired the promise with the wait — anyone who signs in is in — so email is no longer a gate
+on the beta. It is the channel the rest of the product assumes exists.
+
+What it is now: **nothing.** There is no mailer, no domain, no table. Everything below is a plan,
+and each slice in the table already has its issue — #133, #134, #135, #136, #137, #138, in that
+order of dependency.
+
+The order matters, because each slice is only useful once the one before it is true:
+
+| Slice                      | What it delivers                                                                                                        | Why it comes here                                                                   |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| A sending identity         | A provider, a from-domain on the Cloudflare zone, SPF/DKIM/DMARC, and one message delivered to the operator's own inbox | Nothing else can be tested without a message that arrives                           |
+| A mailer with a send log   | One `sendMail` entry point, one template renderer, one `email_log` row per attempt, idempotent on a key                 | Every later slice needs the same guarantees, and none of them should grow their own |
+| A welcome on first connect | The one message a new customer gets: what the product does, what is stored, where the limits are                        | It replaces the paragraph an operator currently types by hand (`admit.mjs`)         |
+| Consent and leaving        | What may be sent, what may not, an unsubscribe that is honoured, and where the record lives                             | Bulk mail before this is a one-way door                                             |
+| Receipts                   | A donation receipt from Eisora, not only PayPal's                                                                       | Money already moves; the paper trail is PayPal's alone                              |
+| Notices by email           | The allowance and boost notices (#28, #113, #115, #116) gain an email channel beside the in-product one                 | Last, because the product already says these things where the customer is           |
+
+Two rules for all six: **a failed email never fails the request that caused it** (a sign-in, a
+payment, a tool call), and **nothing is sent to an address that was not given by the person for
+that purpose** — the address on `accounts.email` comes from Google sign-in, and using it for
+marketing is a different consent from using it for a receipt.
+
 ## Deliberately not built
 
 - A web dashboard. The v1 surface is one Connect page plus the processor's own checkout.

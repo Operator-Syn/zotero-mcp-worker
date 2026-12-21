@@ -18,8 +18,9 @@ const KEY = 'Zk9Qm2Xr7Lp4Vt8Nc3Hb6W';
 const PRIVACY = `${LANDING_URL}privacy`;
 
 /** The two answers `/connect/state` gives a signed-in account, differing only in admission. */
-const NO_KEY = { connected: false, admitted: true, permissions: null, libraries: [] };
+const NO_KEY = { connected: false, permissions: null, libraries: [] };
 const NOT_ADMITTED = { connected: false, admitted: false, permissions: null, libraries: [] };
+// Kept on purpose: an old server's claim, which the page must ignore.
 
 interface Sent {
   readonly method: string;
@@ -102,51 +103,34 @@ describe('1. the telling comes before the key field', () => {
   });
 });
 
-describe('2. signed in, not in the beta', () => {
-  it('says what is true in order, and shows no key field at all', async () => {
-    const { container, count } = renderPage({ 'GET /connect/state': () => Response.json(NOT_ADMITTED) });
+describe('2. the beta is open', () => {
+  it('shows the form to a signed-in account whatever an old server says about admission', async () => {
+    // A server that still sends `admitted: false` is one this page has outlived: the state route decides, the field
+    // does not, and there is no waiting copy left to show for it.
+    const { container } = renderPage({ 'GET /connect/state': () => Response.json(NOT_ADMITTED) });
 
-    await screen.findByText(/You are signed in\./);
-    expect(screen.getByText(/This account is not in the beta yet\./)).toBeTruthy();
-    expect(screen.getByText(/You have not given us a Zotero key, so nothing of your/)).toBeTruthy();
-    // Not "nothing is stored": signing in already wrote the account row with the Google identifier and the email
-    // the privacy policy says is kept, so that sentence would claim less storage than exists.
-    expect(screen.queryByText(/Nothing is stored about you/)).toBeNull();
-    expect(screen.getByText(/We will email you when it is\./)).toBeTruthy();
+    await screen.findByLabelText('Zotero API key');
+    expect(screen.getByRole('button', { name: 'Connect this key' })).toBeTruthy();
 
-    expect(screen.queryByRole('textbox')).toBeNull();
-    expect(container.querySelector('input')).toBeNull();
-    expect(container.querySelector('form')).toBeNull();
-    expect(screen.queryByLabelText('Zotero API key')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Connect this key' })).toBeNull();
-    expect(screen.queryByRole('heading', { name: 'What Eisora stores' })).toBeNull();
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    // The way out is still there.
-    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
-    expect(count('GET /connect/state')).toBe(1);
+    const text = document.body.textContent ?? '';
+    expect(text).not.toContain('Waiting for the beta');
+    expect(text).not.toContain('not in the beta');
+    expect(text).not.toContain('We will email you');
+    expect(container.querySelector('form')).not.toBeNull();
   });
 
-  it('turns a 403 not_admitted during the paste into the waiting state, not a form error', async () => {
-    const { count } = renderPage({
+  it('shows a 403 from the paste as the server wrote it, and keeps the field', async () => {
+    renderPage({
       'GET /connect/state': () => Response.json(NO_KEY),
-      'POST /connect/key': () =>
-        Response.json(
-          {
-            error: 'Your account is not admitted to the beta yet. We will email you when it is.',
-            code: 'not_admitted',
-          },
-          { status: 403 },
-        ),
+      'POST /connect/key': () => Response.json({ error: 'That key belongs to another account.' }, { status: 403 }),
     });
 
     await userEvent.type(await screen.findByLabelText('Zotero API key'), KEY);
     await userEvent.click(screen.getByRole('button', { name: 'Connect this key' }));
 
-    await screen.findByText(/This account is not in the beta yet\./);
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByLabelText('Zotero API key')).toBeNull();
-    expect(count('POST /connect/key')).toBe(1);
+    await screen.findByText('That key belongs to another account.');
+    // A refusal is not a move to another page: the person is still where they can correct the key.
+    expect(screen.getByLabelText('Zotero API key')).toBeTruthy();
   });
 });
 
