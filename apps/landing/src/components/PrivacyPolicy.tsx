@@ -150,6 +150,11 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           policy.
         </p>
         <p>
+          When a check at Zotero fails, or a message we tried to send to you fails, Eisora records which part failed and
+          what the other service answered, so that we can look it up when you write to us instead of guessing. That
+          record names the kind of failure and the answer it gave; it never holds your Zotero key.
+        </p>
+        <p>
           <strong className="font-bold italic">Zotero</strong> receives the requests we make to its API with your key,
           and returns your library data.
         </p>
