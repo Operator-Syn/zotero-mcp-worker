@@ -119,9 +119,22 @@ describe('the amount', () => {
     const { api } = stub({});
     const { container } = render(<DonateControl api={api} />);
     const text = container.textContent ?? '';
+    // Every figure is interpolated from the mirrored constants, so a drift in core's numbers either changes this
+    // sentence or fails the mirror tests below, and never leaves a second copy typed here.
     expect(text).toContain(`${BOOST_MULTIPLIER}× your daily allowance for ${DONATION_BOOST_DAYS} days`);
     expect(text).toContain(`A second donation adds ${boostDaysAfter(1)} more days`);
-    expect(text).toContain(`From ${DONATION_MIN_AMOUNT} to ${DONATION_MAX_AMOUNT}`);
+    expect(text).toContain(`From $${DONATION_MIN_AMOUNT} to $${DONATION_MAX_AMOUNT}.`);
+  });
+
+  it('types neither figure into the component, so the sentence is the constants and no second copy', () => {
+    // The rendered assertion above cannot tell an interpolation from a literal that happens to equal it, so this reads
+    // the source: the sentence has to name the imports, and neither figure may appear spelled out.
+    const path = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/components/DonateControl.tsx');
+    const source = readFileSync(path, 'utf8');
+    expect(source).toMatch(/\{BOOST_MULTIPLIER\}× your daily allowance for \{DONATION_BOOST_DAYS\} days/);
+    expect(source).toMatch(/\{boostDaysAfter\(1\)\} more days/);
+    expect(source).not.toMatch(/2× your daily allowance/);
+    expect(source).not.toMatch(/for 30 days/);
   });
 });
 

@@ -69,7 +69,7 @@ export function DonateControl({ api }: DonateControlProps) {
           className="mt-2 block w-full border-0 border-b-2 border-ink bg-transparent px-1 py-2 text-[1.05rem] text-ink focus:outline-none focus-visible:border-blue-pen"
         />
         <p id="donate-range" className="mt-3 text-[0.95rem] text-ink-soft">
-          From {DONATION_MIN_AMOUNT} to {DONATION_MAX_AMOUNT}.
+          {`From $${DONATION_MIN_AMOUNT} to $${DONATION_MAX_AMOUNT}.`}
         </p>
         {problem !== null && (
           <p id="donate-error" role="alert" className="mt-3 text-[1.05rem] text-red-pen">
