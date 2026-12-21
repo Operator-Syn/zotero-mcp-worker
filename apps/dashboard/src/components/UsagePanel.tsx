@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { useEffect, useState } from 'react';
 import { allowanceWarning, BOOST_ENDED_VISIBLE_MS } from '~/lib/allowance';
 import type { ConnectApi, Usage } from '~/lib/api';
+import { useRefetchOnFocus } from '~/lib/useRefetchOnFocus';
 import { BoostThanks } from './BoostThanks';
 import { Drawer } from './Drawer';
 
@@ -65,6 +66,7 @@ function Meter({ api }: UsagePanelProps) {
     staleTime: 0,
     refetchOnWindowFocus: true,
   });
+  useRefetchOnFocus(query.refetch);
   const now = useNow();
   const boosted = query.data !== undefined && query.data.boostUntil !== null && query.data.boostUntil > now;
   const summary = query.isError
