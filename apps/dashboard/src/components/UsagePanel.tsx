@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { allowanceWarning, BOOST_ENDED_VISIBLE_MS } from '~/lib/allowance';
 import type { ConnectApi, Usage } from '~/lib/api';
 import { BoostThanks } from './BoostThanks';
+import { DonateControl } from './DonateControl';
 import { Drawer } from './Drawer';
 
 /** How often the meter is asked for again. The counter only moves when the person's own assistant calls arrive. */
@@ -98,6 +99,9 @@ function Meter({ api }: UsagePanelProps) {
           <Figures usage={query.data} now={now} />
         )}
       </section>
+      {/* The entrance to a donation (issue #151), inside the allowance drawer because that is what a donation buys. It
+          stands outside the meter's own states on purpose: an invoice can be started whether or not the meter read. */}
+      <DonateControl api={api} />
     </Drawer>
   );
 }
