@@ -488,6 +488,16 @@ describe('the allowance warning line', () => {
     expect(lines(container)).toEqual([line]);
   });
 
+  it('announces the crossing instead of only drawing it, because the line appears on its own', async () => {
+    // The panel polls, so the line can arrive while a person is on the page. Drawn but not announced, a
+    // screen-reader user never hears the one thing this slice exists to say.
+    const { container } = await shown({ used: 18000, remaining: 2000 });
+    expect(lines(container)).toEqual([LINES[2]]);
+    expect(screen.getByRole('status').textContent).toBe(LINES[2]);
+    const silent = await shown({ used: 9800, remaining: 10200 });
+    expect(silent.container.textContent).not.toMatch(WARNING);
+  });
+
   it('keeps the lower line until the threshold itself is reached', async () => {
     const { container } = await shown({ used: 14999, remaining: 5001 });
     expect(lines(container)).toEqual([LINES[0]]);

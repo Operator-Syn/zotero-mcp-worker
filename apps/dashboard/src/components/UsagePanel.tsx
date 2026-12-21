@@ -124,7 +124,13 @@ function Figures({ usage, now }: FiguresProps) {
         max={usage.limit}
         value={Math.min(usage.used, usage.limit)}
       />
-      {warning === null ? null : <p className="mt-2 text-[0.95rem] text-ink-soft">{warning}</p>}
+      {/* It appears on its own while the tab is open, because the meter polls: `role="status"` is what makes
+          the crossing news to a screen reader instead of a silent change to a paragraph. */}
+      {warning === null ? null : (
+        <p role="status" className="mt-2 text-[0.95rem] text-ink-soft">
+          {warning}
+        </p>
+      )}
       <p className="mt-2 text-[1.05rem] text-ink">
         {plural(usage.readCalls, 'request')}, {plural(usage.pages, 'scanned page')}
       </p>

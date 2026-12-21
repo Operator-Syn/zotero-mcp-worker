@@ -22,8 +22,8 @@ const WARNING_COPY: Readonly<Record<(typeof ALLOWANCE_WARNINGS)[number], string>
  * does, so the panel never warns before the server would have.
  */
 export function allowanceWarning(usage: Pick<Usage, 'used' | 'limit' | 'remaining'>): string | null {
-  if (usage.remaining === 0) return SPENT;
   if (usage.limit <= 0) return null;
+  if (usage.remaining === 0) return SPENT;
   for (const percent of [...ALLOWANCE_WARNINGS].reverse()) {
     if (usage.used * 100 >= percent * usage.limit) return WARNING_COPY[percent];
   }
