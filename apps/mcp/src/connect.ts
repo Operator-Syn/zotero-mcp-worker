@@ -807,8 +807,13 @@ async function handlePayments(request: Request, env: Env): Promise<Response> {
   const before = beforeText === null ? null : Number(beforeText);
   const limit = limitText === null ? PAYMENTS_DEFAULT_LIMIT : Math.min(Number(limitText), PAYMENTS_MAX_LIMIT);
 
+  // Whose statement this is, for the same reason the state route says it: a page of
+  // somebody's money should name the somebody. Read by the session's own id only.
+  const signedIn = await env.DB.prepare(SIGNED_IN_EMAIL).bind(accountId).first<{ email: string | null }>();
+  const account = { email: signedIn?.email ?? null };
+
   const tenant = await env.DB.prepare(TENANT_ID_BY_ACCOUNT).bind(accountId).first<{ id: string }>();
-  if (tenant === null) return json({ payments: [], nextCursor: null });
+  if (tenant === null) return json({ account, payments: [], nextCursor: null });
 
   // One more than asked for: its presence is the only way to know a next page exists.
   const rows = await new DonationInvoiceRepository(env.DB).listForTenant(tenant.id, before, limit + 1);
@@ -819,6 +824,7 @@ async function handlePayments(request: Request, env: Env): Promise<Response> {
   // still the last row read, or a page boundary could repeat or skip one.
   const last = page.at(-1);
   return json({
+    account,
     payments: page
       .filter((row) => !row.invoiceId.startsWith(DONATION_RESERVATION_PREFIX))
       .map((row) => ({

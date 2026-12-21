@@ -71,6 +71,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('whose statement it is', () => {
+  it('names the signed-in address in the masthead', async () => {
+    const { api } = stubPayments(() =>
+      Response.json({ account: { email: 'payer@example.com' }, payments: [row()], nextCursor: null }),
+    );
+    render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
+    const line = await screen.findByText(/signed in as/i);
+    expect(line.textContent).toContain('payer@example.com');
+  });
+
+  it('says nothing when the answer names no account', async () => {
+    const { api } = statement([row()]);
+    render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
+    await screen.findByRole('list');
+    expect(screen.queryByText(/signed in as/i)).toBeNull();
+  });
+});
+
 describe('the statement rows', () => {
   it('renders one row per payment in the order the server sent, with date, amount and currency, status and days', async () => {
     const newer = row({ invoiceId: 'INV-NEW', amount: '1.25', status: 'pending', days: 0, paidAt: null });

@@ -35,7 +35,7 @@ type View =
   | { readonly phase: 'checking' }
   | { readonly phase: 'unavailable'; readonly message: string }
   | { readonly phase: 'signed-out'; readonly message: string | null }
-  | { readonly phase: 'no-key'; readonly form: FormStatus }
+  | { readonly phase: 'no-key'; readonly form: FormStatus; readonly email: string | null }
   | { readonly phase: 'suspended'; readonly reason: string; readonly email: string | null }
   | { readonly phase: 'connected'; readonly account: Account; readonly disconnect: DisconnectStatus };
 
@@ -54,7 +54,7 @@ function viewFor(result: StateResult): View {
     case 'signed-out':
       return { phase: 'signed-out', message: null };
     case 'no-key':
-      return { phase: 'no-key', form: IDLE_FORM };
+      return { phase: 'no-key', form: IDLE_FORM, email: result.email };
     case 'connected':
       return { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT };
     case 'suspended':
@@ -102,14 +102,26 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
 
   async function submitKey(key: string) {
     setNotice(null);
-    setView({ phase: 'no-key', form: { status: 'submitting' } });
+    // The address survives every step of a submit: the person is signed in throughout,
+    // and a refusal is exactly when looking at the wrong account matters.
+    setView({ phase: 'no-key', form: { status: 'submitting' }, email: view.phase === 'no-key' ? view.email : null });
     const result = await api.submitKey(key);
     switch (result.kind) {
       case 'refused':
-        setView({ phase: 'no-key', form: { status: 'refused', message: result.message } });
+        setView({
+          phase: 'no-key',
+          form: { status: 'refused', message: result.message },
+          email: view.phase === 'no-key' ? view.email : null,
+        });
         return;
       case 'failed':
-        setView({ phase: 'no-key', form: { status: 'failed', message: result.message } });
+        // The address survives a refused key: the person is still signed in, and this
+        // is exactly the moment they may be looking at the wrong account.
+        setView({
+          phase: 'no-key',
+          form: { status: 'failed', message: result.message },
+          email: view.phase === 'no-key' ? view.email : null,
+        });
         return;
       case 'signed-out':
         setView({ phase: 'signed-out', message: result.message });
@@ -174,7 +186,13 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
 
   // Whose account this page is showing, on every phase that has one. The signed-out
   // phase deliberately has none: nobody is signed in, so there is nothing to name.
-  const signedInAs = view.phase === 'connected' ? view.account.email : view.phase === 'suspended' ? view.email : null;
+  // Every phase that has an account names it. Signed-out does not, because nobody is.
+  const signedInAs =
+    view.phase === 'connected'
+      ? view.account.email
+      : view.phase === 'suspended' || view.phase === 'no-key'
+        ? view.email
+        : null;
 
   return (
     <div className="flex min-h-dvh flex-col">

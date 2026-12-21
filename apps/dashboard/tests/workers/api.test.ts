@@ -126,6 +126,20 @@ describe('what the client makes of the answers', () => {
     });
   });
 
+  it('carries the address on a no-key answer and on a statement', async () => {
+    const noKey = clientAnswering(() =>
+      Response.json({ account: { email: 'reader@example.com' }, connected: false, permissions: null, libraries: [] }),
+    );
+    const state = await noKey.api.state();
+    expect(state.kind === 'no-key' ? state.email : 'unreached').toBe('reader@example.com');
+
+    const listed = clientAnswering(() =>
+      Response.json({ account: { email: 'payer@example.com' }, payments: [], nextCursor: null }),
+    );
+    const statement = await listed.api.getPayments();
+    expect(statement.kind === 'listed' ? statement.email : 'unreached').toBe('payer@example.com');
+  });
+
   it('reads the signed-in address out of the state, and keeps it out of every other field', async () => {
     const { api } = clientAnswering(() =>
       Response.json({
@@ -176,7 +190,7 @@ describe('what the client makes of the answers', () => {
 
   it('reads connected:false as no key', async () => {
     const { api } = clientAnswering(() => Response.json({ connected: false, permissions: null, libraries: [] }));
-    await expect(api.state()).resolves.toEqual({ kind: 'no-key' });
+    await expect(api.state()).resolves.toEqual({ kind: 'no-key', email: null });
   });
 
   /**
@@ -190,10 +204,10 @@ describe('what the client makes of the answers', () => {
       return clientAnswering(() => Response.json(body)).api.state();
     };
 
-    await expect(state(false)).resolves.toEqual({ kind: 'no-key' });
-    await expect(state(undefined, false)).resolves.toEqual({ kind: 'no-key' });
-    await expect(state(true)).resolves.toEqual({ kind: 'no-key' });
-    await expect(state('true')).resolves.toEqual({ kind: 'no-key' });
+    await expect(state(false)).resolves.toEqual({ kind: 'no-key', email: null });
+    await expect(state(undefined, false)).resolves.toEqual({ kind: 'no-key', email: null });
+    await expect(state(true)).resolves.toEqual({ kind: 'no-key', email: null });
+    await expect(state('true')).resolves.toEqual({ kind: 'no-key', email: null });
   });
 
   it('reports a 403 from the paste as the server wrote it, because the retired refusal is gone', async () => {

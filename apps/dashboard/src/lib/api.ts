@@ -57,7 +57,7 @@ export interface Account {
 
 export type StateResult =
   | { readonly kind: 'signed-out' }
-  | { readonly kind: 'no-key' }
+  | { readonly kind: 'no-key'; readonly email: string | null }
   | { readonly kind: 'connected'; readonly account: Account }
   /** The operator paused this account. `reason` is the server's own sentence; `suspendedAt` is an ISO instant or null. */
   | {
@@ -183,7 +183,13 @@ export interface Payment {
 
 /** `nextCursor` is the `createdAt` to ask for the next page with, or null when this was the last. */
 export type PaymentsResult =
-  | { readonly kind: 'listed'; readonly payments: readonly Payment[]; readonly nextCursor: string | null }
+  | {
+      readonly kind: 'listed';
+      readonly payments: readonly Payment[];
+      readonly nextCursor: string | null;
+      /** Whose statement it is, so the page can name the account. Null when the server sent none. */
+      readonly email: string | null;
+    }
   | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
 
@@ -351,7 +357,7 @@ function parsePayments(body: unknown): PaymentsResult {
     if (payment === null) return { kind: 'failed', message: UNREADABLE };
     payments.push(payment);
   }
-  return { kind: 'listed', payments, nextCursor };
+  return { kind: 'listed', payments, nextCursor, email: signedInEmail(body) };
 }
 
 function parseToken(raw: unknown): AccessToken | null {
@@ -403,7 +409,7 @@ function parseState(body: unknown): StateResult {
       email: signedInEmail(body),
     };
   }
-  if (!body.connected) return { kind: 'no-key' };
+  if (!body.connected) return { kind: 'no-key', email: signedInEmail(body) };
   if (typeof body.zoteroUserId !== 'string') return { kind: 'failed', message: UNREADABLE };
   return {
     kind: 'connected',
