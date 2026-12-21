@@ -35,8 +35,7 @@ function ClaimParagraph({ claim, number, resolved, onResolve }: ClaimParagraphPr
           onClick={() => onResolve(claim.id)}
           aria-describedby={spanId}
           aria-label={resolved ? `${claim.pen} Answered` : `${claim.pen} Ask the assistant to find the source`}
-          style={{ '--note-tilt': `${number % 2 === 0 ? 3 : -3}deg`, rotate: `${number % 2 === 0 ? 3 : -3}deg` }}
-          className="pen-note group relative block text-left disabled:opacity-60"
+          className={`pen-note group ${number % 2 === 0 ? '[--note-tilt:3deg] rotate-[3deg]' : '[--note-tilt:-3deg] rotate-[-3deg]'} relative block text-left disabled:opacity-60`}
         >
           <span className="strike text-[2.35rem] sm:text-[2.7rem]" data-struck={resolved}>
             {claim.pen}
@@ -124,13 +123,11 @@ export function Hero() {
           <div className="relative isolate">
             <div
               aria-hidden="true"
-              className="sheet sheet-old absolute inset-0 -z-10 translate-x-3 translate-y-4"
-              style={{ '--tilt': '2.4deg' }}
+              className="sheet sheet-old absolute inset-0 -z-10 translate-x-3 translate-y-4 [--tilt:2.4deg]"
             />
             <div
               aria-hidden="true"
-              className="sheet sheet-old absolute inset-0 -z-20 -translate-x-2 translate-y-6"
-              style={{ '--tilt': '-1.8deg' }}
+              className="sheet sheet-old absolute inset-0 -z-20 -translate-x-2 translate-y-6 [--tilt:-1.8deg]"
             />
 
             <Sheet
@@ -220,12 +217,7 @@ export function Hero() {
               className="absolute -left-14 -top-8 hidden size-14 rotate-[-30deg] text-ink-soft/60 sm:block"
               delay={650}
             />
-            <p
-              className="sticky-note animate-bob w-fit px-9 py-3 text-[3.2rem] leading-[0.9]"
-              style={{ '--tilt': '3deg' }}
-            >
-              Beta
-            </p>
+            <p className="sticky-note animate-bob w-fit px-9 py-3 text-[3.2rem] leading-[0.9] [--tilt:3deg]">Beta</p>
             <BurstMark className="absolute -right-8 -top-6 size-10 text-red-pen" delay={800} />
           </div>
         </div>
