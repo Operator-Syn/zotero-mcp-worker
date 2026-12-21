@@ -85,7 +85,7 @@ export function DonateFab({ api }: DonateFabProps) {
         <h2 id={titleId} className="sr-only">
           Make a donation
         </h2>
-        <DonateControl api={api} />
+        <DonateControl api={api} topRule={false} />
       </div>
     </div>,
     document.body,

@@ -477,12 +477,6 @@
     outline: 3px solid var(--color-blue-pen);
     outline-offset: 2px;
   }
-  /* The control keeps the separator it had as the last block of a drawer; at the head of its own panel there is nothing above it. */
-  .donate-panel > div:last-child {
-    margin-top: 0;
-    border-top: 0;
-    padding-top: 0;
-  }
   /* A cabinet drawer under the pointer marks its real tab, so it is plain which one it stands for. */
   .drawer[data-cabinet-hover] > .drawer-tab {
     outline: 2px dashed var(--color-blue-pen);

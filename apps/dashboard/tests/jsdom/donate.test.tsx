@@ -433,4 +433,17 @@ describe('the floating button', () => {
     expect(fab).not.toContain('display: none');
     expect(/\.donate-panel \{[^}]*\}/.exec(css)?.[0]).toContain('overflow-y: auto');
   });
+  it('draws the separator in the drawer and not at the head of its own panel', () => {
+    // The border classes are Tailwind utilities, which sit in a later cascade layer than app.css, so a container
+    // override loses whatever its specificity — measured in a browser against the built stylesheet, where an override
+    // that looked right did nothing. Whether the control draws the rule is therefore the control's own decision.
+    const { api } = stub({});
+    const inside = render(<DonateControl api={api} />);
+    expect(inside.container.firstElementChild?.className).toContain('border-t-2');
+    inside.unmount();
+
+    const alone = render(<DonateControl api={api} topRule={false} />);
+    expect(alone.container.firstElementChild?.className).toBeFalsy();
+    alone.unmount();
+  });
 });
