@@ -1,6 +1,9 @@
 import { env } from 'cloudflare:test';
 import {
+  BOOST_NOTICE_WINDOWS,
+  boostNotice,
   consumeUsage,
+  crossedBoostThresholds,
   crossedUsageThresholds,
   effectiveLimits,
   TenantsRepository,
@@ -171,5 +174,102 @@ describe('usage notices', () => {
     await repo().incrementUsage(TENANT, 7_500, DAY_ONE);
     expect(await readAt(DAY_ONE, boostUntil)).toBeNull();
     expect(await rows()).toEqual([50, 75]);
+  });
+});
+
+/**
+ * Boost notices (#109): the same mechanism, asked about a donation instead of a
+ * day. The cycle is the boost's own end instant, so these cases are about what
+ * a second donation does rather than what a new day does.
+ */
+describe('boost notices', () => {
+  /** The instant the boost ends: noon UTC on 2026-12-26, so the date is unambiguous. */
+  const ENDS = Date.parse('2026-12-26T12:00:00.000Z');
+  const DAY = 86_400_000;
+
+  /** Ask for the boost sentence at `now`, with `boostUntil` defaulting to ENDS. */
+  const at = (now: Date, boostUntil: number | null = ENDS): Promise<string | null> =>
+    boostNotice(db, { tenantId: TENANT, boostUntil, now });
+
+  it('says nothing, and writes nothing, for a tenant that never donated', async () => {
+    expect(await at(DAY_ONE, null)).toBeNull();
+    expect(await rows()).toEqual([]);
+  });
+
+  it('says nothing eight days out and speaks at exactly seven', async () => {
+    const eightDays = new Date(ENDS - 8 * DAY);
+    const sevenDays = new Date(ENDS - 7 * DAY);
+
+    expect(crossedBoostThresholds(ENDS, eightDays)).toEqual([]);
+    expect(await at(eightDays)).toBeNull();
+    expect(await rows()).toEqual([]);
+
+    expect(crossedBoostThresholds(ENDS, sevenDays)).toEqual([BOOST_NOTICE_WINDOWS[0]]);
+    expect(await at(sevenDays)).toBe('Your donor boost ends on 2026-12-26. Limits return to the base rate after that.');
+    expect(await rows()).toEqual([BOOST_NOTICE_WINDOWS[0]]);
+  });
+
+  it('speaks once per window even across many calls', async () => {
+    const fiveDays = new Date(ENDS - 5 * DAY);
+    const threeDays = new Date(ENDS - 3 * DAY);
+    const lastDay = new Date(ENDS - DAY / 2);
+
+    expect(await at(fiveDays)).not.toBeNull();
+    expect(await at(new Date(fiveDays.getTime() + 60_000))).toBeNull();
+
+    expect(await at(threeDays)).not.toBeNull();
+    expect(await at(threeDays)).toBeNull();
+
+    expect(await at(lastDay)).not.toBeNull();
+    expect(await at(lastDay)).toBeNull();
+
+    expect(await rows()).toEqual([...BOOST_NOTICE_WINDOWS].sort((a, b) => a - b));
+  });
+
+  it('speaks one sentence, not three, when a tenant comes back with hours left', async () => {
+    const hoursLeft = new Date(ENDS - 2 * 3_600_000);
+
+    expect(crossedBoostThresholds(ENDS, hoursLeft)).toHaveLength(3);
+    expect(await at(hoursLeft)).toBe('Your donor boost ends on 2026-12-26. Limits return to the base rate after that.');
+    // All three recorded by the one write, so none of them trails the sentence.
+    expect(await rows()).toHaveLength(3);
+  });
+
+  it('speaks again for a second donation, because the cycle is the end instant', async () => {
+    const fiveDays = new Date(ENDS - 5 * DAY);
+    expect(await at(fiveDays)).not.toBeNull();
+    // The same clock, a boost extended by two days: still seven days out, so the
+    // week window is crossed again — a different cycle, so it speaks again.
+    const extended = ENDS + 2 * DAY;
+
+    const again = await boostNotice(db, { tenantId: TENANT, boostUntil: extended, now: fiveDays });
+    expect(again).toBe('Your donor boost ends on 2026-12-28. Limits return to the base rate after that.');
+  });
+
+  it('says nothing about a boost that has already ended', async () => {
+    const after = new Date(ENDS + DAY);
+
+    expect(crossedBoostThresholds(ENDS, after)).toEqual([]);
+    expect(await at(after)).toBeNull();
+    expect(await rows()).toEqual([]);
+  });
+
+  it('is not silenced by the allowance family, and does not silence it', async () => {
+    // One clock inside the boost's last week, with the pool parked just below half.
+    const inside = new Date(ENDS - 6 * DAY);
+    await repo().incrementUsage(TENANT, 5_499, inside);
+
+    expect(await at(inside)).not.toBeNull();
+    expect(await readAt(inside)).toMatch(
+      /^You have used 50% of today's allowance \(5,500 of 10,000\)\. It resets at /u,
+    );
+    // Neither family repeats, and `kind` keeps their rows apart.
+    expect(await at(inside)).toBeNull();
+    expect(await readAt(inside)).toBeNull();
+    const kinds = await db
+      .prepare('SELECT DISTINCT kind FROM usage_notices WHERE tenant_id = ? ORDER BY kind')
+      .bind(TENANT)
+      .all<{ kind: string }>();
+    expect(kinds.results.map((row) => row.kind)).toEqual(['boost', 'usage']);
   });
 });
