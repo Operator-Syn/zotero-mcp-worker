@@ -181,6 +181,41 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('PayPal emails the invoice to that address');
   });
 
+  it('says what is sent to the mailer, which is what the request payload carries (#134)', () => {
+    const mail = read('apps/mcp/src/mail.ts');
+    expect(mail).toContain("'https://api.mailjet.com/v3.1/send'");
+    // The address goes in as the only recipient, and the sender is the role address Mailjet validated.
+    expect(mail).toContain('To: [{ Email: input.to }]');
+    expect(mail).toContain("Email: 'notices@eisora.syn-forge.com'");
+    expect(privacy).toContain('Messages about your account go through Mailjet');
+    expect(privacy).toContain('which receives your email address to deliver them and nothing else');
+    expect(privacy).toContain(
+      'Mailjet delivers the messages we send you. It receives your email address for that delivery',
+    );
+  });
+
+  it('says what the send log keeps, which is what its columns hold (#134)', () => {
+    const migration = read('packages/core/migrations/0021_email_log.sql');
+    for (const column of ['tenant_id', 'template', 'idempotency_key', 'recipient', 'status', 'provider_message_id']) {
+      expect(migration).toContain(column);
+    }
+    // One row per intent, and the unique index is the mutex: that is what the sentence rests on.
+    expect(migration).toMatch(/CREATE UNIQUE INDEX \w+ ON email_log\(tenant_id, template, idempotency_key\)/);
+    expect(read('packages/core/src/email-log.ts')).toContain('ON CONFLICT');
+    // The page says the row is identifiers and an outcome, so the DDL must have no room for content.
+    // The comments above it may name what it must not hold; only the statements are checked.
+    const ddl = migration
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith('--'))
+      .join('\n');
+    expect(ddl).not.toMatch(/\b(subject|body|html|text_part|vars)\b/i);
+    expect(privacy).toContain(
+      'We keep a record of each message we send: which message, which address, what Mailjet answered and when',
+    );
+    expect(privacy).toContain('so the same message can never be sent twice');
+    expect(privacy).toContain('or the record of the messages we sent you');
+  });
+
   it('runs the gate before every deploy, by hand or from CI', () => {
     expect(read('apps/landing/package.json')).toMatch(
       /"deploy":\s*"bun scripts\/legalReady\.ts && vite build && wrangler deploy"/,
