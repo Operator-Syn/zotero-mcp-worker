@@ -22,11 +22,49 @@ export function paymentStatusSentence(status: string): string {
     : 'This payment has a status this page does not recognise.';
 }
 
-/** The calendar date of an instant, `YYYY-MM-DD`, in the visitor's own zone: the same form the boost line uses. */
+/**
+ * The calendar date of an instant, `YYYY-MM-DD`, in the visitor's own zone. This is the machine form, for a `<time
+ * dateTime>` attribute; a person reads `paymentDateLabel`.
+ */
 export function paymentDate(instant: number): string {
   const date = new Date(instant);
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+/**
+ * The one date a person reads, for the statement and the receipt alike: `21 December 2026`, in the visitor's own zone.
+ * Built from local parts rather than `Intl`, so the words do not depend on the runtime's locale data and the day is the
+ * same day `paymentDate` names.
+ */
+export function paymentDateLabel(instant: number): string {
+  const date = new Date(instant);
+  return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
+}
+
+/**
+ * An amount as it was charged: at least two decimals, so `2` reads `2.00`. A string rather than a number, because the
+ * server states the charged value and a float would round it. Anything that is not a plain decimal is returned as it came.
+ */
+export function chargedAmount(amount: string): string {
+  const match = /^(\d+)(?:\.(\d*))?$/u.exec(amount);
+  if (match === null) return amount;
+  return `${match[1]}.${(match[2] ?? '').padEnd(2, '0')}`;
 }
 
 /**

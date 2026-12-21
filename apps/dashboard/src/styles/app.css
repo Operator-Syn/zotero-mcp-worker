@@ -260,7 +260,7 @@
     line-height: 1;
     color: var(--color-red-pen);
     border: 3px solid currentColor;
-    border-radius: 62% 38% 54% 46% / 52% 58% 42% 48%;
+    border-radius: 1.9rem 1.5rem 1.7rem 1.6rem / 1.3rem 1.5rem 1.2rem 1.4rem;
     background: transparent;
     rotate: var(--ring-tilt, -2deg);
     transition:
@@ -274,7 +274,7 @@
     position: absolute;
     inset: -7px -9px -5px -6px;
     border: 2px solid currentColor;
-    border-radius: 46% 54% 40% 60% / 58% 44% 56% 42%;
+    border-radius: 1.7rem 1.4rem 1.6rem 1.5rem / 1.2rem 1.4rem 1.1rem 1.3rem;
     opacity: 0.55;
     rotate: 3deg;
     pointer-events: none;
@@ -306,6 +306,12 @@
   .pen-button-small {
     font-size: 1.5rem;
     padding: 0.2rem 1rem 0.35rem;
+    /* The ring's radii are percentages of the box, so a long, short label scales them into a lens that
+       curves inward through the words. A small button sizes its radii for its own height instead. */
+    border-radius: 1.5rem 1.1rem 1.3rem 1.2rem / 0.9rem 1.1rem 0.8rem 1rem;
+  }
+  .pen-button-small::after {
+    border-radius: 1.3rem 1rem 1.2rem 1.1rem / 0.8rem 1rem 0.7rem 0.9rem;
   }
   /* The daily meter: a native <progress>, so the fill is the element's own value and no inline style is needed. */
   .meter {
@@ -703,8 +709,13 @@ input:-webkit-autofill:active {
  * an unlayered rule beats Tailwind's utilities layer (max-w, px) without !important. It sits before the reduced-motion
  * blocks because tests/jsdom/theme.test.ts compares everything from the first of those on.
  */
+/* On screen the receipt is a set document, not a ruled notebook page: the blue lines would run through the figure and the table's own hairlines. */
+.receipt-paper {
+  background-image: var(--grain);
+}
 @page {
-  margin: 18mm;
+  size: A4;
+  margin: 22mm 18mm;
 }
 @media print {
   .cabinet,
@@ -733,12 +744,64 @@ input:-webkit-autofill:active {
     width: 100%;
     max-width: none;
     padding: 0;
+    height: 245mm;
   }
   .receipt-paper * {
     color: #000;
   }
+  /* The label column is the one place ink steps down, and it stays dark enough to print as grey ink, not a ghost. */
+  .receipt-paper .receipt-label,
+  .receipt-paper .receipt-foot {
+    color: var(--color-ink-soft);
+  }
+  /*
+   * The document fills the sheet on purpose: masthead at the head, the facts under it, the thanks centred in whatever
+   * height is left, the foot line at the bottom. Sizes are fixed in points, not fluid: in print a viewport unit is the
+   * page width, so such a term would scale with the paper, not the reader.
+   */
   .receipt-paper article {
     break-inside: avoid;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .receipt-paper .receipt-figure {
+    margin-top: 16mm;
+  }
+  .receipt-paper .receipt-title {
+    font-size: 13pt;
+  }
+  .receipt-paper .receipt-amount {
+    font-size: 84pt;
+  }
+  .receipt-paper .receipt-currency {
+    font-size: 26pt;
+  }
+  .receipt-paper .receipt-facts {
+    margin-top: 14mm;
+    font-size: 12pt;
+  }
+  .receipt-paper .receipt-row {
+    grid-template-columns: 40mm 1fr;
+    padding-block: 4mm;
+  }
+  .receipt-paper .receipt-thanks {
+    margin-block: auto;
+  }
+  .receipt-paper .receipt-thanks-line {
+    font-size: 24pt;
+  }
+  .receipt-paper .receipt-thanks-note {
+    font-size: 13pt;
+    max-width: 120mm;
+  }
+  .receipt-paper .receipt-thanks-hope {
+    font-size: 12pt;
+    color: var(--color-ink-soft);
+  }
+  .receipt-paper .receipt-foot {
+    margin-top: 0;
+    font-size: 9.5pt;
   }
 }
 

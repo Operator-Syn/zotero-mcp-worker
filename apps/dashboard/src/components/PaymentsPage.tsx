@@ -1,7 +1,14 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { ConnectApi, Payment } from '~/lib/api';
-import { hasReceipt, paymentDate, paymentStatusSentence, receiptPath } from '~/lib/payments';
+import {
+  chargedAmount,
+  hasReceipt,
+  paymentDate,
+  paymentDateLabel,
+  paymentStatusSentence,
+  receiptPath,
+} from '~/lib/payments';
 import { useRefetchOnFocus } from '~/lib/useRefetchOnFocus';
 import { Colophon } from './Colophon';
 import { Masthead } from './Masthead';
@@ -228,10 +235,10 @@ function Statement({
           <li key={payment.invoiceId} className="py-4">
             <p className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
               <time className="text-[1.05rem] font-bold" dateTime={paymentDate(payment.createdAt)}>
-                {paymentDate(payment.createdAt)}
+                {paymentDateLabel(payment.createdAt)}
               </time>
               <span className="text-[1.05rem]">
-                {payment.amount} {payment.currency}
+                {chargedAmount(payment.amount)} {payment.currency}
               </span>
             </p>
             <p className="mt-1 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[0.95rem] text-ink-soft">
