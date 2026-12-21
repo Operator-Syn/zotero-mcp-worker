@@ -5,6 +5,20 @@ import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?
 import { isMailAddress, MAIL_FROM, type MailEnv, type SendMailInput, sendMail } from '../src/mail';
 import { keyAdded } from '../src/mail-templates/key-added';
 import { keyRemoved } from '../src/mail-templates/key-removed';
+import {
+  CARD_WIDTH_PX,
+  desk,
+  deskDeep,
+  ink,
+  inkSoft,
+  manila,
+  marker,
+  paper,
+  paperOld,
+  redPen,
+  serif,
+} from '../src/mail-templates/palette';
+import { escapeHtml } from '../src/mail-templates/shared';
 import { RETENTION_DAYS } from '../src/retention';
 
 /**
@@ -360,7 +374,7 @@ describe('the key-added and key-removed copy', () => {
     expect(keyRemoved.vars).toEqual([]);
     for (const part of [rendered.text, rendered.html]) {
       expect(part).toContain('every stored copy of your files');
-      expect(part).toContain('payment history remain');
+      expect(part).toContain('anything you have paid for is still on it');
       expect(part).toContain('Connect this key');
     }
     expect(rendered.text).not.toMatch(/unsubscribe|!/i);
@@ -378,6 +392,54 @@ describe('the key-added and key-removed copy', () => {
   it('escapes the endpoint in the HTML part and refuses a non-address endpoint', () => {
     expect(() => keyAdded.render({ endpoint: 'javascript:alert(1)' })).toThrow();
     expect(keyAdded.render({ endpoint: 'https://x.test/a?b=1&c=<2>' }).html).toContain('b=1&amp;c=&lt;2&gt;');
+  });
+});
+
+describe('the paper every message is written on', () => {
+  const added = keyAdded.render({ endpoint: ENDPOINT });
+  const removed = keyRemoved.render({});
+
+  it('is the sheet the product uses: paper on a desk, in ink, in its own serif', () => {
+    expect(added.html).toContain(`background-color:${paper}`);
+    expect(added.html).toContain(`background-color:${desk}`);
+    expect(added.html).toContain(`color:${ink}`);
+    expect(added.html).toContain(`background-color:${manila}`);
+    expect(added.html).toContain(`max-width:${CARD_WIDTH_PX}px`);
+    expect(added.html).toContain(`font-family:${serif}`);
+    expect(added.html).toContain('content="light"');
+  });
+
+  it('marks exactly one sentence, and it is the one about a change the reader may not have made', () => {
+    for (const rendered of [added, removed]) {
+      expect(rendered.html.match(new RegExp(`background-color:${marker}`, 'g'))).toHaveLength(1);
+      expect(rendered.html).toMatch(
+        new RegExp(`background-color:${marker}[^>]*>(If this was not you|The key itself stays valid)`),
+      );
+    }
+  });
+
+  it('carries the same words in the text part, undecorated', () => {
+    expect(added.text).not.toMatch(/<[a-z/]/i);
+    for (const sentence of added.text
+      .split('\n\n')
+      .map((line) => line.trim())
+      .filter(Boolean)) {
+      expect(added.html).toContain(escapeHtml(sentence));
+    }
+  });
+
+  it('writes no colour of its own: every hex in the output is one the palette owns', () => {
+    // Asserted on the rendered message rather than on the source: workerd's
+    // `node:fs` cannot read this tree, and the output is the thing a reader gets.
+    // A template that hard-codes a colour outside the palette fails here; one that
+    // hard-codes a palette colour would pass, which is why `palette.ts` says it is
+    // the only place a mail colour is written.
+    const allowed = new Set([paper, paperOld, desk, deskDeep, ink, inkSoft, redPen, marker, manila]);
+    for (const rendered of [added, removed]) {
+      const hexes = rendered.html.match(/#[0-9a-f]{6}\b/gi) ?? [];
+      expect(hexes.length).toBeGreaterThan(0);
+      for (const hex of hexes) expect(allowed.has(hex.toLowerCase()), hex).toBe(true);
+    }
   });
 });
 
