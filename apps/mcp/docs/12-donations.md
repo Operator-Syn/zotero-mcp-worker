@@ -309,8 +309,15 @@ selected with the session's tenant and the id both bound, so another tenant's in
 a malformed one are one `404`, never `403`. The answer is a row of the list and nothing more:
 
 ```json
-{ "invoiceId": "INV2-...", "amount": "10.00", "currency": "USD", "status": "paid",
-  "createdAt": 1766300000000, "paidAt": 1766300060000, "days": 30 }
+{
+  "invoiceId": "INV2-...",
+  "amount": "10.00",
+  "currency": "USD",
+  "status": "paid",
+  "createdAt": 1766300000000,
+  "paidAt": 1766300060000,
+  "days": 30
+}
 ```
 
 There is no boost end. `boost_until` is the account's, and after a second donation it is not a fact about
