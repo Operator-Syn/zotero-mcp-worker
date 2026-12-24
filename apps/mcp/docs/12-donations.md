@@ -552,11 +552,14 @@ first 16 bytes in this same 128-bit Crockford format, and stores only its SHA-25
 `DonationCodeRepository.issueKofi(codeHash, kofiTransactionId, Date.now())`. The insert is an `INSERT ... SELECT`
 from the payment row (`ON CONFLICT DO NOTHING` on the unique link), so a repeat returns the same code and one
 payment never gets two rows; the plaintext is returned to the internal authenticated caller only and never
-reaches the database or a log.
+reaches the database or a log. The Ko-fi webhook classifies a payment with
+`donationAmountAccepted(amount, KOFI_DONATION_MIN_AMOUNT)`, so its floor is `1.00` while `POST /connect/donate`
+and the operator script keep PayPal's `DONATION_MIN_AMOUNT` (`1.25`); the `500.00` ceiling is shared.
 
 **Issuing.** `bun scripts/donation-code.ts issue --amount 25.00 [--remote]` validates the amount with
-`donationAmountAccepted` (the same rule the donation routes use), inserts the hash and the amount, reads the
-row back, and only then prints the code on stdout. It is local unless `--remote` is given and says which
+`donationAmountAccepted` under its default floor `DONATION_MIN_AMOUNT` (`1.25`, the same rule
+`POST /connect/donate` uses; the Ko-fi webhook passes its own `KOFI_DONATION_MIN_AMOUNT`, `1.00`), inserts
+the hash and the amount, reads the row back, and only then prints the code on stdout. It is local unless `--remote` is given and says which
 database it touched. A database without migration `0022` refuses the insert and no code is printed.
 
 **Spending.** The body is `{ "code": "..." }` and only `code` is read; the tenant comes from the session
