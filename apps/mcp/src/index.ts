@@ -21,10 +21,11 @@ import {
   OAuthResourceServer,
   type OAuthResourceTokenValidation,
 } from '@cloudflare/workers-oauth-provider';
-import { boostNotice, FileLinksRepository, usageDay, usageNotice } from '@zmcp/core';
+import { boostNotice, FileLinksRepository, UNSUBSCRIBE_PATH, usageDay, usageNotice } from '@zmcp/core';
 import { handleConnect } from './connect';
 import { sweepExpiredInvoices } from './donation-expiry';
 import { handleDonationWebhook } from './donations';
+import { handleEmailUnsubscribe } from './email-unsubscribe';
 import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
 import {
   handleKofiCode,
@@ -355,6 +356,11 @@ export default {
     // A download link is its own credential (an opaque, ten-minute token naming one stored copy), so it is answered
     // before the bearer gate and sets no CORS header: a browser on another origin cannot read it from script.
     if (url.pathname.startsWith(FILE_LINK_ROUTE)) return handleFileLink(request, env);
+
+    // A removal link is its own credential too (an opaque token naming one address and one class of
+    // mail), and works without a session: `GET` shows the button, `POST` ends the class. It sits beside
+    // the file link, before the bearer gate, sets no CORS header and never names the address (issue #136).
+    if (url.pathname.startsWith(UNSUBSCRIBE_PATH)) return handleEmailUnsubscribe(request, env);
 
     if (url.pathname !== '/mcp') return notFound();
 
