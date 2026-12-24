@@ -20,14 +20,20 @@
  * `eisora-tenant:<id>`; `custom_id` is not consulted, and a `PAID` event grants
  * only when the invoice is actually fully paid — PayPal fires `PAID` for
  * partial and pending payments too.
+ *
+ * A grant is followed by a receipt mail (issue #137), after the audit row, keyed on the event id so a
+ * replay sends nothing. It never changes the answer: a failed send is logged by the mailer and the `200`
+ * stands.
  */
 
 import {
   type AuditAction,
   AuditRepository,
+  DONATION_CURRENCY,
   DonationInvoiceRepository,
   type DonationOutcome,
   DonationRepository,
+  effectiveLimits,
   invoiceAmount,
   invoiceFromEvent,
   invoiceIdOf,
@@ -35,6 +41,8 @@ import {
   isFullyPaid,
   TenantsRepository,
 } from '@zmcp/core';
+import { isMailAddress, sendMail } from './mail';
+import { letterInstant } from './notice-mail';
 import { accessToken, forgetAccessToken } from './paypal';
 
 const PAYPAL_PAID = 'INVOICING.INVOICE.PAID';
@@ -185,6 +193,72 @@ async function reverseInvoice(
   }
 }
 
+/** The key one donation event's receipt is claimed under in `email_log`: a replay is a duplicate with no fetch. */
+export function receiptMailKey(eventId: string): string {
+  return `receipt:${eventId}`;
+}
+
+/**
+ * Mail the donor a receipt for a grant that has just been made. Called after the boost is granted and the
+ * audit row is written, and it never throws: the grant stands whatever happens here, and a mail that could
+ * not be sent must not turn a delivery PayPal would then retry into a failure.
+ *
+ * Every value comes from the verified event's invoice (`invoiceId`, `amount`), the stored invoice row
+ * (`currency`) and the tenant row read after the grant (`boostUntil`); none comes from the request body.
+ * The limits come from `effectiveLimits` at the delivery's own instant, so the figures printed are the ones
+ * the gate will enforce. An address-less account, a missing invoice id or amount, or a boost that is not
+ * live sends nothing and logs nothing: there is nothing true to say.
+ */
+async function mailReceipt(
+  env: Env,
+  tenantId: string,
+  resource: Record<string, unknown>,
+  eventId: string,
+  receivedAt: number,
+): Promise<void> {
+  try {
+    const invoiceId = invoiceIdOf(resource);
+    const amount = invoiceAmount(resource);
+    if (invoiceId === null || amount === null) return;
+
+    const now = new Date(receivedAt);
+    const boostUntil = (await new TenantsRepository(env.DB).getTenant(tenantId))?.boostUntil ?? null;
+    if (boostUntil === null || !(now.getTime() < boostUntil)) return;
+    const limits = effectiveLimits(boostUntil, now);
+
+    const account = await env.DB.prepare(
+      'SELECT a.email AS email FROM accounts a JOIN tenants t ON t.account_id = a.id WHERE t.id = ?1',
+    )
+      .bind(tenantId)
+      .first<{ email: string | null }>();
+    const to = account?.email;
+    if (typeof to !== 'string' || !isMailAddress(to)) return;
+
+    // The invoice this service sent names its own currency; a delivery for one it never sent falls back
+    // to the one currency `isFullyPaid` already required of every grant.
+    const stored = await new DonationInvoiceRepository(env.DB).byInvoiceId(invoiceId, tenantId);
+    const currency = stored?.currency ?? DONATION_CURRENCY;
+
+    await sendMail(env.DB, env, {
+      tenantId,
+      to,
+      template: 'receipt',
+      vars: {
+        amount,
+        currency,
+        invoiceId,
+        endsOn: letterInstant(new Date(boostUntil).toISOString()),
+        dailyCap: limits.dailyCap,
+        rateBurst: limits.rateBurst,
+        rateRefillPerSecond: limits.rateRefillPerSecond,
+      },
+      idempotencyKey: receiptMailKey(eventId),
+    });
+  } catch (failure) {
+    console.error('donations: could not send the receipt, the grant stands', failure);
+  }
+}
+
 /**
  * Cap on one delivery's body: 64 KiB.
  *
@@ -314,6 +388,7 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
       );
       await auditDonation(env, tenant.id, 'donation_received', eventId, amount, receivedAt);
       await recordOutcome(donations, eventId, 'granted');
+      await mailReceipt(env, tenant.id, resource, eventId, receivedAt);
     }
     return json({ received: true });
   }
