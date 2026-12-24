@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectPage } from '~/components/ConnectPage';
@@ -10,7 +10,13 @@ import { DonateFab } from '~/components/DonateFab';
 import { UsagePanel } from '~/components/UsagePanel';
 import { BOOST_MULTIPLIER } from '~/lib/allowance';
 import { createConnectApi } from '~/lib/api';
-import { boostDaysAfter, DONATION_BOOST_DAYS, DONATION_MAX_AMOUNT, DONATION_MIN_AMOUNT } from '~/lib/donations';
+import {
+  boostDaysAfter,
+  DONATION_BOOST_DAYS,
+  DONATION_MAX_AMOUNT,
+  DONATION_MIN_AMOUNT,
+  KOFI_PAGE_URL,
+} from '~/lib/donations';
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
 
 /**
@@ -653,6 +659,9 @@ describe('the floating button', () => {
     trigger.focus();
     await userEvent.keyboard('{Enter}');
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    // The first stop in the panel is the method picker (issue #309), then the amount field.
+    await userEvent.tab();
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'PayPal' }));
     await userEvent.tab();
     expect(document.activeElement).toBe(screen.getByLabelText('Amount in US dollars'));
     await userEvent.keyboard('{Escape}');
@@ -732,5 +741,139 @@ describe('the floating button', () => {
     const alone = render(<DonateControl api={api} topRule={false} />);
     expect(alone.container.firstElementChild?.className).toBeFalsy();
     alone.unmount();
+  });
+});
+
+describe('the choice of PayPal or Ko-fi (issue #309)', () => {
+  const read = (file: string) =>
+    readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), `../../${file}`), 'utf8');
+
+  function mount() {
+    const { api, sent } = stub({});
+    const view = render(<DonateControl api={api} />);
+    return { sent, ...view };
+  }
+
+  it('is a labelled radio group with PayPal and Ko-fi, and PayPal is chosen to begin with', () => {
+    mount();
+    const group = screen.getByRole('group', { name: 'Give with' });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios.map((radio) => radio.getAttribute('value'))).toEqual(['paypal', 'kofi']);
+    expect(screen.getByRole('radio', { name: 'PayPal' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('radio', { name: 'Ko-fi' })).toHaveProperty('checked', false);
+    // The existing journey is what shows: the amount field and the Donate button, and no Ko-fi action.
+    expect(screen.getByLabelText('Amount in US dollars').closest('[hidden]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Donate' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Open Ko-fi' })).toBeNull();
+  });
+
+  it('is operable by keyboard alone: arrow keys move the choice and back again', async () => {
+    mount();
+    screen.getByRole('radio', { name: 'PayPal' }).focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(screen.getByRole('radio', { name: 'Ko-fi' })).toHaveProperty('checked', true);
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Ko-fi' }));
+    await userEvent.keyboard('{ArrowUp}');
+    expect(screen.getByRole('radio', { name: 'PayPal' })).toHaveProperty('checked', true);
+  });
+
+  it('hides the amount and the Donate button under Ko-fi, and says the amount is Ko-fi’s to set', async () => {
+    mount();
+    await userEvent.click(screen.getByRole('radio', { name: 'Ko-fi' }));
+    expect(screen.queryByRole('textbox', { name: 'Amount in US dollars' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Donate' })).toBeNull();
+    expect(screen.getByText(/Ko-fi’s own page sets the amount/)).toBeTruthy();
+    // Never a promise that an amount carries across.
+    const text = document.body.textContent ?? '';
+    expect(text).not.toMatch(/prefill|pre-fill|we will fill|filled in for you/i);
+  });
+
+  it('opens exactly the Ko-fi constant in a new tab with noopener and noreferrer, bare of any amount', async () => {
+    const { sent } = mount();
+    await userEvent.click(screen.getByRole('radio', { name: 'Ko-fi' }));
+    const link = screen.getByRole('link', { name: 'Open Ko-fi' });
+    expect(link.getAttribute('href')).toBe(KOFI_PAGE_URL);
+    expect(link.getAttribute('target')).toBe('_blank');
+    const rel = (link.getAttribute('rel') ?? '').split(/\s+/);
+    expect(rel).toContain('noopener');
+    expect(rel).toContain('noreferrer');
+    expect(new URL(KOFI_PAGE_URL).search).toBe('');
+    // Pressing it is the browser's own navigation: no API call, no script-opened window, no invoice, no key.
+    await userEvent.click(link);
+    expect(sent).toHaveLength(0);
+    expect(tabs).toHaveLength(0);
+    expect(assigned).toEqual([]);
+  });
+
+  it('sends nothing for an amount typed before switching, and PayPal still has it on return', async () => {
+    const { sent } = mount();
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '12');
+    await userEvent.click(screen.getByRole('radio', { name: 'Ko-fi' }));
+    await userEvent.click(screen.getByRole('link', { name: 'Open Ko-fi' }));
+    expect(sent).toHaveLength(0);
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
+    expect(screen.getByLabelText('Amount in US dollars')).toHaveProperty('value', '12');
+    expect(screen.queryByRole('link', { name: 'Open Ko-fi' })).toBeNull();
+  });
+
+  it('explains the real flow: pay on Ko-fi, a code by email, enter it or the email on Payments, then the statement', async () => {
+    mount();
+    await userEvent.click(screen.getByRole('radio', { name: 'Ko-fi' }));
+    const steps = screen.getAllByRole('listitem').map((item) => item.textContent ?? '');
+    expect(steps).toHaveLength(4);
+    expect(steps[0]).toMatch(/pay on Ko-fi/i);
+    expect(steps[1]).toMatch(/email with a code/i);
+    expect(steps[1]).toMatch(/address you used on Ko-fi/i);
+    expect(steps[2]).toMatch(/enter that code, or enter the Ko-fi email/i);
+    expect(steps[3]).toMatch(/appears in your statement/i);
+    expect(screen.getByRole('link', { name: 'Payments' }).getAttribute('href')).toBe('/connect/payments');
+  });
+
+  it('keeps every PayPal rule when chosen after a visit to Ko-fi: amount as typed, one key, a tab opened in the click', async () => {
+    const { api, sent } = stub({
+      'POST /connect/donate': () =>
+        Response.json({ invoiceId: 'INV2-1', amount: '25', payUrl: SHOP, status: 'pending', reused: false }),
+    });
+    render(<DonateControl api={api} />);
+    await userEvent.click(screen.getByRole('radio', { name: 'Ko-fi' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), ' 25 ');
+    await userEvent.click(screen.getByRole('button', { name: 'Donate' }));
+    const [call] = invoices(sent);
+    expect(invoices(sent)).toHaveLength(1);
+    const body = JSON.parse(call?.body ?? '{}');
+    expect(body.amount).toBe(' 25 ');
+    expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]?.sent).toEqual([SHOP]);
+  });
+
+  it('locks the choice while an invoice is being made, so the press in flight cannot be orphaned', async () => {
+    let release: (response: Response) => void = () => {};
+    const { api } = stub({ 'POST /connect/donate': () => new Promise<Response>((done) => (release = done)) });
+    render(<DonateControl api={api} />);
+    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '5');
+    await userEvent.click(screen.getByRole('button', { name: 'Donate' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Ko-fi' }).matches(':disabled')).toBe(true));
+    release(Response.json({ error: REFUSAL }, { status: 422 }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Ko-fi' }).matches(':disabled')).toBe(false));
+  });
+
+  it('keeps the Ko-fi address in one constant: the component names it, never types it, and never appends to it', () => {
+    const component = read('src/components/DonateControl.tsx');
+    expect(component).toMatch(/href=\{KOFI_PAGE_URL\}/);
+    expect(component).not.toMatch(/ko-fi\.com/i);
+    expect(component).not.toMatch(/[?&](amount|price)=/i);
+    expect(read('src/lib/donations.ts').match(/ko-fi\.com/gi)).toHaveLength(1);
+    expect(KOFI_PAGE_URL).toMatch(/^https:\/\/ko-fi\.com\/[A-Za-z0-9_-]+$/);
+  });
+
+  it('keeps the Ko-fi path away from the donate route and from the key', () => {
+    const component = read('src/components/DonateControl.tsx');
+    // The only caller of the route and the only mint of a key sit in `start`, which refuses anything but PayPal.
+    expect(component.match(/api\.donate\(/g)).toHaveLength(1);
+    expect(component.match(/crypto\.randomUUID\(/g)).toHaveLength(1);
+    expect(component).toMatch(/if \(method !== 'paypal' \|\| phase === 'starting'\) return;/);
+    expect(component).not.toMatch(/window\.open\([^)]*KOFI/);
   });
 });
