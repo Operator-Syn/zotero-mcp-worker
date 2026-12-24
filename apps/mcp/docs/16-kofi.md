@@ -41,7 +41,7 @@ A qualifying payment is recorded `pending` when it carries a usable `email` (`is
 
 ## The outcomes
 
-Every delivery that passes the token leaves one `kofi_donations` row, keyed on `kofi_transaction_id`. The first delivery inserts it with `INSERT ... ON CONFLICT DO NOTHING RETURNING`; an empty answer means an earlier delivery owns the payment. The row is then read; a row that somehow vanished answers `500 { error: 'internal' }`. Every recorded delivery answers `200 { received: true }`, and a database failure answers `500 { error: 'internal' }` so Ko-fi retries.
+Every delivery that passes the token leaves one `kofi_donations` row, keyed on `kofi_transaction_id`. The first delivery inserts it with `INSERT ... ON CONFLICT DO NOTHING RETURNING`; an empty answer means an earlier delivery owns the payment. The row is then read; a row that somehow vanished answers `500 { error: 'internal' }`. Every recorded delivery answers `200 { received: true, outcome, created }`: `outcome` is the stored row's outcome (the first delivery's decision) and `created` is true only for the delivery that inserted the row, false on a replay. A downstream consumer — the dedicated n8n stack's `kofi-010-donation-email` workflow — emails the donor only on `created` with `outcome: 'pending'`, so the classification rules stay here and are never repeated there. A database failure answers `500 { error: 'internal' }` so Ko-fi retries.
 
 | `outcome`          | Meaning                                                                                    | Answer | Claimable |
 | ------------------ | ------------------------------------------------------------------------------------------ | ------ | --------- |
