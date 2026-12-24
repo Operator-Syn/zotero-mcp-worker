@@ -4,6 +4,7 @@
 // without the code paragraph (a recorded donation never loses its email) and the failure is logged so it
 // appears in the n8n execution log.
 const delivery = $input.first().json.delivery;
+const attempt = $input.first().json.attempt ?? null;
 const url = $env.KOFI_010_CODE_URL;
 const token = $env.KOFI_010_CODE_TOKEN;
 let code = null;
@@ -63,4 +64,4 @@ if (code === null) {
   );
 }
 
-return [{ json: { delivery, code, codeStatus: code === null ? 'unavailable' : 'ok', codeError, attempts } }];
+return [{ json: { delivery, attempt, code, codeStatus: code === null ? 'unavailable' : 'ok', codeError, attempts } }];
