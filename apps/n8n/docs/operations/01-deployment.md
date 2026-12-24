@@ -53,6 +53,20 @@ grants read/modify access to that mailbox, so the `n8n_data` volume together wit
 
 ## 4. The workflow and the Ko-fi webhook
 
+The Worker must already hold the two code secrets — `KOFI_CODE_KEY` (the HMAC key the code is derived
+from) and `KOFI_CODE_TOKEN` (the bearer this workflow fetches `/kofi/code` with) — from the task that
+introduced `0025_donation_codes_kofi.sql`; see `apps/mcp/docs/16-kofi.md` and the Worker's
+`wrangler secret list --name zotero-mcp`.
+
+The workflow's own `.env` sits beside its `README.md` and is gitignored. Copy the template and put
+the real bearer in it (`chmod 600`); `KOFI_010_CODE_TOKEN` must be the same value as the Worker's
+`KOFI_CODE_TOKEN`, and never travels in a URL:
+
+```sh
+cp workflows/kofi-010-donation-email/.env.example workflows/kofi-010-donation-email/.env
+chmod 600 workflows/kofi-010-donation-email/.env   # then set KOFI_010_CODE_TOKEN
+```
+
 ```sh
 ./scripts/workflows.sh check
 ./scripts/workflows.sh import
@@ -76,11 +90,20 @@ unchanged and the Worker is the one that checks it.
 
 - Ko-fi's webhook page has a "Send Test" button; the Worker answers `400` for its test body and the
   workflow answers `500` (nothing recorded, nothing emailed) — that is expected.
-- A real tip: the n8n execution log shows the delivery, the Worker's `{received, outcome, created}`
-  and the email node. The Worker's `200` is `{received: true, outcome: 'pending', created: true}` for
-  a new qualifying donation; a replay answers `created: false` and sends no email.
+- A real tip: the n8n execution log shows the delivery, the Worker's `{received, outcome, created}`,
+  the `Fetch Donation Code` node and the email node. The Worker's `200` is
+  `{received: true, outcome: 'pending', created: true}` for a new qualifying donation; a replay
+  answers `created: false` and sends no email. A code fetch that still fails after its one retry is
+  logged with `console.error` and the email goes out without the code paragraph.
 - `SELECT kofi_transaction_id, outcome, claimed_at FROM kofi_donations ORDER BY received_at DESC;`
-  on the remote D1 shows the row. The donor opens `https://dash.eisora.syn-forge.com/connect/payments`.
+  shows the payment on the remote D1, and
+  `SELECT kofi_transaction_id, code_hash, redeemed_at, redeemed_tenant_id FROM donation_codes WHERE kofi_transaction_id IS NOT NULL;`
+  shows the minted code row — only its hash is stored, never the plaintext the email carried. The
+  donor opens `https://dash.eisora.syn-forge.com/connect/payments` (the exact `KOFI_010_DASHBOARD_URL`
+  in the workflow's `.env`).
+- A failed execution's saved data carries the email (and thus a live code) for
+  `EXECUTIONS_MAX_AGE_HOURS`; successful runs save no node data. That is the accepted risk recorded
+  in the workflow's README.
 
 ## Updates and rollback
 
