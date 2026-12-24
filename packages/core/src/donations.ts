@@ -417,6 +417,13 @@ export const DONATION_INVOICE_SQL = {
    */
   forIntent: `SELECT invoice_id, amount, status, created_at, expires_at FROM donation_invoices
      WHERE tenant_id = ?1 AND idempotency_key = ?2`,
+  /**
+   * One invoice by PayPal's id, for one tenant: `?1` the invoice, `?2` the tenant. The tenant is part of
+   * the match, so an id that belongs to another tenant (or that this service never sent) reads as no row
+   * and never as someone else's amount. The status is not a filter: the caller answers by it.
+   */
+  byInvoiceId: `SELECT invoice_id, amount, currency, status, paid_at FROM donation_invoices
+     WHERE invoice_id = ?1 AND tenant_id = ?2`,
   /** Pending invoices whose expiry is at or before `?1`, oldest first, at most `?2`. */
   expired: `SELECT invoice_id FROM donation_invoices
      WHERE status = 'pending' AND expires_at <= ?1
@@ -458,6 +465,15 @@ export interface DonationInvoiceInput {
   createdAt: number;
   /** The intent this invoice answers (#165), or absent for a row written without one. */
   idempotencyKey?: string;
+}
+
+/** One invoice as stored, read back by PayPal's id: what the webhook's receipt names. */
+export interface DonationInvoiceById {
+  invoiceId: string;
+  amount: string;
+  currency: string;
+  status: string;
+  paidAt: number | null;
 }
 
 /** The row an intent resolves to, in whatever status it is in: what the route answers a retry from. */
@@ -577,6 +593,29 @@ export class DonationInvoiceRepository {
   async markCancelled(invoiceId: string, now: number): Promise<boolean> {
     const result = await this.db.prepare(DONATION_INVOICE_SQL.markCancelled).bind(invoiceId, now).run();
     return (result.meta.changes ?? 0) > 0;
+  }
+
+  /**
+   * The row this tenant holds for the invoice PayPal calls `invoiceId`, in any status, or null. Scoped to
+   * the tenant: another tenant's invoice id, and an id this service never sent, both answer null.
+   */
+  async byInvoiceId(invoiceId: string, tenantId: string): Promise<DonationInvoiceById | null> {
+    const row = await this.db.prepare(DONATION_INVOICE_SQL.byInvoiceId).bind(invoiceId, tenantId).first<{
+      invoice_id: string;
+      amount: string;
+      currency: string;
+      status: string;
+      paid_at: number | null;
+    }>();
+    return row === null
+      ? null
+      : {
+          invoiceId: row.invoice_id,
+          amount: row.amount,
+          currency: row.currency,
+          status: row.status,
+          paidAt: row.paid_at,
+        };
   }
 
   /**

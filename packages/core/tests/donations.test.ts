@@ -720,6 +720,25 @@ describe('the intent key (#165)', () => {
     await expect(repo().forIntent(TENANT, KEY_B)).resolves.toBeNull();
   });
 
+  it('byInvoiceId reads one invoice by PayPal id for its own tenant, and nothing for another tenant or an unknown id', async () => {
+    await seedTenant('tenant-b');
+    await send('B-1', TENANT, KEY_A);
+    await send('B-2', 'tenant-b', KEY_B);
+    await repo().markPaid('B-1', PAID_AT);
+
+    await expect(repo().byInvoiceId('B-1', TENANT)).resolves.toEqual({
+      invoiceId: 'B-1',
+      amount: '2.00',
+      currency: DONATION_CURRENCY,
+      status: 'paid',
+      paidAt: PAID_AT,
+    });
+    await expect(repo().byInvoiceId('B-2', 'tenant-b')).resolves.toMatchObject({ status: 'pending', paidAt: null });
+    // The id is another tenant's, and an id nobody sent: both are no row, never someone else's amount.
+    await expect(repo().byInvoiceId('B-2', TENANT)).resolves.toBeNull();
+    await expect(repo().byInvoiceId('NOPE', TENANT)).resolves.toBeNull();
+  });
+
   it('hands a lapsed invoice back rather than dropping it, so the route can close it (#243)', async () => {
     // Filtering the expiry here is what left a retry holding a payer URL that takes no money: the row
     // exists, so answering "no such intent" is false, and the invoice then waits for the sweep to be

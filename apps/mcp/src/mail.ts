@@ -24,6 +24,7 @@ import { boostEnding } from './mail-templates/boost-ending';
 import { keyAdded } from './mail-templates/key-added';
 import { keyRemoved } from './mail-templates/key-removed';
 import { policyUpdated } from './mail-templates/policy-updated';
+import { receipt } from './mail-templates/receipt';
 import type { RenderedMail } from './mail-templates/shared';
 import { tokenCreated } from './mail-templates/token-created';
 import { tokenRevoked } from './mail-templates/token-revoked';
@@ -43,7 +44,7 @@ export const MAIL_FROM = { Email: 'notices@eisora.syn-forge.com', Name: 'Eisora'
 /**
  * `service` is a message the recipient's own action caused (they connected a
  * key, or took one away), or a fact about their own account that the product owes them (the
- * allowance spent, a boost ending, a policy change), which is why it carries no unsubscribe
+ * allowance spent, a boost ending, a policy change, a donation received), which is why it carries no unsubscribe
  * link. A message that is neither is a different class and needs its own rules before it exists.
  */
 export type MailClass = 'service';
@@ -64,6 +65,7 @@ export interface TemplateVars {
   'policy-updated': Parameters<typeof policyUpdated.render>[0];
   'allowance-spent': Parameters<typeof allowanceSpent.render>[0];
   'boost-ending': Parameters<typeof boostEnding.render>[0];
+  receipt: Parameters<typeof receipt.render>[0];
 }
 
 export type MailTemplate = keyof TemplateVars;
@@ -76,6 +78,7 @@ const TEMPLATES: { [K in MailTemplate]: TemplateDefinition<TemplateVars[K]> } = 
   'policy-updated': policyUpdated,
   'allowance-spent': allowanceSpent,
   'boost-ending': boostEnding,
+  receipt,
 };
 
 export type MailFailureReason =

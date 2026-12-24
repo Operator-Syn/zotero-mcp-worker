@@ -1,14 +1,14 @@
 # Sending mail
 
-Issue #134. `src/mail.ts` is the only code in this repository that sends email, and it has one call
-four call sites, all in the connect routes (issues #135, #247 and #248, described at the end of this page). The table it
-writes is documented in `packages/core/docs/07-email-log.md`.
+Issue #134. `src/mail.ts` is the only code in this repository that sends email, and it has five call
+sites: four in the connect routes (issues #135, #247 and #248) and the PayPal webhook (issue #137), all
+described below. The table it writes is documented in `packages/core/docs/07-email-log.md`.
 
 ## Consent comes first
 
 **A message that is not a direct answer to something the customer did may not be sent until the
-consent decision (issue #136) is recorded.** This page owns that prerequisite. `key-added`, `key-removed`, `token-created` and
-`token-revoked` are `service` messages: pasting or disconnecting a Zotero key, and making or revoking an access token,
+consent decision (issue #136) is recorded.** This page owns that prerequisite. `key-added`, `key-removed`, `token-created`,
+`token-revoked` and `receipt` are `service` messages: pasting or disconnecting a Zotero key, and making or revoking an access token,
 is the customer's own action and the mail answers it, which is why issue #136 lists the connect-key slice as one that "may ship first". It is therefore not held by the
 decision. Any template that is not `service` is, and the mailer itself cannot know which is which, so the
 rule is stated here and a reviewer of the route that adds such a template checks it.
@@ -80,7 +80,7 @@ get added by giving a template the `service` label.
 
 ## The call sites
 
-Four, all in `src/connect.ts`, and each answers something the customer just did.
+Five. Four are in `src/connect.ts` and each answers something the customer just did; the fifth is the PayPal webhook, described in its own section below the connect routes ("The receipt for a donation").
 
 | Route                                               | Template        | `idempotencyKey`                    | Vars                             |
 | --------------------------------------------------- | --------------- | ----------------------------------- | -------------------------------- |
@@ -138,6 +138,19 @@ Four, all in `src/connect.ts`, and each answers something the customer just did.
 - **The welcome is gone.** `welcome` was removed from the registry and its file deleted: nothing sends it,
   and a registered template nothing sends is how the wrong copy gets wired to the wrong trigger. Issue
   #249 reintroduces a signup welcome whose copy is different (next steps rather than what is stored).
+
+## The receipt for a donation
+
+Issue #137. The fifth call site is `POST /paypal/webhook` (`handleDonationWebhook` in `src/donations.ts`), template `receipt`. PayPal invoices the donor and sends its own receipt; this one says what PayPal's cannot, which is what the donation bought here.
+
+- **When.** Only for a delivery that granted: a verified, fully paid `INVOICING.INVOICE.PAID` whose event id was new. It is sent after the boost is granted, the `donation_received` audit row is written and the outcome is recorded. A replay returns before any of that, so it sends nothing and does not extend the boost again; a refused, ignored or partial delivery sends nothing.
+- **Key.** `receipt:<eventId>` (`receiptMailKey`), the donation event id PayPal assigned. The replay is already skipped by `recordIfNew`; the key is the second lock, so a replay that did get past it would still be a `duplicate` with no fetch.
+- **Who.** `accounts.email` joined through `tenants.account_id`, for the tenant the invoice's reference named and the database confirmed. No address, or one the mailer would refuse, sends nothing and logs nothing, like `notice-mail.ts`.
+- **What it says, and where each value comes from.** The amount and the invoice id come from the verified event's invoice (`invoiceAmount`, `invoiceIdOf`), never the request body. The currency is the stored `donation_invoices` row's (`DonationInvoiceRepository.byInvoiceId`, scoped to the tenant); an invoice this service never sent has no row and falls back to `DONATION_CURRENCY`, the one currency `isFullyPaid` already required. The instant the boost ends is read from the tenant after the grant and spelled by `letterInstant`; the limits while it is live are `effectiveLimits(boostUntil, now)` passed in as numbers, so the template reads no clock and types no limit.
+- **Nothing live, nothing sent.** If the tenant read after the grant shows no live boost, or the event carries no invoice id or amount, nothing is sent rather than inventing a value.
+- **The marked line.** Exactly one paragraph is marked: if the amount or the dates look wrong, write to `RECEIPT_REPLY_ADDRESS` and we will look at it. The address is a copy of the first entry of the landing page's `CONTACT_EMAILS`, because this Worker imports nothing from `apps/landing`, and `apps/dashboard/tests/jsdom/receipt-copy.test.ts` reads both files so the copy cannot drift. It is named in the sentence only; there is no reply-to header. There is no unsubscribe line, no footer and no request for another donation.
+- **A failed send is never the webhook's.** The helper is awaited inline and never throws; a failure is logged and the response is still `200`, so PayPal does not retry a delivery that already granted. The key stays spent, as everywhere.
+- **Tests.** `tests/receipt.test.ts` covers the template and the webhook: one `email_log` row per grant, none on a replay, the dates and limits checked against `letterInstant` and `effectiveLimits`, no address, and a Mailjet 500 that leaves the `200` and the grant.
 
 ## The notices that are also mailed
 
