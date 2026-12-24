@@ -205,11 +205,11 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('a one-way hash of the code');
     expect(privacy).toContain('when and which connection spent it');
     expect(privacy).toContain('the code itself is not kept');
-    // The audit row's event_id is PayPal's and NULL for a code or a Ko-fi claim; the actor is the account
-    // that spent the code or claimed the donation, and its stamp is the arrival, the spend or the claim.
+    // The audit row's event_id is PayPal's and NULL for a code redemption; the actor is the account
+    // that spent the code, and its stamp is the arrival, the spend or the link.
     expect(privacy).toContain("PayPal's event identifier when PayPal handled the payment");
-    expect(privacy).toContain('its amount and when it arrived, was spent or was claimed');
-    expect(privacy).toContain('the account that spent a redeem code or claimed a Ko-fi donation');
+    expect(privacy).toContain('its amount and when it arrived, was spent or was linked');
+    expect(privacy).toContain('the account that spent a redeem code');
   });
 
   it('says what a Ko-fi payment keeps and claims, as the schema does (#278, #288)', () => {
@@ -246,10 +246,11 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain(
       "currency, when it arrived and what we did with it, with the supporter's display name and, if they chose",
     );
-    expect(privacy).toContain('so the donation can be linked to your account when');
-    expect(privacy).toContain('once it is linked, we also keep when it was linked');
+    expect(privacy).toContain('so we can send the redeem code by email');
+    expect(privacy).toContain('entering that code on the dashboard links the donation to your account');
+    expect(privacy).toContain('Once it is linked, we also keep when it was linked');
     expect(privacy).toContain('or when you write to us about a Ko-fi payment made without an account');
-    // No Ko-fi message is sent: the code mail is gone and the page no longer promises one.
+    // The Mailjet code mail stays gone; the code reaches the donor through the n8n claim notice.
     expect(privacy).not.toContain('A redeem code bought through Ko-fi is sent the same way');
     expect(read('packages/core/src/mail.ts')).not.toContain('donation-code');
     expect(privacy).toContain('handles a donation made through its site.');
