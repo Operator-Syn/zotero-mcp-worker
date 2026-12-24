@@ -12,7 +12,7 @@ cd ~/work/zotero-mcp-worker/apps/n8n
 cp .env.example .env && chmod 600 .env     # set POSTGRES_PASSWORD and N8N_ENCRYPTION_KEY
 docker compose pull
 docker compose up -d
-docker compose ps                          # postgres and redis healthy, n8n healthy, worker up
+docker compose ps                          # postgres healthy, n8n healthy (regular mode; no Redis/worker)
 ```
 
 Ports: only `127.0.0.1:5690` is published. `ss -ltn | grep 5690` must show loopback, never
@@ -121,12 +121,16 @@ unchanged and the Worker is the one that checks it.
   shows the minted code row — only its hash is stored, never the plaintext the email carried. The
   donor opens `https://dash.eisora.syn-forge.com/connect/payments` (the exact `KOFI_010_DASHBOARD_URL`
   in the workflow's `.env`).
-- n8n execution storage is off in `compose.yaml` and in the workflow settings
-  (`saveDataSuccessExecution`/`saveDataErrorExecution: none`, manual execution saving and progress
-  off), so a run leaves no `execution_data` or `execution_entity` row; `workflow_log` is the record.
-  Hosts that ran an earlier revision can still hold old execution rows for
-  `EXECUTIONS_MAX_AGE_HOURS`; after deploying, purge them once:
+- n8n execution storage is off: the stack runs regular mode with
+  `EXECUTIONS_DATA_SAVE_ON_SUCCESS/ERROR=none`, `EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false` and
+  `EXECUTIONS_DATA_PRUNE=false`, which makes n8n hard-delete a run instead of retaining its data;
+  the workflow settings also set `saveDataSuccessExecution`/`saveDataErrorExecution: none`,
+  `saveManualExecutions`/`saveExecutionProgress` false; `check-instance-env.py` pins the mode and
+  flags. Hosts that ran an earlier revision can still hold old execution rows; after deploying,
+  purge them once:
   `docker compose exec -T postgres psql -U n8n -d n8n -c 'DELETE FROM execution_data; DELETE FROM execution_entity;'`.
+  Do not run the workflow manually in the n8n UI: manual runs take the soft-delete path, not the
+  hard delete; use the webhook or purge afterwards.
 
 ## Updates and rollback
 

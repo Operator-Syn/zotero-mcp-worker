@@ -12,15 +12,15 @@ file owns what this stack enforces.
 
 ## Map
 
-| path                                 | owns                                                                                              |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `compose.yaml`, `.env.example`       | self-hosted n8n 2.44.5 in queue mode with PostgreSQL 18, Redis and one worker; loopback port 5690 |
-| `workflows/<category>-<NNN>-<name>/` | one n8n workflow export plus its `code/`, `sql/`, `.env.example` and `README.md`                  |
-| `scripts/`                           | workflow import, export, run and status; the `@file:` marker renderer; the four checks            |
-| `infra/nginx/`                       | the reverse-proxy block deployed on node1                                                         |
-| `infra/postgres/`                    | the stack's own tables (`01-workflow-log.sql`) applied once on the host                           |
-| `docs/`                              | automation and operations; index at `docs/README.md`                                              |
-| `tests/`                             | no test runner: `scripts/workflows.sh check` and the Worker's own tests cover the contract        |
+| path                                 | owns                                                                                                  |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `compose.yaml`, `.env.example`       | self-hosted n8n 2.44.5 in regular mode (no queue/Redis/worker) with PostgreSQL 18; loopback port 5690 |
+| `workflows/<category>-<NNN>-<name>/` | one n8n workflow export plus its `code/`, `sql/`, `.env.example` and `README.md`                      |
+| `scripts/`                           | workflow import, export, run and status; the `@file:` marker renderer; the four checks                |
+| `infra/nginx/`                       | the reverse-proxy block deployed on node1                                                             |
+| `infra/postgres/`                    | the stack's own tables (`01-workflow-log.sql`) applied once on the host                               |
+| `docs/`                              | automation and operations; index at `docs/README.md`                                                  |
+| `tests/`                             | no test runner: `scripts/workflows.sh check` and the Worker's own tests cover the contract            |
 
 ## Invariants
 
@@ -44,6 +44,12 @@ file owns what this stack enforces.
   `saveDataErrorExecution: none`, `saveManualExecutions` / `saveExecutionProgress: false`, compose
   save-on-success/error/manual off) and `check-workflow-layout.py` fails a workflow that re-enables
   it; diagnostics live only in `workflow_log` (see the workflow README's "Secret handling").
+- **n8n runs in regular mode, not queue mode.** The 2.44.5 queue worker persists webhook execution
+  data even with save-on-success none (its discardable-mode list excludes `webhook`), so a raw Ko-fi
+  delivery and the code would stay in `execution_data`. Regular mode honours the save policy and,
+  with `EXECUTIONS_DATA_PRUNE=false`, hard-deletes the run; `check-instance-env.py` pins the mode
+  and prune flag so a later edit cannot silently bring the leak back. Do not execute the workflow
+  manually in the n8n UI: manual runs soft-delete instead of hard-delete.
 - **n8n 3.0 readiness is pinned, not inherited.** The settings in `compose.yaml` that 3.0 moves are
   set explicitly and checked by `scripts/check-instance-env.py`; an upgrade is a deliberate
   `N8N_VERSION` change, never a floating tag.
