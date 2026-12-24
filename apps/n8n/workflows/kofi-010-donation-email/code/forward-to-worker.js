@@ -2,15 +2,27 @@
 // mutex (one row per kofi_transaction_id) and classification stay the only authority. Its 200
 // carries `outcome` and `created`, which is how this workflow knows whether to email the donor.
 const delivery = $input.first().json;
-const response = await fetch($env.KOFI_010_WORKER_URL, {
-  method: 'POST',
-  headers: { 'content-type': 'application/x-www-form-urlencoded' },
-  body: delivery.formBody,
-});
-let body = null;
+// n8n 2.44's Code-node sandbox has no fetch; helpers.httpRequest is the RPC it exposes.
+let response;
 try {
-  body = await response.json();
-} catch {
-  body = null;
+  response = await helpers.httpRequest({
+    url: $env.KOFI_010_WORKER_URL,
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: delivery.formBody,
+    returnFullResponse: true,
+    ignoreHttpStatusErrors: true,
+  });
+} catch (error) {
+  console.error(`forward to the Worker failed: ${error?.message ?? error}`);
+  return [{ json: { status: 0, body: null, delivery } }];
 }
-return [{ json: { status: response.status, body, delivery } }];
+let body = response.body ?? null;
+if (typeof body === 'string') {
+  try {
+    body = JSON.parse(body);
+  } catch {
+    // a non-JSON body stays as text; the Workflow Accepted? branch only reads status and fields
+  }
+}
+return [{ json: { status: response.statusCode, body, delivery } }];
