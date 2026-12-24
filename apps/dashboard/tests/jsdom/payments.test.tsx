@@ -30,6 +30,7 @@ const SIGN_IN = signInUrl(PRODUCTION_ORIGINS);
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../../src');
 
 interface Row {
+  rail: 'PayPal';
   invoiceId: string;
   amount: string;
   currency: string;
@@ -39,14 +40,36 @@ interface Row {
   days: number;
 }
 
+interface CodeRow {
+  rail: 'code';
+  amount: string;
+  currency: string;
+  status: string;
+  redeemedAt: number;
+  days: number;
+}
+
 function row(overrides: Partial<Row> = {}): Row {
   return {
+    rail: 'PayPal',
     invoiceId: 'INV-1',
     amount: '10.00',
     currency: 'USD',
     status: 'paid',
     createdAt: new Date(2026, 11, 20, 12, 0).getTime(),
     paidAt: new Date(2026, 11, 20, 12, 1).getTime(),
+    days: 30,
+    ...overrides,
+  };
+}
+
+function codeRow(overrides: Partial<CodeRow> = {}): CodeRow {
+  return {
+    rail: 'code',
+    amount: '25.00',
+    currency: 'USD',
+    status: 'redeemed',
+    redeemedAt: new Date(2026, 11, 19, 9, 0).getTime(),
     days: 30,
     ...overrides,
   };
@@ -64,7 +87,7 @@ function stubPayments(handler: (url: URL) => Response | Promise<Response>) {
   return { api: createConnectApi(MCP, stub as unknown as typeof fetch), calls, stub };
 }
 
-function statement(rows: Row[], nextCursor: string | null = null) {
+function statement(rows: readonly (Row | CodeRow)[], nextCursor: string | null = null) {
   return stubPayments(() => Response.json({ payments: rows, nextCursor }));
 }
 
@@ -124,6 +147,7 @@ describe('the statement rows', () => {
       row({ invoiceId: 'B', status: 'paid', createdAt: 3_000 }),
       row({ invoiceId: 'C', status: 'reversed', createdAt: 2_000 }),
       row({ invoiceId: 'D', status: 'cancelled', days: 0, paidAt: null, createdAt: 1_000 }),
+      codeRow({ redeemedAt: 500 }),
     ];
     const { api } = statement(rows);
     render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
@@ -134,12 +158,38 @@ describe('the statement rows', () => {
       'Cleared.',
       'PayPal reversed this payment. Your boost did not change.',
       'Expired unpaid.',
+      'Code redeemed.',
     ];
     sentences.forEach((sentence, index) => {
       expect(items[index]?.textContent, sentence).toContain(sentence);
     });
-    expect(new Set(Object.values(PAYMENT_STATUS_SENTENCES)).size).toBe(4);
-    expect(Object.keys(PAYMENT_STATUS_SENTENCES).sort()).toEqual(['cancelled', 'paid', 'pending', 'reversed']);
+    expect(new Set(Object.values(PAYMENT_STATUS_SENTENCES)).size).toBe(5);
+    expect(Object.keys(PAYMENT_STATUS_SENTENCES).sort()).toEqual([
+      'cancelled',
+      'paid',
+      'pending',
+      'redeemed',
+      'reversed',
+    ]);
+  });
+
+  it('renders a redeemed code beside PayPal rows, with its rail and date, and never a receipt (#171)', async () => {
+    const paypal = row({ invoiceId: 'INV-P', createdAt: new Date(2026, 11, 20, 12).getTime() });
+    const code = codeRow({ redeemedAt: new Date(2026, 11, 19, 9).getTime(), days: 30 });
+    const { api } = statement([paypal, code]);
+    render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
+
+    const items = within(await screen.findByRole('list')).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain('PayPal');
+    expect(items[0]?.textContent).toContain('Cleared.');
+    expect(items[1]?.textContent).toContain('19 December 2026');
+    expect(items[1]?.textContent).toContain('Code');
+    expect(items[1]?.textContent).toContain('25.00 USD');
+    expect(items[1]?.textContent).toContain('Code redeemed.');
+    expect(items[1]?.textContent).toContain('30 days');
+    expect(within(items[1] as HTMLElement).queryByRole('link', { name: 'Receipt' })).toBeNull();
+    expect(within(items[1] as HTMLElement).queryAllByRole('link')).toHaveLength(0);
   });
 
   it('renders a status it has never seen as a neutral sentence, never undefined', async () => {
@@ -203,6 +253,26 @@ describe('the statement rows', () => {
 });
 
 describe('paging', () => {
+  it('merges both rails by the instant each row happened, newest first (#171)', async () => {
+    const olderCode = codeRow({ redeemedAt: 1_000, amount: '15.00' });
+    const middle = row({ invoiceId: 'INV-MID', createdAt: 2_000, amount: '12.00' });
+    const newerCode = codeRow({ redeemedAt: 3_000, amount: '30.00' });
+    const { api } = statement([middle, olderCode, newerCode]);
+    render(<PaymentsPage api={api} signInHref={SIGN_IN} />);
+
+    const items = within(await screen.findByRole('list')).getAllByRole('listitem');
+    expect(items.map((item) => item.textContent)).toEqual([
+      expect.stringContaining('30.00 USD'),
+      expect.stringContaining('12.00 USD'),
+      expect.stringContaining('15.00 USD'),
+    ]);
+    expect(items.map((item) => (item.textContent?.includes('PayPal') ? 'PayPal' : 'code'))).toEqual([
+      'code',
+      'PayPal',
+      'code',
+    ]);
+  });
+
   it('fetches the next page with the cursor the server issued, appends it in order, and then has no button', async () => {
     const first = [row({ invoiceId: 'A', createdAt: 3_000 }), row({ invoiceId: 'B', createdAt: 2_000 })];
     const second = [row({ invoiceId: 'C', createdAt: 1_000, amount: '2.00' })];
