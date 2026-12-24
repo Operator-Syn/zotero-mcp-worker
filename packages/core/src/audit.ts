@@ -70,6 +70,19 @@ interface AuditRow {
 export const AUDIT_SQL = {
   insertAuditEvent:
     'INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, event_id, amount, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+  /**
+   * One `donation_received` row for a spent donation code (issue #154): `?1` tenant, `?2` actor kind,
+   * `?3` actor id, `?4` action, `?5` field, `?6` the instant, `?7` the code's hash. The amount is read
+   * from the code's row rather than bound, and the row exists only while that code is still unspent, so
+   * inside the redeem batch (before the spend) a spent or unknown code writes no audit row. `event_id` is
+   * NULL: it is PayPal's, and a code has none. The hash is used to find the row and is never written.
+   */
+  insertDonationCodeAudit: `
+    INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, event_id, amount, at)
+    SELECT ?1, ?2, ?3, ?4, ?5, NULL, amount, ?6
+    FROM donation_codes
+    WHERE code_hash = ?7 AND redeemed_at IS NULL
+  `,
   listAuditEvents:
     'SELECT tenant_id, actor_kind, actor_id, action, field, event_id, amount, at FROM audit_events WHERE tenant_id = ? ORDER BY at ASC, id ASC',
 } as const;
@@ -91,6 +104,26 @@ export class AuditRepository {
         event.amount ?? null,
         event.at,
       );
+  }
+
+  /**
+   * The audit row for spending a donation code, unrun, conditional on the code still being unspent (see
+   * `AUDIT_SQL.insertDonationCodeAudit`). The actor is always the signed-in account; the amount is the
+   * code's own. It must precede the statement that spends the code in the same batch.
+   */
+  recordDonationCodeStatement(input: {
+    tenantId: string;
+    /** The account id as text. */
+    actorId: string;
+    codeHash: string;
+    at: number;
+  }): D1PreparedStatement {
+    const actorKind: AuditActorKind = 'account';
+    const action: AuditAction = 'donation_received';
+    const field: AuditField = 'donation';
+    return this.db
+      .prepare(AUDIT_SQL.insertDonationCodeAudit)
+      .bind(input.tenantId, actorKind, input.actorId, action, field, input.at, input.codeHash);
   }
 
   /**
