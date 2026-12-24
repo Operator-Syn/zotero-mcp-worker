@@ -201,9 +201,23 @@
     },
     {
       "parameters": {
+        "jsCode": "@file:code/render-claim-email.js"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000015",
+      "name": "Render Claim Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1430,
+        -40
+      ]
+    },
+    {
+      "parameters": {
         "sendTo": "={{ $json.delivery.email }}",
-        "subject": "Your Ko-fi donation to Eisora",
-        "message": "=Thank you for supporting Eisora on Ko-fi.\n\nYour donation of ${{ Number($json.delivery.amount).toFixed(2) }} is ready to claim. {{ $json.code ? 'Enter this code on the payments page at ' + $env.KOFI_010_DASHBOARD_URL + ': ' + $json.code + '. If you gave with a different address, or lose the code, you can still sign in there with the email you used on Ko-fi and claim it.' : 'Sign in at ' + $env.KOFI_010_DASHBOARD_URL + ' with the email you used on Ko-fi, and your donor boost is added when the page opens. If you gave with a different address, enter it in the Ko-fi email field on that page.' }}\n\nThe boost doubles your daily allowance and request pace for thirty days from the day it is linked.\n\nEisora",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "html",
+        "message": "={{ $json.emailHtml }}",
         "options": {
           "appendAttribution": false
         }
@@ -487,6 +501,17 @@
       ]
     },
     "Fetch Donation Code": {
+      "main": [
+        [
+          {
+            "node": "Render Claim Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Claim Email": {
       "main": [
         [
           {
