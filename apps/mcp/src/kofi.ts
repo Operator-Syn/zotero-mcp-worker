@@ -1,55 +1,32 @@
 /**
- * Ko-fi donations: `POST /kofi/webhook`, which mints a redeem code for a donor who paid on Ko-fi and mails
- * it to them (issue #278). `docs/16-kofi.md` owns the reasoning.
+ * Ko-fi donations: `POST /kofi/webhook`, which records a payment a donor made on Ko-fi (issues #278 and
+ * #288). `docs/16-kofi.md` owns the reasoning.
  *
  * Ko-fi posts `application/x-www-form-urlencoded` with ONE field, `data`, a JSON string. It signs nothing:
  * `verification_token` inside that JSON is a static shared secret, compared here in constant time against
  * `KOFI_WEBHOOK_TOKEN`. The route is server-to-server, so it sits outside the bearer, tenancy and Origin
- * branches, and it touches neither PayPal nor Zotero nor a tenant: a Ko-fi payment names no account, and
- * the code it mints is bound to one only when the donor spends it signed in (#154).
+ * branches, and it touches neither PayPal nor Zotero nor a tenant: a Ko-fi payment names no account.
+ *
+ * This route mints nothing and sends no mail. Ko-fi cannot deliver a per-donor secret and our own mail was
+ * the only way a donor got the boost, so the payment is recorded and the signed-in account later claims it
+ * by email (`POST /connect/donate/claim`, `docs/16-kofi.md`). A qualifying donation with a usable address
+ * is `pending` (the only claimable outcome); one without is `no_email`; anything else is `ignored:<why>`.
  *
  * Ko-fi retries until it is answered `200`, with the same `kofi_transaction_id`, and the table is the
- * mutex: `recordIfNew` decides which delivery owns a payment. Everything that is final answers `200`; the
- * two answers that ask Ko-fi to come back are a mail that did not go and a database that failed (`500`).
- * A refusal that must not be retried is `4xx`: a body that is not Ko-fi's, a wrong token.
- *
- * The plaintext code exists only between `generateDonationCode` and the template render. It is never
- * stored, logged or answered.
+ * mutex: `recordIfNew` decides which delivery owns a payment. Every recorded delivery answers `200`; the
+ * one answer that asks Ko-fi to come back is a database that failed (`500`). A refusal that must not be
+ * retried is `4xx`: a body that is not Ko-fi's, a wrong token.
  */
 
-import {
-  DONATION_CURRENCY,
-  DonationCodeRepository,
-  donationAmountAccepted,
-  generateDonationCode,
-  KofiDonationRepository,
-  type KofiDonationRow,
-  type KofiOutcome,
-  kofiOutcomeRetryable,
-} from '@zmcp/core';
+import { DONATION_CURRENCY, donationAmountAccepted, KofiDonationRepository, type KofiOutcome } from '@zmcp/core';
 import { MAX_EVENT_BYTES } from './donations';
-import { isMailAddress, type MailResult, sendMail } from './mail';
+import { isMailAddress } from './mail';
 
 export const KOFI_WEBHOOK_ROUTE = '/kofi/webhook';
-
-/**
- * The `email_log` scope a Ko-fi donor's mail is partitioned under. `email_log.tenant_id` is `TEXT NOT NULL`
- * with no foreign key and `sendMail` refuses an empty one, and a Ko-fi donor has no tenant, so the log
- * names the rail instead. The recipient is read from the `kofi_donations` row, never from a request.
- */
-export const KOFI_LOG_SCOPE = 'kofi';
 
 /** The longest transaction or message id accepted: Ko-fi's are UUIDs, so this is headroom, not a limit it meets. */
 const MAX_ID_LENGTH = 100;
 const MAX_NAME_LENGTH = 100;
-
-/**
- * The `email_log` key of one send. An `email_log` claim stays spent after a failed send, so the key is per
- * attempt: the first is `donation-code:<id>`, the nth (n >= 2) is `donation-code:<id>:<n>`.
- */
-export function donationCodeMailKey(kofiTransactionId: string, attempt: number): string {
-  return attempt <= 1 ? `donation-code:${kofiTransactionId}` : `donation-code:${kofiTransactionId}:${attempt}`;
-}
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
@@ -139,8 +116,8 @@ interface Delivery {
 
 /**
  * What a verified delivery is worth, and the outcome it starts in. The order is the order a person would
- * ask: is it a donation, in the one currency, for an amount a donation may be, and is there anywhere to
- * send the code. Personal data is kept only for a payment that gets that far: an ignored payment keeps no
+ * ask: is it a donation, in the one currency, for an amount a donation may be, and is there an address to
+ * claim it by. Personal data is kept only for a payment that gets that far: an ignored payment keeps no
  * address and no name.
  */
 function classify(fields: Record<string, unknown>, kofiTransactionId: string, messageId: string): Delivery {
@@ -156,51 +133,6 @@ function classify(fields: Record<string, unknown>, kofiTransactionId: string, me
   const fromName = typeof fields.from_name === 'string' ? fields.from_name.slice(0, MAX_NAME_LENGTH) : null;
   if (!isMailAddress(fields.email)) return { ...base, fromName, outcome: 'no_email' };
   return { ...base, fromName, email: fields.email, outcome: 'pending' };
-}
-
-/**
- * Mint one code for a payment this delivery owns, mail it, and settle the row. Returns the response.
- *
- * `beginAttempt` runs first and its number names the mail's key. A failure of the mint or the counter
- * throws to the caller (`500`, Ko-fi retries); a failed mail settles `mail_failed` and answers `500` for
- * the same reason. The recipient, amount and currency are the row's, read after the insert, so a retry
- * sends to what the first delivery stored and never to what a later request says.
- */
-async function mintAndMail(env: Env, repo: KofiDonationRepository, row: KofiDonationRow): Promise<Response> {
-  const amount = donationAmountAccepted(row.amount);
-  if (amount === null || row.currency !== DONATION_CURRENCY || !isMailAddress(row.email)) {
-    // The row was written by this route only for a payment that passed all three, so this is a damaged row.
-    console.error(`kofi: ${row.kofiTransactionId} is retryable but is not a mailable donation`);
-    return json({ error: 'unprocessable' }, 500);
-  }
-
-  const attempt = await repo.beginAttempt(row.kofiTransactionId);
-  if (attempt === null) return received();
-
-  // A fresh code every attempt: a code whose mail failed is an inert row nobody holds, and a mail that
-  // timed out after delivering leaves two live codes with one held, bounded by this donation's value.
-  const { code, hash } = await generateDonationCode();
-  await new DonationCodeRepository(env.DB).issue(hash, amount, Date.now());
-
-  const result: MailResult = await sendMail(env.DB, env, {
-    tenantId: KOFI_LOG_SCOPE,
-    to: row.email,
-    template: 'donation-code',
-    vars: { code, amount, currency: row.currency },
-    idempotencyKey: donationCodeMailKey(row.kofiTransactionId, attempt),
-  });
-
-  if (result.status !== 'sent') {
-    await repo.settle(row.kofiTransactionId, 'mail_failed');
-    return json({ error: 'mail_failed' }, 500);
-  }
-  try {
-    await repo.settle(row.kofiTransactionId, 'code_sent');
-  } catch (failure) {
-    // The code is in the donor's hands; answering non-200 would only mint and mail a second one.
-    console.error(`kofi: could not record code_sent for ${row.kofiTransactionId}`, failure);
-  }
-  return received();
 }
 
 export async function handleKofiWebhook(request: Request, env: Env): Promise<Response> {
@@ -248,12 +180,9 @@ export async function handleKofiWebhook(request: Request, env: Env): Promise<Res
     const row = await repo.byTransaction(kofiTransactionId);
     if (row === null) return json({ error: 'internal' }, 500);
 
-    // The insert is the mutex, so it is the row, not who inserted it, that says what is left to do: a payment
-    // that is final (mailed, ignored, no address) is answered `200`, and one that is `pending` or
-    // `mail_failed` is this delivery's to mint for, whether it just created the row or an earlier
-    // delivery's attempt died or failed.
-    if (!kofiOutcomeRetryable(row.outcome)) return received();
-    return await mintAndMail(env, repo, row);
+    // The insert is the mutex, so a replay finds the row the first delivery wrote and answers `200`
+    // without touching it: the first delivery decided the outcome, whatever the retry's fields say.
+    return received();
   } catch (failure) {
     console.error('kofi: could not process a delivery', failure);
     return json({ error: 'internal' }, 500);
