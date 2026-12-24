@@ -11,7 +11,6 @@ import {
 } from '~/lib/payments';
 import { useRefetchOnFocus } from '~/lib/useRefetchOnFocus';
 import { Colophon } from './Colophon';
-import { KofiClaim } from './KofiClaim';
 import { Masthead } from './Masthead';
 import { SquiggleMark } from './marks';
 import { RedeemCode } from './RedeemCode';
@@ -245,7 +244,6 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
             )}
             {view.phase === 'listed' && (
               <>
-                <KofiClaim api={api} onClaimed={refetchStatement} onSignedOut={handSignedOut} />
                 <RedeemCode api={api} onRedeemed={refetchStatement} onSignedOut={handSignedOut} />
                 <Statement view={view} onOlder={older} />
               </>
