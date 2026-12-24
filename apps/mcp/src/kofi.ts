@@ -18,9 +18,14 @@
  * retried is `4xx`: a body that is not Ko-fi's, a wrong token.
  */
 
-import { DONATION_CURRENCY, donationAmountAccepted, KofiDonationRepository, type KofiOutcome } from '@zmcp/core';
+import {
+  DONATION_CURRENCY,
+  donationAmountAccepted,
+  isMailAddress,
+  KofiDonationRepository,
+  type KofiOutcome,
+} from '@zmcp/core';
 import { MAX_EVENT_BYTES } from './donations';
-import { isMailAddress } from './mail';
 
 export const KOFI_WEBHOOK_ROUTE = '/kofi/webhook';
 
