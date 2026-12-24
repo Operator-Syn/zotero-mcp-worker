@@ -38,9 +38,12 @@ file owns what this stack enforces.
   secret in a workflow file: the `Eisora Gmail` credential stays in n8n's encrypted store. The
   shared bearer for `POST /kofi/code` (`KOFI_010_CODE_TOKEN`, equal to the Worker's
   `KOFI_CODE_TOKEN`) lives only in the host's gitignored workflow `.env` (`chmod 600`); `.env`
-  files are gitignored and only `.env.example` templates with placeholders are tracked. The code the
-  email carries is a bearer secret for one donation, so a failed execution's saved data is sensitive
-  for its retention window (see the workflow README's accepted risk).
+  files are gitignored and only `.env.example` templates with placeholders are tracked. The raw
+  Ko-fi delivery carries `verification_token` and the donor's address, and the email carries a live
+  redeem code, so n8n execution storage is off at every layer (`saveDataSuccessExecution` /
+  `saveDataErrorExecution: none`, `saveManualExecutions` / `saveExecutionProgress: false`, compose
+  save-on-success/error/manual off) and `check-workflow-layout.py` fails a workflow that re-enables
+  it; diagnostics live only in `workflow_log` (see the workflow README's "Secret handling").
 - **n8n 3.0 readiness is pinned, not inherited.** The settings in `compose.yaml` that 3.0 moves are
   set explicitly and checked by `scripts/check-instance-env.py`; an upgrade is a deliberate
   `N8N_VERSION` change, never a floating tag.
@@ -49,9 +52,9 @@ file owns what this stack enforces.
 - **Code-node bodies live in `code/*.js`.** `workflow.json` holds `@file:` markers rendered at
   import; the repository's Biome excludes `apps/n8n/workflows` from its repo-wide pass and
   `scripts/check-js-lint.py` lints the bodies wrapped as n8n runs them.
-- **Every workflow owns its logging.** n8n execution storage cannot be relied on (no success data,
-  expiring failures, container-only `console.error`), so every terminal outcome writes a row to the
-  Postgres `workflow_log` table (`infra/postgres/01-workflow-log.sql`) through a Postgres `Log …`
+- **Every workflow owns its logging.** n8n execution storage is off by design — the raw delivery can
+  carry secrets, and the diagnostic record must not depend on n8n's retention — so every terminal
+  outcome writes a row to the Postgres `workflow_log` table (`infra/postgres/01-workflow-log.sql`) through a Postgres `Log …`
   node before its `Respond …` node; the credential is `Eisora Log DB`. Rows never carry the redeem
   code, a token, or the donor's address. `scripts/check-workflow-layout.py` fails a workflow with no
   log sink or a `Respond to Webhook` node not fed by one.
