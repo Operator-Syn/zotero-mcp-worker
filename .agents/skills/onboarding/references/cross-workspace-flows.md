@@ -1,74 +1,81 @@
 # Cross-workspace flows
 
-The map routes a task to a file; this page covers the changes that leave one workspace and land in another. Two traces and one seam. Every path here was read from the checkout at `c8cb56a`.
+The map routes a task to a file; this page covers changes that leave one workspace and land in another. The traces below were checked against the checkout after the payment, email-consent, stale-chunk and account-deletion work. Read the owning `AGENTS.md` first; this page is the seam between them.
 
-The rule the whole page rests on: **`apps/mcp` imports `@zmcp/core`; `packages/core` never imports an app.** There is no build step and no `dist`, so the app consumes the package's TypeScript source directly. A core edit is in the app's bundle the moment it is saved, and the app's suite — not core's — is what proves the seam still held.
+The graph is one-way: `apps/mcp`, `apps/auth` and tests import `@zmcp/core`; `packages/core` imports no app and reads no `env`. `apps/dashboard` and `apps/landing` import nothing from `@zmcp/core` and bind no secrets; they call the Workers over HTTPS or serve static pages and keep copied constants honest in their own tests. `apps/render` and `apps/n8n` are not bun workspaces and are updated by hand on node1.
 
 ## The seam, as it exists today
 
-| Fact                                        | Where                                                                                                                                                                                   |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The app's only import of the shared package | `apps/mcp/src/zotero.ts:11` — `import { type ReachAccess, type ReachGroup, resolveReach } from '@zmcp/core'`                                                                            |
-| The package's export surface                | `packages/core/src/index.ts` — `export * from './crypto'`, `'./reach'`, `'./tenants'`                                                                                                   |
-| Where an access enters the request path     | `apps/mcp/src/mcp.ts:191` — `access ?? singleTenantAccess(env)`: a handler is handed an access when one exists, and falls back to the single-tenant credential from configuration today |
-| Bearer auth, unchanged since the start      | `apps/mcp/src/index.ts` — `MCP_AUTH_TOKEN`, the shared operator token: retired in production (`TENANCY_MODE=on`), read only by the local `off` mode                                     |
-| Who runs first                              | Root `bun run check` runs core's typecheck and suite, then the app's, because the app follows those imports                                                                             |
+| Fact | Where |
+| --- | --- |
+| Shared export surface | `packages/core/src/index.ts`; no build step, so an app's bundle sees a saved core edit immediately. |
+| Worker-to-Worker calls | `apps/mcp/wrangler.jsonc` binds `AUTH` to the `zotero-mcp-auth` service; `apps/mcp/src/connect.ts` calls `validateConnectSession`, `endConnectSession` and deletion RPCs; `apps/mcp/src/principal.ts` validates OAuth tokens through `AUTH`. |
+| Credential split | `apps/auth` holds Google credentials, OAuth grants in `OAUTH_KV`, and the Connect session; it has no Zotero client. `apps/mcp` holds `ZOTERO_KEYRING`, decrypts keys and owns the Zotero client and tools. |
+| Dashboard boundary | `apps/dashboard/AGENTS.md` and `apps/dashboard/src/lib/api.ts`: it calls auth/MCP and copies the constants it renders; it imports no core module and uses no browser storage outside `useMotion.ts`. |
+| Public-copy boundary | `apps/landing/src/content/legal.ts` and `apps/landing/tests/legal.test.tsx` hold the pages to the code/constants they state; the landing Worker has no bindings. |
+| Native sidecars | `apps/render` is the PDF renderer behind `RENDER_URL`; `apps/n8n` is the Ko-fi webhook forwarder/claim-email runner with its own Postgres and Gmail credential. Any change that crosses into either needs its own `AGENTS.md` and host update. |
 
-`crypto` and `tenants` are exported and fully tested in `packages/core/tests`, but no app code calls them yet: the Worker's credential path still reads the single-tenant key. That is the state of the seam, not a defect — the tenant gate is what makes them used.
+## Trace 1 — an MCP request from bearer token to tool execution
 
-## Trace 1 — a tool call has to decide which library it reads
-
-**Owner:** `apps/mcp` for the resolution and the tool, `packages/core` for the reachable set. A change that only edits one of them is incomplete.
+**Owner:** `apps/mcp` owns the request path and gate; `apps/auth` owns token validation and OAuth records; `packages/core` owns tenant/usage/crypto/reach logic. A change that only edits `apps/mcp` is incomplete if the token shape, tenant row or usage rule moved.
 
 Hops, in order:
 
-1. `apps/mcp/src/index.ts` — bearer auth and the `/mcp` branch.
-2. `apps/mcp/src/mcp.ts` — `handleMcpPost`, method dispatch.
-3. `apps/mcp/src/tools.ts` — the handler, and the `library` argument it validates.
-4. `apps/mcp/src/zotero.ts` — `resolveTarget` turns that argument into a `LibraryTarget`; `libraryPrefix` builds the `/users/<id>` or `/groups/<id>` path.
-5. `packages/core/src/reach.ts` — `resolveReach` maps a selector onto the key's reachable set. It is handed the set; it never fetches it.
-6. Back in `zotero.ts` — the `GET` to Zotero with that prefix.
+1. `apps/auth/src/index.ts` issues or validates an OAuth grant through the provider and `apps/mcp/src/principal.ts` recognizes the token shape (`isOAuthToken`). `apps/mcp/src/index.ts` routes `/mcp` after `/health` and the Connect routes.
+2. `apps/mcp/src/principal.ts` — `authorizeOAuthRequest` validates through `AUTH` and resolves the tenant; `authorizeTenantRequest` handles a hand-provisioned tenant token. Both reach `continueWithTenant`.
+3. `continueWithTenant` refuses a suspended tenant, calls `admitIfNeeded` (a record, not a gate — the beta is open), loads and decrypts the active credential via `packages/core/src/crypto.ts` and the active tenant row (`packages/core/src/tenants.ts`), then checks tool write permission.
+4. For calls with actual tools, it reserves a render slot when needed (`apps/mcp/src/rendergate.ts` / `renderqueue.ts`), charges pacing and daily usage (`packages/core/src/tenants.ts`), fetches reach (`tenantReach` in `apps/mcp/src/zotero.ts` using `resolveReach` in `packages/core/src/reach.ts`) and hands the access to `apps/mcp/src/mcp.ts` / `tools.ts`.
+5. `apps/mcp/src/mcp.ts` handles JSON-RPC; `apps/mcp/src/tools.ts` validates arguments and shape; `apps/mcp/src/zotero.ts` resolves the library and makes the `GET` or batched versioned write. Reads never write; writes require tenant `writesOptIn` and the write-scope policy.
+6. The response returns through the handler; a usage charge already happened before upstream, and a failed Zotero 401/403 revokes the credential (`repository.revokeCredential`) so the next request refuses before decrypting.
 
-**What must change together.** A new selector keyword is validated in `tools.ts` and resolved in `zotero.ts`, and any change to what "reachable" means is `reach.ts` plus the app's use of it. If the change adds or renames a tool, `apps/mcp/scripts/verify.mjs` holds `EXPECTED_TOOLS` and will fail the live check until it is updated — the suite will not tell you, because the suite does not read that list.
+**What must change together.** Token shape, `authorizeOAuthRequest`/`authorizeTenantRequest`, `AUTH` RPCs (`apps/auth/src/index.ts`), and the auth/service-binding configuration in `apps/mcp/wrangler.jsonc`; a scope or write-policy change touches `apps/auth/src/consent.ts` and the gate. A new tool touches `apps/mcp/src/tools.ts`, `/verify.mjs`'s expected catalogue, and `apps/landing/src/content/tools.ts` (its test mirrors the list). A schema or usage change touches `packages/core/migrations/`, the repository statement and the Worker test.
 
-**What must not change.** `resolveReach` must not gain a deployment default. `packages/core/AGENTS.md` says the reachable set is a required argument precisely so a deployment default has no path into the resolver; adding one there reintroduces the routing bug at the layer both Workers share.
+**What must not change.** `packages/core` must not read `env` or gain a deployment default for reachable libraries; `resolveReach` takes the set as an argument. Do not add a second Zotero key intake to `apps/auth`; `apps/auth` never calls `api.zotero.org`. Do not let `apps/mcp` read `GOOGLE_CLIENT_SECRET` or grant records in `OAUTH_KV` directly.
 
-**Verification.**
+**Verification.** `bun run check` runs typecheck, lint, workerd suites and the map/structure checks. `apps/mcp/tests/oauth.test.ts`, `gate.test.ts`, `isolation/` exercise the real request path with stubbed Zotero; `apps/mcp/tests/tools-write.test.ts` and `zotero-write.test.ts` hold annotations and versioned writes; `apps/auth/tests/oauth.test.ts` and `consent.test.ts` hold issuing/refusal; `packages/core/tests/tenants.test.ts`, `crypto.test.ts`, `reach.test.ts` hold shared logic. `bun run verify` is the separate live read check; `bun run verify:write` is opt-in and mutates one named library.
 
-| Check                                  | Proves                                                                            | Does not prove                           |
-| -------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------- |
-| `packages/core/tests/reach.test.ts`    | Selector → target against a supplied set, including refusals                      | Anything about the Worker's request path |
-| `apps/mcp/tests/scoped-client.test.ts` | The credential seam, the metadata cache, and that no deployment fallback leaks in | The live `/keys/current` shape           |
-| `bun run check`                        | Both suites, both typechecks, lint                                                | Zotero's real response                   |
-| `bun run verify`                       | The live read integration and the tool catalogue                                  | Writes                                   |
+**Likely wrong turns.** Editing only `packages/core/src/reach.ts` and calling routing done; `apps/mcp/src/zotero.ts`'s `resolveTarget` and `tenantReach` are the app-side seam. Treating green local tests as deployed proof; tests stub Zotero, Google, the renderer and Mailjet. Updating a tool name in one of `tools.ts`, `verify.mjs`, or the landing mirror and not the others. Charging usage after an upstream refusal or before a capped/refused request — the order is at the gate, before any Zotero or renderer call.
 
-**Likely wrong turns.**
+## Trace 2 — a Ko-fi payment becomes a claim email and a redeemed boost
 
-- Editing `packages/core/src/reach.ts` and stopping there. The app's `resolveTarget` is what most library bugs actually come from, and core's green suite says nothing about it.
-- Deciding the shape of the reachable set inside `reach.ts` against a hand-written object. `tenantReach` in `apps/mcp/src/zotero.ts` exists so the reach comes from the one cached metadata fetch; a second fetch can disagree with `zotero_libraries` inside the same cache window.
-- Reading a green `bun run check` as "routing works". Zotero is stubbed with `vi.stubGlobal('fetch', ...)`; the stub returns what the test told it to.
+**Owner:** `apps/mcp` owns verification, classification, code derivation, redemption and durable claim state; `packages/core` owns the tables and atomic statements; `apps/n8n` (`apps/n8n/AGENTS.md`) owns only the forward/claim/fetch/Gmail runner; `apps/dashboard` owns the redeem UI and statement; `apps/landing` owns the public copy.
 
-## Trace 2 — the tenancy schema needs a column
+Hops, in order:
 
-**Owner:** `packages/core` entirely. No app file changes for a schema addition, unless the new column changes a decision the app makes.
+1. Ko-fi POSTs to `apps/n8n`'s public `/webhook/kofi`; the workflow forwards the form body unchanged to `apps/mcp/src/kofi.ts` (`handleKofiWebhook`). The Worker checks the constant-time `verification_token`, body cap, classifies and records a row in `kofi_donations` through `packages/core/src/kofi-donations.ts` (`recordIfNew` is the mutex on `kofi_transaction_id`). A `pending` outcome is eligible for the claim email; nothing is emailed by the webhook.
+2. The n8n workflow asks `POST /kofi/email/claim` with the code bearer. `apps/mcp/src/kofi.ts` + `kofi-donations.ts` grant one attempt (`email_status`, `email_attempts`, lease, attempt number); a replayed delivery gets `sent`, `in_progress` or `not_claimable` instead of a second send. A Gmail failure calls `/kofi/email/failed`; acceptance calls `/kofi/email/sent`.
+3. After a granted claim, n8n calls `POST /kofi/code` with `KOFI_CODE_TOKEN` in `Authorization` (never a query string). `apps/mcp/src/kofi.ts` derives the code statelessly from `KOFI_CODE_KEY` via `packages/core/src/donation-codes.ts` (`deriveKofiDonationCode`) and stores only its hash; it returns the plaintext code only to the claim holder. If code fetch fails, n8n still sends the claim email without the code paragraph.
+4. The donor signs in on `apps/dashboard`, enters the code in `apps/dashboard/src/components/RedeemCode.tsx`; the dashboard calls `POST /connect/donate/redeem`. `apps/mcp/src/connect.ts` (`handleDonateRedeem`) spends the code through `DonationCodeRepository.redeem`/`claimKofi` and, for a linked Ko-fi payment, marks the payment claimed in the same D1 batch; `packages/core/src/tenants.ts` records the boost (`recordBoostForCode` / `BOOST_DURATION_DAYS`). An operator code (no linked payment) uses the same path; a malformed, spent or unknown code gets one refusal and never reveals whether another tenant's code exists.
+5. The dashboard's payment statement/receipt routes (`apps/dashboard/src/routes/connect.payments*.tsx`, `PaymentsPage.tsx`, `ReceiptPage.tsx`) call MCP `GET /connect/payments` and `GET /connect/payments/:invoiceId`; `packages/core/src/donations.ts` merges PayPal and code rows on one statement instant. The landing legal pages state the donation terms and support address; `apps/landing/src/content/legal.ts` must move `LAST_UPDATED` when changed.
 
-Hops:
+**What must change together.** A new payment status/table touches migration, `kofi-donations.ts`/`donation-codes.ts`, `apps/mcp/src/kofi.ts`, `apps/mcp/src/connect.ts`, `apps/dashboard/src/lib/payments.ts` + `api.ts`, and both sides' tests. A change to the claim/send protocol touches the n8n workflow `code/claim-email-send.js`, `fetch-donation-code.js`, `mark-email-sent.js`, `mark-email-failed.js` and the Worker's `kofi-email.test.ts`; n8n never owns classification or code derivation. A new email template or footer belongs in `packages/core/src/mail-templates/` and is tested through `packages/core/tests/mail.test.ts`; n8n's claim email renderer mirrors `shared.ts`/`palette.ts` and must be updated in the same change.
 
-1. `packages/core/migrations/0002_<name>.sql` — a new numbered file. `0001_tenants.sql` is history: never edit it, even though the placeholder `database_id` in `apps/mcp/wrangler.jsonc` means nothing has applied it remotely yet.
-2. `packages/core/src/tenants.ts` — the SQL statement constant, its `bind()` order, and the row mapping. Statements are constants with `?` placeholders; `SQL` is exported so the injection test can read exactly what is sent.
-3. `packages/core/tests/tenants.test.ts` — reads the migration as text (`?raw`), applies it to a real D1 database, and asserts the behaviour. The database binding comes from `packages/core/vitest.config.ts` (`d1Databases: ['DB']`) and the `Cloudflare.Env` augmentation in `packages/core/tests/vite-raw.d.ts`.
-4. `bun run check` at the root.
+**What must not change.** Do not add a second public Ko-fi receiver; n8n has the one webhook URL and forwards to the Worker. Do not store the plaintext code, bearer token or donor address in logs or n8n execution storage; n8n is regular mode with execution storage off and `workflow_log` is its only diagnostic record. Do not move `KOFI_WEBHOOK_TOKEN`, `KOFI_CODE_KEY` or `KOFI_CODE_TOKEN` into a workflow file; they are Worker secrets or host `.env` only. Do not let the dashboard default to PayPal or Ko-fi; it presents explicit choices, and Ko-fi's minimum is $1.00. A code redemption must not grant a boost to a second tenant or allow one code twice.
 
-**What must change together.** Migration, statement, row mapping and test. A migration with no statement change is dead weight; a statement change with no migration passes locally against a database that already has the column and fails on a fresh one.
+**Verification.** `bun run check` runs both Worker suites and `check:n8n`; `apps/mcp/tests/kofi-webhook.test.ts`, `kofi-code.test.ts`, `kofi-email.test.ts`, `donate-redeem.test.ts`, `reconcile-donations.test.ts`, `receipt.test.ts`; `packages/core/tests/kofi-donations.test.ts`, `donation-codes.test.ts`, `tenants.test.ts`; `apps/dashboard/tests/jsdom/redeem.test.tsx`, `payments.test.tsx`, `paymentsRoute.test.tsx`; `apps/n8n/scripts/workflows.sh check`; `apps/landing/tests/legal.test.tsx`. A live payment or a live Gmail send is not an onboarding step and must not be inferred from these.
 
-**Verification.** `packages/core/tests/tenants.test.ts` applies the schema itself, so it proves the migration and the statement agree. Nothing here proves a deployed database matches — there is none, and `packages/core/AGENTS.md` forbids pointing a test or a migration command at a remote one.
+**Likely wrong turns.** Treating n8n's `pending` as "email sent" instead of asking for a claim. Putting the code in the Ko-fi webhook response or a URL query. Adding a migration for code state when derivation is stateless and the hash/claim columns already exist in `0025`/`0026`. Editing the dashboard payment picker to default a rail, or changing `LAST_UPDATED` only in prose without the code commit. Reading n8n's execution log for a failed delivery — diagnostics live in Postgres `workflow_log`, and execution storage is deliberately off.
 
-**Likely wrong turns.**
+## Trace 3 — account deletion: request, pending sessions, purge and public copy
 
-- Editing `0001_tenants.sql` because "it has not been applied anywhere". The first remote apply makes it permanent; treat it as permanent now, or the file and a fresh database disagree forever with nothing in the code to show it.
-- Adding the test to `apps/mcp/tests`. It will not see core's D1 binding, and it moves a shared-module test away from the module that owns the schema.
-- Interpolating a value into a statement because it is "just a column name". Prepared statements only; the injection test exists to catch exactly that.
+**Owner:** `apps/mcp` owns the HTTP decision and purge sweep; `apps/auth` owns OAuth/session revocation and the pending marker; `packages/core` owns schema and anonymisation statements; `apps/dashboard` owns the confirmation/cancel UI; `apps/landing` owns the policy/terms wording.
+
+Hops, in order:
+
+1. A signed-in user clicks Delete account in `apps/dashboard/src/components/AccountDeletion.tsx`; `apps/dashboard/src/lib/api.ts` sends `POST /connect/account/deletion` with the Connect session cookie.
+2. `apps/mcp/src/connect.ts` (`handleAccountDeletion`, `connectedAccount`) validates the session through `AUTH.validateConnectSession`, then calls `packages/core/src/account-deletion.ts` (`AccountDeletionRepository.request`) to set `deletion_requested_at`/`deletion_scheduled_for` (`ACCOUNT_DELETION_GRACE_DAYS = 7`) on the account.
+3. `apps/mcp/src/account-deletion.ts` calls `apps/auth` RPCs: `revokeAccountGrants` removes provider grants; `endAccountSessions` ends every Connect session (`apps/auth/src/session.ts`) and writes the pending marker; `clearAccountPending` is the cancel path. A cancellation (`DELETE /connect/account/deletion`) clears the schedule and pending marker; signing in while pending shows the pending notice with Cancel deletion, not normal access.
+4. `apps/mcp/src/index.ts`'s `scheduled()` calls `purgeDueAccountDeletions` in `apps/mcp/src/account-deletion.ts` after the grace period. It deletes personal rows (`file_links`, `zotero_credentials`, `tenant_tokens`, usage/rate/notices/admissions/sessions/tenants/account, plus `email_consent`/`email_unsubscribe_tokens` for the account email), deletes R2 objects, and keeps money/audit/log rows under one `deleted-user-<random>` placeholder. The purge is idempotent and stops/retries on a failed RPC or R2 delete rather than reporting success early.
+5. `apps/landing/src/components/PrivacyPolicy.tsx`, `TermsOfService.tsx` and `apps/landing/src/content/legal.ts` state the deletion/grace/purge/anonymisation and email-removal facts; `apps/landing/tests/legal.test.tsx` holds them to the code and `LAST_UPDATED`.
+
+**What must change together.** Migration `packages/core/migrations/0028_account_deletion.sql`, `AccountDeletionRepository`, the MCP request/purge handlers, auth session/grant RPCs (`apps/auth/src/index.ts`, `session.ts`, `connect.ts`), the dashboard confirmation/notice, landing legal copy and tests in both Workers and dashboard. Deleting a new personal table must be added to the core schema/purge and its tests; a new kept table must state why it is retained.
+
+**What must not change.** Do not put grant revocation or the pending marker in `apps/mcp`; those belong to `apps/auth`. Do not let a purge delete money rows, audit/log rows or the anonymised placeholder row; do not make a second placeholder per table. Do not let a pending session read keys or Connect data; `validateConnectSession` must refuse a pending account's non-pending session. Do not treat a client "Cancel" as merely local state — it must clear the D1 schedule and session marker.
+
+**Verification.** `bun run check`; `packages/core/tests/account-deletion.test.ts` (migration, idempotent request/cancel/due, placeholder/purge); `apps/mcp/tests/account-deletion.test.ts` (routes, pending refusals, purge retry); `apps/auth/tests/connect.test.ts` and `oauth.test.ts` (pending session/grant refusal); `apps/dashboard/tests/jsdom/account-deletion.test.tsx`, `accountDeletionMotion.test.ts`; `apps/landing/tests/legal.test.tsx`. Migration `0028` must be applied to remote D1 and its columns verified before the Worker merge; local install of the migration is not proof of remote state. Do not run the real purge or delete a live account as an onboarding check.
+
+**Likely wrong turns.** Looking for deletion in `apps/auth/src/connect.ts` only; the API request/purge is in `apps/mcp/src/connect.ts` and `apps/mcp/src/account-deletion.ts`, while auth owns revocation RPCs. Assuming signing in cancels deletion — signing in only shows the notice; Cancel deletion is an explicit action. Forgetting `email_consent` and `email_unsubscribe_tokens` in the purge (added in the merge after #136), or deleting the kept accounting rows. Reading `apps/landing/AGENTS.md` as current legal-page status without checking the code/tests; the code and tests win when they disagree.
 
 ## When the boundary is the question
 
-If you cannot tell which workspace a change belongs to, it is almost always decided by **who consumes it**: a function only the Worker calls but the dashboard will need is `packages/core`; a rule about HTTP, auth, tools or deployment is `apps/mcp`. `apps/dashboard/AGENTS.md` states the contract the dashboard holds — it binds no database, keyring or secret and imports nothing from `@zmcp/core`; it calls `apps/auth` and `apps/mcp` over HTTPS, and the one rule it shares with them (which origin may call Connect) lives in `packages/core/src/dashboard.ts`, with a test in the dashboard keeping its own origins in step.
+If you cannot tell which workspace a change belongs to, look at **who consumes it**: request/auth/tool behavior belongs to `apps/mcp`; Google/OAuth/Connect-session/revocation belongs to `apps/auth`; a shared schema, statement or mail renderer belongs to `packages/core`; a view/confirmation/copy belongs to `apps/dashboard` or `apps/landing`; a container/webhook runner belongs to `apps/render` or `apps/n8n`. When two workspaces share one value, the authoritative copy is the one named in the map (or `packages/core`), and the other gets a boundary test rather than a second unchecked constant.
