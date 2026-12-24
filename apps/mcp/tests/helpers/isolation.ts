@@ -24,6 +24,7 @@ import migration0019 from '../../../../packages/core/migrations/0019_donation_in
 import migration0020 from '../../../../packages/core/migrations/0020_donation_idempotency_key.sql?raw';
 import migration0022 from '../../../../packages/core/migrations/0022_donation_codes.sql?raw';
 import migration0023 from '../../../../packages/core/migrations/0023_kofi_donations.sql?raw';
+import migration0024 from '../../../../packages/core/migrations/0024_kofi_donation_claims.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -183,6 +184,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0020),
     ...statements(migration0022),
     ...statements(migration0023),
+    ...statements(migration0024),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }

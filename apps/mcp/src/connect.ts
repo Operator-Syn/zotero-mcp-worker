@@ -40,6 +40,7 @@ import {
   encryptKey,
   FileLinksRepository,
   hashDonationCodeInput,
+  KofiDonationRepository,
   type MasterKeyring,
   SQL,
   type Tenant,
@@ -49,7 +50,7 @@ import {
   usageToday,
   withDashboardCors,
 } from '@zmcp/core';
-import { sendMail } from './mail';
+import { isMailAddress, sendMail } from './mail';
 import { accessToken, createInvoice, PayPalError, readInvoice, recipientViewUrl, sendInvoice } from './paypal';
 import { admitIfNeeded, parseKeyring, sha256Hex } from './principal';
 import { deleteTenantCopies, tenantNamespace } from './retention';
@@ -1437,6 +1438,67 @@ async function handleDonateRedeem(request: Request, env: Env): Promise<Response>
   return json({ amount: redeemed.amount, boostUntil: redeemed.boostUntil });
 }
 
+/**
+ * `POST /connect/donate/claim`: claim the Ko-fi payments recorded for an email for the signed-in account's
+ * own tenant (issue #288).
+ *
+ * The body is `{ "email": "..." }`, or `{}` to claim by the account's own Google-verified address
+ * (`accounts.email`), which is the default and what the dashboard sends. When `email` is present it must
+ * be a usable address after trimming, and only `email` is read: the tenant comes from the session, never
+ * the body. The route cannot prove the payer owns the address Ko-fi carried, so a signed-in person who
+ * types someone else's Ko-fi email can claim their pending payment; that is accepted, bounded by the
+ * donation's small value, one claim per payment and no oracle in the answer (an address with nothing
+ * claimable answers `200 { claimed: [], boostUntil }` same as a stranger's).
+ *
+ * Each claimable `pending` row is claimed through `KofiDonationRepository.claim`, which puts the boost and
+ * the `donation_received` audit row before the claim in one `db.batch()` (the same order and trap as
+ * `DonationCodeRepository.redeem`). A concurrent double claim grants one boost: the payment's
+ * `claimed_at IS NULL` predicate admits one request and the other matches no row. Like the redeem route,
+ * a suspended tenant is not refused here; it is the person's own money arriving.
+ */
+async function handleDonateClaim(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  const invalid = () => json({ error: 'Send a JSON object with an "email" field.' }, 400);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return invalid();
+  }
+  const record = asRecord(body);
+  if (record === null) return invalid();
+
+  let target: string;
+  if (record.email === undefined) {
+    target = await accountEmail(env, accountId);
+  } else {
+    if (typeof record.email !== 'string') return invalid();
+    const trimmed = record.email.trim();
+    if (!isMailAddress(trimmed)) return invalid();
+    target = trimmed;
+  }
+
+  const tenant = await ensureTenant(env, accountId);
+  const now = Date.now();
+  const repo = new KofiDonationRepository(env.DB);
+  const rows = await repo.claimableForEmail(target);
+  const claimed: string[] = [];
+  let boostUntil: number | null = null;
+  for (const row of rows) {
+    const result = await repo.claim(row.kofiTransactionId, tenant.id, accountId, now);
+    if (result === null) continue;
+    claimed.push(result.amount);
+    boostUntil = result.boostUntil;
+  }
+  if (boostUntil === null) boostUntil = (await new TenantsRepository(env.DB).getTenant(tenant.id))?.boostUntil ?? null;
+  return json({ claimed, boostUntil });
+}
+
 async function handleDisconnect(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
 
@@ -1539,6 +1601,7 @@ const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
   '/connect/tokens/revoke': 'POST',
   '/connect/donate': 'POST',
   '/connect/donate/redeem': 'POST',
+  '/connect/donate/claim': 'POST',
   '/connect/payments': 'GET',
 };
 
@@ -1565,6 +1628,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleDonate(request, env);
     case '/connect/donate/redeem':
       return handleDonateRedeem(request, env);
+    case '/connect/donate/claim':
+      return handleDonateClaim(request, env);
     case '/connect/payments':
       return handlePayments(request, env);
     default: {
