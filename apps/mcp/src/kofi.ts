@@ -32,8 +32,8 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
 }
 
-function received(): Response {
-  return json({ received: true });
+function received(outcome: string, created: boolean): Response {
+  return json({ received: true, outcome, created });
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -175,14 +175,16 @@ export async function handleKofiWebhook(request: Request, env: Env): Promise<Res
   try {
     const repo = new KofiDonationRepository(env.DB);
     const delivery = classify(fields, kofiTransactionId, messageId);
-    await repo.recordIfNew({ ...delivery, receivedAt: Date.now() });
+    const created = await repo.recordIfNew({ ...delivery, receivedAt: Date.now() });
 
     const row = await repo.byTransaction(kofiTransactionId);
     if (row === null) return json({ error: 'internal' }, 500);
 
     // The insert is the mutex, so a replay finds the row the first delivery wrote and answers `200`
     // without touching it: the first delivery decided the outcome, whatever the retry's fields say.
-    return received();
+    // `outcome` and `created` let a downstream consumer (the n8n workflow that emails the donor) tell
+    // a new qualifying donation from a replay or an ignored payment without repeating the rules here.
+    return received(row.outcome, created);
   } catch (failure) {
     console.error('kofi: could not process a delivery', failure);
     return json({ error: 'internal' }, 500);
