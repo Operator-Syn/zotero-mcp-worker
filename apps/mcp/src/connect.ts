@@ -31,6 +31,7 @@ import {
   DonationCodeRepository,
   type DonationIntentRow,
   DonationInvoiceRepository,
+  DonationStatementRepository,
   dashboardPreflight,
   decryptKey,
   donationAmountAccepted,
@@ -773,25 +774,30 @@ const PAYMENTS_MAX_LIMIT = 100;
 const POSITIVE_INTEGER = /^[1-9][0-9]{0,15}$/;
 
 /**
- * Statuses a payment was ever cleared under. A `reversed` row was `paid` first, and PayPal taking the
- * money back does not shorten the boost, so it still bought its days; `pending` and `cancelled` never
- * did. The days are `BOOST_DURATION_DAYS`, the constant `recordBoost` extends by, never a literal here.
+ * Statuses that bought their days. A `reversed` row was `paid` first, and PayPal taking the money back
+ * does not shorten the boost, so it still bought its days; `pending` and `cancelled` never did. A code
+ * row is `redeemed`, which bought `BOOST_DURATION_DAYS` on the code rail. Every figure is the constant
+ * `recordBoost` extends by, never a literal here.
  */
 function daysBought(status: string): number {
-  return status === 'paid' || status === 'reversed' ? BOOST_DURATION_DAYS : 0;
+  return status === 'paid' || status === 'reversed' || status === 'redeemed' ? BOOST_DURATION_DAYS : 0;
 }
 
 /**
- * `GET /connect/payments?before=<createdAt>&limit=<n>`: the signed-in person's own donation history,
- * newest first, cursor-paged.
+ * `GET /connect/payments?before=<instant>&limit=<n>`: the signed-in person's own donation history,
+ * newest first, cursor-paged, with PayPal invoices and redeemed donation codes merged into one list.
  *
  * The tenant is the account's, resolved from `AUTH.validateConnectSession` and nothing else: a
  * `tenant` in the query string is not read. A suspended tenant reads its own history too, because
- * money is not a reason to hide the record. An account with no tenant, or a tenant with no invoices,
- * is `200` with an empty list. Each row is invoice id, amount, currency, status, `createdAt`, `paidAt`
- * and the days it bought; there is no payer, funding source, address, fee or total. `limit` defaults
- * to 25 and is capped at 100; `nextCursor` is the last row's `createdAt` as a string, or `null` when
- * nothing older remains. Reading history charges nothing.
+ * money is not a reason to hide the record. An account with no tenant, or a tenant with no rows, is
+ * `200` with an empty list. Each row carries its rail: a PayPal row is invoice id, amount, currency,
+ * status, `createdAt`, `paidAt` and the days it bought; a code row is amount, currency, `redeemed`,
+ * `redeemedAt` and the days it bought, and never the code, its hash or its id. There is no payer,
+ * funding source, address, fee or total. `limit` defaults to 25 and is capped at 100; `before` is the
+ * exclusive statement instant (an invoice's `createdAt` or a code's `redeemedAt`), and `nextCursor` is
+ * the last row read's instant as a string, or `null` when nothing older remains. Rows sharing one
+ * instant are kept in one page, so the single sort key cannot skip or repeat a tie at the boundary.
+ * Reading history charges nothing.
  */
 async function handlePayments(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET') return methodNotAllowed('GET');
@@ -819,28 +825,40 @@ async function handlePayments(request: Request, env: Env): Promise<Response> {
   const tenant = await env.DB.prepare(TENANT_ID_BY_ACCOUNT).bind(accountId).first<{ id: string }>();
   if (tenant === null) return json({ account, payments: [], nextCursor: null });
 
-  // One more than asked for: its presence is the only way to know a next page exists.
-  const rows = await new DonationInvoiceRepository(env.DB).listForTenant(tenant.id, before, limit + 1);
-  const page = rows.slice(0, limit);
+  const page = await new DonationStatementRepository(env.DB).listForTenant(tenant.id, before, limit);
+  const last = page.rows.at(-1);
   // A reservation holds the place of an invoice PayPal has not named yet
   // (`POST /connect/donate`, #206): it is not something the person can pay or
   // receipt, so it is not history. Only the answer is filtered — the cursor is
   // still the last row read, or a page boundary could repeat or skip one.
-  const last = page.at(-1);
+  const payments = page.rows
+    .filter((row) => row.rail !== 'PayPal' || !row.invoiceId.startsWith(DONATION_RESERVATION_PREFIX))
+    .map((row) =>
+      row.rail === 'code'
+        ? {
+            rail: 'code',
+            amount: row.amount,
+            currency: row.currency,
+            status: row.status,
+            redeemedAt: row.redeemedAt,
+            days: daysBought(row.status),
+          }
+        : {
+            rail: 'PayPal',
+            invoiceId: row.invoiceId,
+            amount: row.amount,
+            currency: row.currency,
+            status: row.status,
+            createdAt: row.createdAt,
+            paidAt: row.paidAt,
+            days: daysBought(row.status),
+          },
+    );
   return json({
     account,
-    payments: page
-      .filter((row) => !row.invoiceId.startsWith(DONATION_RESERVATION_PREFIX))
-      .map((row) => ({
-        invoiceId: row.invoiceId,
-        amount: row.amount,
-        currency: row.currency,
-        status: row.status,
-        createdAt: row.createdAt,
-        paidAt: row.paidAt,
-        days: daysBought(row.status),
-      })),
-    nextCursor: rows.length > limit && last !== undefined ? String(last.createdAt) : null,
+    payments,
+    nextCursor:
+      page.hasMore && last !== undefined ? String(last.rail === 'code' ? last.redeemedAt : last.createdAt) : null,
   });
 }
 

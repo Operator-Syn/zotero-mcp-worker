@@ -18,6 +18,7 @@ function stubFetch() {
       return Response.json({
         payments: [
           {
+            rail: 'PayPal',
             invoiceId: 'INV2-TEST-1',
             amount: '12.50',
             currency: 'USD',

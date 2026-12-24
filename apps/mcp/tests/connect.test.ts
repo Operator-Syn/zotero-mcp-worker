@@ -1537,12 +1537,14 @@ describe('/connect/state names a suspension, to its own session only (issue #111
 
 describe('GET /connect/payments (issue #168)', () => {
   interface Payment {
-    invoiceId: string;
+    rail: string;
+    invoiceId?: string;
     amount: string;
     currency: string;
     status: string;
-    createdAt: number;
-    paidAt: number | null;
+    createdAt?: number;
+    paidAt?: number | null;
+    redeemedAt?: number;
     days: number;
   }
   interface Page {
@@ -1578,6 +1580,21 @@ describe('GET /connect/payments (issue #168)', () => {
         status,
         status === 'paid' || status === 'reversed' ? createdAt + 1000 : null,
       )
+      .run();
+  }
+
+  async function codeRow(
+    hash: string,
+    amount: string,
+    createdAt: number,
+    redeemedAt: number | null,
+    tenantId: string | null,
+  ): Promise<void> {
+    await db()
+      .prepare(
+        'INSERT INTO donation_codes (code_hash, amount, created_at, redeemed_at, redeemed_tenant_id) VALUES (?, ?, ?, ?, ?)',
+      )
+      .bind(hash, amount, createdAt, redeemedAt, tenantId)
       .run();
   }
 
@@ -1617,6 +1634,7 @@ describe('GET /connect/payments (issue #168)', () => {
     expect(body.nextCursor).toBeNull();
     expect(body.payments).toEqual([
       {
+        rail: 'PayPal',
         invoiceId: 'INV-NEW',
         amount: '1.25',
         currency: 'USD',
@@ -1626,6 +1644,7 @@ describe('GET /connect/payments (issue #168)', () => {
         days: 0,
       },
       {
+        rail: 'PayPal',
         invoiceId: 'INV-OLD',
         amount: '10.00',
         currency: 'USD',
@@ -1684,7 +1703,7 @@ describe('GET /connect/payments (issue #168)', () => {
     for (let guard = 0; guard < 10; guard++) {
       const result = await page(accountId, query);
       sizes.push(result.payments.length);
-      seen.push(...result.payments.map((p) => p.invoiceId));
+      seen.push(...result.payments.map((p) => p.invoiceId ?? ''));
       if (result.nextCursor === null) break;
       expect(result.nextCursor).toBe(String(result.payments.at(-1)?.createdAt));
       query = `?limit=3&before=${result.nextCursor}`;
@@ -1835,6 +1854,109 @@ describe('GET /connect/payments (issue #168)', () => {
     const refused = await worker.fetch(foreign, envFor({ accountId }), CTX);
     expect(refused.status).toBe(403);
     expect(refused.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('merges redeemed codes beside PayPal payments, each with its rail and no code identity (#171)', async () => {
+    await seed(tenantA());
+    await seed(tenantB());
+    await invoiceRow('tenant-a', 'INV-OLD', 1_000, 'paid', '10.00');
+    await invoiceRow('tenant-a', 'INV-NEW', 3_000, 'pending', '1.25');
+    await codeRow('hash-spent', '25.00', 500, 2_000, 'tenant-a');
+    await codeRow('hash-unspent', '25.00', 500, null, null);
+    await codeRow('hash-other', '50.00', 500, 2_500, 'tenant-b');
+    const accountId = await accountOf('tenant-a');
+
+    const response = await read(accountId);
+    expect(response.status).toBe(200);
+    const text = await response.clone().text();
+    const body = (await response.json()) as Page;
+
+    expect(body.nextCursor).toBeNull();
+    expect(body.payments).toEqual([
+      {
+        rail: 'PayPal',
+        invoiceId: 'INV-NEW',
+        amount: '1.25',
+        currency: 'USD',
+        status: 'pending',
+        createdAt: 3_000,
+        paidAt: null,
+        days: 0,
+      },
+      {
+        rail: 'code',
+        amount: '25.00',
+        currency: 'USD',
+        status: 'redeemed',
+        redeemedAt: 2_000,
+        days: BOOST_DURATION_DAYS,
+      },
+      {
+        rail: 'PayPal',
+        invoiceId: 'INV-OLD',
+        amount: '10.00',
+        currency: 'USD',
+        status: 'paid',
+        createdAt: 1_000,
+        paidAt: 2_000,
+        days: BOOST_DURATION_DAYS,
+      },
+    ]);
+    const code = body.payments.find((row) => row.rail === 'code');
+    expect(Object.keys(code as object).sort()).toEqual(['amount', 'currency', 'days', 'rail', 'redeemedAt', 'status']);
+    expect(text).not.toContain('hash-spent');
+    expect(text).not.toContain('hash-other');
+    expect(text).not.toMatch(/"(id|codeHash|code)":/);
+    expect(text).not.toMatch(/payer|funding|address|fee|total|sum|balance/i);
+
+    const named = await page(accountId, '?tenant=tenant-b');
+    expect(named.payments).toEqual(body.payments);
+  });
+
+  it('pages across both tables on the instant cursor, keeping an equal-instant tie whole (#171)', async () => {
+    await seed(tenantA());
+    await invoiceRow('tenant-a', 'INV-T', 2_000, 'paid', '10.00');
+    await codeRow('hash-t', '25.00', 500, 2_000, 'tenant-a');
+    await invoiceRow('tenant-a', 'INV-OLD', 1_000, 'pending', '1.25');
+    await codeRow('hash-old', '25.00', 500, 1_000, 'tenant-a');
+    const accountId = await accountOf('tenant-a');
+
+    const pages: string[][] = [];
+    let query = '?limit=1';
+    for (let guard = 0; guard < 10; guard++) {
+      const result = await page(accountId, query);
+      pages.push(result.payments.map((p) => (p.rail === 'code' ? `code:${p.redeemedAt}` : `paypal:${p.invoiceId}`)));
+      if (result.nextCursor === null) break;
+      query = `?limit=1&before=${result.nextCursor}`;
+    }
+
+    expect(pages).toEqual([
+      ['paypal:INV-T', 'code:2000'],
+      ['paypal:INV-OLD', 'code:1000'],
+    ]);
+  });
+
+  it('still shows a suspended tenant its own redeemed codes (#171)', async () => {
+    await seed(tenantA({ status: 'suspended' }));
+    await invoiceRow('tenant-a', 'INV-S', 1_000, 'paid');
+    await codeRow('hash-s', '25.00', 500, 2_000, 'tenant-a');
+
+    const result = await page(await accountOf('tenant-a'));
+    expect(result.payments.map((p) => p.rail)).toEqual(['code', 'PayPal']);
+  });
+
+  it('keeps a redeemed code out of every statement after its tenant was deleted (#171)', async () => {
+    await seed(tenantA());
+    await seed(tenantB());
+    await codeRow('hash-gone', '25.00', 500, 2_000, 'tenant-b');
+    await db().prepare("DELETE FROM tenants WHERE id = 'tenant-b'").run();
+
+    const stored = await db()
+      .prepare("SELECT redeemed_at, redeemed_tenant_id FROM donation_codes WHERE code_hash = 'hash-gone'")
+      .first<{ redeemed_at: number | null; redeemed_tenant_id: string | null }>();
+    expect(stored).toEqual({ redeemed_at: 2_000, redeemed_tenant_id: null });
+    const body = await page(await accountOf('tenant-a'));
+    expect(body.payments).toEqual([]);
   });
 });
 
