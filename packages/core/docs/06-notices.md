@@ -92,7 +92,7 @@ or `USAGE_NOTICE_SPENT` for the usage family, the smallest fresh window for the 
 cycle key is what the row was written under, `usageDay(now)` or `String(boostUntil)`.
 
 It exists because the Worker mails two of the notices (the allowance spent, the last day of a boost; see
-`apps/mcp/docs/15-email.md`) and keys each mail on `(threshold, cycle)`. A caller handed only the string
+`packages/core/docs/08-mail.md`) and keys each mail on `(threshold, cycle)`. A caller handed only the string
 would have to re-derive both from the same numbers, and a second derivation is a second place to disagree
 with the row. `utcDate` is exported for the same reason: the mail's date is the notice's date.
 
