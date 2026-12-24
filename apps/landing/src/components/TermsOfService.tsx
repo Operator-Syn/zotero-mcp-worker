@@ -92,17 +92,19 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           these terms will be updated.
         </p>
         <p>
-          You may choose to make a donation from the dashboard, or through a payment service such as Ko-fi and spend the
-          redeem code you are given. A donation is voluntary and is not a payment for the service: it buys no access, no
-          term and no promise, and it does not change who is allowed to connect. What it does is double the daily
-          allowance for thirty days from the payment, or from the day a redeem code is spent, and a further donation
-          made before that period ends adds the same again.
+          You may choose to make a donation from the dashboard, or through a payment service such as Ko-fi. A donation
+          made through Ko-fi is linked to your account when you sign in with the email you paid with, or when you enter
+          that email on the dashboard, and a redeem code given for a donation is spent from the dashboard. A donation is
+          voluntary and is not a payment for the service: it buys no access, no term and no promise, and it does not
+          change who is allowed to connect. What it does is double the daily allowance for thirty days from the payment,
+          from the day a Ko-fi donation is linked to your account or from the day a redeem code is spent, and a further
+          donation made before that period ends adds the same again.
         </p>
         <p>
           Donations are not refundable. We record that a donation was received; PayPal handles a payment made through
           the dashboard under its own terms, and Ko-fi handles a payment made through its site under its own. A donation
           PayPal later reverses is recorded as reversed, and the time it added is not taken back. A redeem code can be
-          spent once.
+          spent once, and a Ko-fi donation can be linked to one account only.
         </p>
       </>
     ),
