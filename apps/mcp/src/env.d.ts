@@ -49,6 +49,14 @@ interface Env {
    * `landing-production` secret of that name.
    */
   POLICY_NOTICE_TOKEN: string;
+  /**
+   * The static shared secret Ko-fi carries in the body of every webhook delivery (`verification_token`).
+   * Ko-fi signs nothing, so this is the whole credential of `POST /kofi/webhook`: it is compared in
+   * constant time and the route refuses closed when it is absent or empty. REQUIRED, so a deployment
+   * without it refuses to deploy. Set with `wrangler secret put KOFI_WEBHOOK_TOKEN`, from the token on
+   * Ko-fi's webhook settings page.
+   */
+  KOFI_WEBHOOK_TOKEN: string;
 }
 
 /**
