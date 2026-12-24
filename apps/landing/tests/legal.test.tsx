@@ -196,12 +196,14 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('a one-way hash of the code');
     expect(privacy).toContain('when and which connection spent it');
     expect(privacy).toContain('the code itself is not kept');
-    // The audit row's event_id is PayPal's and NULL for a code; the actor is the account that spent it.
+    // The audit row's event_id is PayPal's and NULL for a code or a Ko-fi claim; the actor is the account
+    // that spent the code or claimed the donation, and its stamp is the arrival, the spend or the claim.
     expect(privacy).toContain("PayPal's event identifier when PayPal handled the payment");
-    expect(privacy).toContain('the account that spent it when a donation was spent as a redeem code');
+    expect(privacy).toContain('its amount and when it arrived, was spent or was claimed');
+    expect(privacy).toContain('the account that spent a redeem code or claimed a Ko-fi donation');
   });
 
-  it('says what a Ko-fi payment keeps, as the schema does (#278)', () => {
+  it('says what a Ko-fi payment keeps and claims, as the schema does (#278, #288)', () => {
     const kofi = read('packages/core/migrations/0023_kofi_donations.sql');
     for (const column of [
       'kofi_transaction_id',
@@ -215,18 +217,33 @@ describe('the privacy policy states what the code stores', () => {
     ]) {
       expect(kofi).toContain(column);
     }
+    // The claim columns: which connection a Ko-fi donation was linked to, and when it was linked.
+    const claims = read('packages/core/migrations/0024_kofi_donation_claims.sql');
+    for (const column of ['claimed_at', 'claimed_tenant_id']) {
+      expect(claims).toContain(column);
+    }
     // A payment that grants nothing keeps no address: the writer stores email and name only for a qualifying donation.
     expect(read('apps/mcp/src/kofi.ts')).toContain("outcome: 'ignored:type'");
+    // The universal sentence is scoped to the rails that record currency and arrival; the operator rail does not.
+    expect(privacy).toContain(
+      'A donation paid through PayPal or Ko-fi is recorded with its amount, its currency and when it arrived.',
+    );
+    expect(privacy).toContain("PayPal's identifiers for the invoice and the event");
     expect(privacy).toContain("A donation made through Ko-fi keeps the payment's own reference, its amount and");
     expect(privacy).toContain(
       "currency, when it arrived and what we did with it, with the supporter's display name and, if they chose",
     );
-    expect(privacy).toContain('their email address, so the code can be sent');
-    expect(privacy).toContain(
-      'A redeem code bought through Ko-fi is sent the same way, to the address the supporter shared with Ko-fi.',
-    );
+    expect(privacy).toContain('so the donation can be linked to your account when');
+    expect(privacy).toContain('once it is linked, we also keep when it was linked');
+    expect(privacy).toContain('or when you write to us about a Ko-fi payment made without an account');
+    // No Ko-fi message is sent: the code mail is gone and the page no longer promises one.
+    expect(privacy).not.toContain('A redeem code bought through Ko-fi is sent the same way');
+    expect(read('apps/mcp/src/mail.ts')).not.toContain('donation-code');
     expect(privacy).toContain('handles a donation made through its site.');
     expect(terms).toContain('Ko-fi handles a payment made through its site under its own');
+    expect(terms).toContain(
+      'from the day a Ko-fi donation is linked to your account or from the day a redeem code is spent',
+    );
   });
 
   it('says what is sent to the mailer, which is what the request payload carries (#134)', () => {
@@ -330,7 +347,7 @@ describe('the terms promise only what the product does', () => {
     // A code's boost runs from the day it is spent, which is the instant the redeem route passes.
     expect(read('apps/mcp/src/connect.ts')).toContain('redeem(codeHash, tenant.id, accountId, Date.now())');
     expect(terms).toContain('or from the day a redeem code is spent');
-    expect(terms).toContain('A redeem code can be spent once.');
+    expect(terms).toContain('A redeem code can be spent once, and a Ko-fi donation can be linked to one account only.');
     expect(terms).toContain('Ko-fi handles a payment made through its site under its own');
     // A refund is recorded and the boost it paid for is not cut short.
     expect(read('apps/mcp/src/donations.ts')).toMatch(/donation_refunded/);
@@ -444,7 +461,11 @@ describe('the sentences a mutation once changed without a test noticing', () => 
     ['privacy', 'there is a disconnect button', 'has a disconnect button'],
     ['privacy', 'a usage count exists and holds no content', 'a running total of the requests made that day'],
     ['privacy', 'a redeem code is stored only as a hash', 'a one-way hash of the code'],
-    ['terms', 'a redeem code is spent once', 'A redeem code can be spent once.'],
+    [
+      'terms',
+      'a redeem code is spent once',
+      'A redeem code can be spent once, and a Ko-fi donation can be linked to one account only.',
+    ],
     ['terms', 'the trash is reversible', 'the trash can be undone'],
     ['terms', 'the service is not open to everyone', 'not open to everyone yet'],
   ];
