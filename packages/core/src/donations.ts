@@ -431,37 +431,18 @@ export const DONATION_INVOICE_SQL = {
   /** `?1` the invoice, `?2` now. Moves a still-pending, already-expired row to `cancelled`, and nothing else. */
   markCancelled:
     "UPDATE donation_invoices SET status = 'cancelled' WHERE invoice_id = ? AND status = 'pending' AND expires_at <= ?",
-  /**
-   * One tenant's own invoices, newest first. `?2` is the exclusive upper bound on `created_at` (the
-   * cursor; a number above any real instant starts at the top) and `?3` the row count. The tenant is
-   * the only filter that names a person, and it is a bound parameter the caller took from the session.
-   * No payer, funding source, address or fee is selected: the row holds none, and the list shows none.
-   */
-  listForTenant: `SELECT invoice_id, amount, currency, status, created_at, paid_at FROM donation_invoices
-     WHERE tenant_id = ?1 AND created_at < ?2
-     ORDER BY created_at DESC, invoice_id DESC LIMIT ?3`,
   /** `?1` the instant it cleared, `?2` the invoice. Moves a `pending` row at most once, status and `paid_at` together. */
   markPaid: "UPDATE donation_invoices SET status = 'paid', paid_at = ? WHERE invoice_id = ? AND status = 'pending'",
   /** `?1` the invoice. Only a row already `paid` moves, so a reversal never applies to an unpaid invoice. */
   markReversed: "UPDATE donation_invoices SET status = 'reversed' WHERE invoice_id = ? AND status = 'paid'",
 } as const;
 
-/** A row of the customer's own history, as stored: what they gave, when, and whether it cleared. */
-export interface DonationInvoiceRow {
-  invoiceId: string;
-  amount: string;
-  currency: string;
-  status: string;
-  createdAt: number;
-  paidAt: number | null;
-}
-
 export interface DonationInvoiceInput {
   invoiceId: string;
   tenantId: string;
   /** The decimal string PayPal was given, unchanged. */
   amount: string;
-  /** Epoch milliseconds, supplied by the caller. */
+  /** Epoch milliseconds, provided by the caller. */
   createdAt: number;
   /** The intent this invoice answers (#165), or absent for a row written without one. */
   idempotencyKey?: string;
@@ -550,33 +531,6 @@ export class DonationInvoiceRepository {
   }
 
   /**
-   * The tenant's invoices newest first, strictly older than `before` when one is given. The cursor
-   * is a `created_at`, so two rows of one tenant created in the same millisecond at a page boundary
-   * would be read as one; an invoice is a PayPal round trip, so the case does not arise in practice.
-   */
-  async listForTenant(tenantId: string, before: number | null, limit: number): Promise<DonationInvoiceRow[]> {
-    const result = await this.db
-      .prepare(DONATION_INVOICE_SQL.listForTenant)
-      .bind(tenantId, before ?? Number.MAX_SAFE_INTEGER, limit)
-      .all<{
-        invoice_id: string;
-        amount: string;
-        currency: string;
-        status: string;
-        created_at: number;
-        paid_at: number | null;
-      }>();
-    return result.results.map((row) => ({
-      invoiceId: row.invoice_id,
-      amount: row.amount,
-      currency: row.currency,
-      status: row.status,
-      createdAt: row.created_at,
-      paidAt: row.paid_at,
-    }));
-  }
-
-  /**
    * Pending invoices past their expiry at `now`, oldest first, at most `limit`. Only `pending` rows are
    * returned: a paid, reversed or cancelled row is never a candidate for the sweep.
    */
@@ -639,5 +593,208 @@ export class DonationInvoiceRepository {
           createdAt: row.created_at,
           expiresAt: row.expires_at,
         };
+  }
+}
+
+/**
+ * The customer statement's merged view (#171): a PayPal invoice row and a redeemed donation-code row.
+ *
+ * Both rails carry the same statement instant (`createdAt` for an invoice, `redeemedAt` for a code) and
+ * the rail the money arrived through. A code row carries no code id, hash or plaintext: the row is
+ * selected by `redeemed_tenant_id`, redeemed only when `redeemed_at` is present, and nothing else from
+ * `donation_codes` leaves this mapping. An unredeemed code has no tenant and is absent for everyone; a
+ * redeemed code whose tenant row was deleted has `redeemed_tenant_id` set NULL by the schema while its
+ * `redeemed_at` stays the truth of the spend, so it belongs to no tenant's history.
+ */
+export type DonationStatementRail = 'PayPal' | 'code';
+
+export interface DonationStatementPayPalRow {
+  rail: 'PayPal';
+  invoiceId: string;
+  amount: string;
+  currency: string;
+  status: string;
+  createdAt: number;
+  paidAt: number | null;
+}
+
+export interface DonationStatementCodeRow {
+  rail: 'code';
+  amount: string;
+  currency: string;
+  status: 'redeemed';
+  redeemedAt: number;
+}
+
+export type DonationStatementRow = DonationStatementPayPalRow | DonationStatementCodeRow;
+
+/**
+ * A page of the merged statement. `rows` is newest first. Equal-instant rows are one indivisible group:
+ * when a page would end in the middle of a group, the whole group is kept so the single sort key (the
+ * instant) can be the cursor without skipping or repeating a row. `hasMore` is true only when an older
+ * row exists after every row of this page.
+ */
+export interface DonationStatementPage {
+  rows: DonationStatementRow[];
+  hasMore: boolean;
+}
+
+export const DONATION_STATEMENT_SQL = {
+  /**
+   * The two rails ordered newest first by the statement instant:
+   * `?1` the tenant, `?2` the exclusive upper bound on the instant, `?3` the row count, `?4` the
+   * currency of a code row (the code table carries none). `rail_order` puts PayPal before code at one
+   * instant; `tie` keeps the order deterministic within a rail without ever leaving the database as a
+   * field (`invoice_id` for PayPal, the internal code id only for ordering). `redeemed_at IS NOT NULL`
+   * makes the spend, never the tenant reference, the test of whether a code was redeemed.
+   */
+  page: `
+    SELECT
+      'PayPal' AS rail,
+      invoice_id AS invoice_id,
+      amount AS amount,
+      currency AS currency,
+      status AS status,
+      created_at AS instant,
+      paid_at AS paid_at,
+      NULL AS redeemed_at,
+      1 AS rail_order,
+      invoice_id AS tie
+    FROM donation_invoices
+    WHERE tenant_id = ?1 AND created_at < ?2
+    UNION ALL
+    SELECT
+      'code' AS rail,
+      NULL AS invoice_id,
+      amount AS amount,
+      ?4 AS currency,
+      'redeemed' AS status,
+      redeemed_at AS instant,
+      NULL AS paid_at,
+      redeemed_at AS redeemed_at,
+      0 AS rail_order,
+      CAST(id AS TEXT) AS tie
+    FROM donation_codes
+    WHERE redeemed_tenant_id = ?1 AND redeemed_at IS NOT NULL AND redeemed_at < ?2
+    ORDER BY instant DESC, rail_order DESC, tie DESC
+    LIMIT ?3
+  `,
+  /** Every row of one tenant at exactly `?2` (the boundary instant), in the page's own tie order. */
+  atInstant: `
+    SELECT
+      'PayPal' AS rail,
+      invoice_id AS invoice_id,
+      amount AS amount,
+      currency AS currency,
+      status AS status,
+      created_at AS instant,
+      paid_at AS paid_at,
+      NULL AS redeemed_at,
+      1 AS rail_order,
+      invoice_id AS tie
+    FROM donation_invoices
+    WHERE tenant_id = ?1 AND created_at = ?2
+    UNION ALL
+    SELECT
+      'code' AS rail,
+      NULL AS invoice_id,
+      amount AS amount,
+      ?3 AS currency,
+      'redeemed' AS status,
+      redeemed_at AS instant,
+      NULL AS paid_at,
+      redeemed_at AS redeemed_at,
+      0 AS rail_order,
+      CAST(id AS TEXT) AS tie
+    FROM donation_codes
+    WHERE redeemed_tenant_id = ?1 AND redeemed_at IS NOT NULL AND redeemed_at = ?2
+    ORDER BY rail_order DESC, tie DESC
+  `,
+  /** `present` when any row of this tenant is strictly older than `?2`, so a next page exists. */
+  olderExists: `
+    SELECT 1 AS present FROM (
+      SELECT created_at AS instant FROM donation_invoices WHERE tenant_id = ?1 AND created_at < ?2
+      UNION ALL
+      SELECT redeemed_at AS instant FROM donation_codes
+        WHERE redeemed_tenant_id = ?1 AND redeemed_at IS NOT NULL AND redeemed_at < ?2
+    ) LIMIT 1
+  `,
+} as const;
+
+interface StatementRawRow {
+  rail: string;
+  invoice_id: string | null;
+  amount: string;
+  currency: string;
+  status: string;
+  instant: number;
+  paid_at: number | null;
+  redeemed_at: number | null;
+}
+
+function statementRow(row: StatementRawRow): DonationStatementRow {
+  if (row.rail === 'code') {
+    return {
+      rail: 'code',
+      amount: row.amount,
+      currency: row.currency,
+      status: 'redeemed',
+      redeemedAt: row.instant,
+    };
+  }
+  return {
+    rail: 'PayPal',
+    invoiceId: row.invoice_id ?? '',
+    amount: row.amount,
+    currency: row.currency,
+    status: row.status,
+    createdAt: row.instant,
+    paidAt: row.paid_at,
+  };
+}
+
+function statementInstant(row: DonationStatementRow): number {
+  return row.rail === 'code' ? row.redeemedAt : row.createdAt;
+}
+
+export class DonationStatementRepository {
+  constructor(private readonly db: D1Database) {}
+
+  /**
+   * One page of the tenant's merged history, strictly older than `before` when one is given, newest
+   * first. The single sort key is the statement instant; equal instants are never split across a page
+   * boundary (see `DonationStatementPage`). Reading it selects no payer, address, fee, total or any
+   * form of a donation code.
+   */
+  async listForTenant(tenantId: string, before: number | null, limit: number): Promise<DonationStatementPage> {
+    if (limit < 1) return { rows: [], hasMore: false };
+    const result = await this.db
+      .prepare(DONATION_STATEMENT_SQL.page)
+      .bind(tenantId, before ?? Number.MAX_SAFE_INTEGER, limit + 1, DONATION_CURRENCY)
+      .all<StatementRawRow>();
+    const rows = result.results.map(statementRow);
+    if (rows.length <= limit) return { rows, hasMore: false };
+
+    const page = rows.slice(0, limit);
+    const extra = rows[limit];
+    const boundaryRow = page.at(-1);
+    if (extra === undefined || boundaryRow === undefined) return { rows: page, hasMore: false };
+
+    const boundary = statementInstant(boundaryRow);
+    if (statementInstant(extra) < boundary) return { rows: page, hasMore: true };
+
+    const atInstant = await this.db
+      .prepare(DONATION_STATEMENT_SQL.atInstant)
+      .bind(tenantId, boundary, DONATION_CURRENCY)
+      .all<StatementRawRow>();
+    const group = atInstant.results.map(statementRow);
+    const older = await this.db
+      .prepare(DONATION_STATEMENT_SQL.olderExists)
+      .bind(tenantId, boundary)
+      .first<{ present: number }>();
+    return {
+      rows: [...page.filter((row) => statementInstant(row) > boundary), ...group],
+      hasMore: older !== null,
+    };
   }
 }
