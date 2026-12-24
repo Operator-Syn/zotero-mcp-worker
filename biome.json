@@ -13,7 +13,8 @@
       "!**/routeTree.gen.ts",
       "!**/.wrangler",
       "!**/.impeccable",
-      "!docs/planning/evidence"
+      "!docs/planning/evidence",
+      "!apps/n8n/workflows"
     ]
   },
   "css": {
