@@ -73,15 +73,24 @@ export const AUDIT_SQL = {
   /**
    * One `donation_received` row for a spent donation code (issue #154): `?1` tenant, `?2` actor kind,
    * `?3` actor id, `?4` action, `?5` field, `?6` the instant, `?7` the code's hash. The amount is read
-   * from the code's row rather than bound, and the row exists only while that code is still unspent, so
-   * inside the redeem batch (before the spend) a spent or unknown code writes no audit row. `event_id` is
-   * NULL: it is PayPal's, and a code has none. The hash is used to find the row and is never written.
+   * from the code's row rather than bound, and the row exists only while that code is still unspent and,
+   * if linked to a Ko-fi payment, that payment is still `pending` and unclaimed, so inside the redeem batch
+   * (before the spend) a spent, unknown or already-claimed code writes no audit row. `event_id` is NULL:
+   * it is PayPal's, and a code has none. The hash is used to find the row and is never written.
    */
   insertDonationCodeAudit: `
     INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, event_id, amount, at)
-    SELECT ?1, ?2, ?3, ?4, ?5, NULL, amount, ?6
-    FROM donation_codes
-    WHERE code_hash = ?7 AND redeemed_at IS NULL
+    SELECT ?1, ?2, ?3, ?4, ?5, NULL, c.amount, ?6
+    FROM donation_codes c
+    WHERE c.code_hash = ?7 AND c.redeemed_at IS NULL
+      AND (
+        c.kofi_transaction_id IS NULL
+        OR EXISTS (
+          SELECT 1 FROM kofi_donations k
+          WHERE k.kofi_transaction_id = c.kofi_transaction_id
+            AND k.claimed_at IS NULL AND k.outcome = 'pending'
+        )
+      )
   `,
   /**
    * One `donation_received` row for a claimed Ko-fi payment (issue #288): `?1` tenant, `?2` actor kind,
