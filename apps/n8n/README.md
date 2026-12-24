@@ -1,0 +1,25 @@
+# apps/n8n
+
+The n8n stack behind Eisora's Ko-fi email. Ko-fi's webhook lands here; the workflow forwards each
+delivery to the MCP Worker so the payment is recorded, and emails the donor a claim notice through
+Gmail when the Worker says the delivery created a new qualifying donation (`created: true`,
+`outcome: 'pending'`). The donor then claims the boost on the dashboard, and no code is minted.
+
+- `workflows/kofi-010-donation-email/` — the one workflow, and its README.
+- `compose.yaml` — n8n (queue mode), PostgreSQL 18, Redis and a worker, on loopback port 5690.
+- `infra/nginx/eisora-n8n.conf` — the host's only public door: `POST /webhook/kofi`; the editor,
+  REST API and OAuth callback are NetBird-only.
+- `scripts/workflows.sh` — check, import, export, run and status.
+- `docs/operations/01-deployment.md` — the host steps, the Gmail credential, the Ko-fi webhook URL.
+- `AGENTS.md` — the map and the invariants.
+
+```sh
+./scripts/workflows.sh check    # pinned instance settings, node references, layout, Code-node lint
+./scripts/workflows.sh import   # every workflows/*/workflow.json -> n8n
+./scripts/workflows.sh export   # running n8n -> each workflow directory
+./scripts/workflows.sh status   # is each workflow armed?
+```
+
+Not a bun workspace: it has no `package.json`, no lockfile of its own and no dependency of its own
+(it uses the repository root's Biome). `bun run check` runs the root's map, link and marker checks
+over this directory, plus `check:n8n` for the four checks above.
