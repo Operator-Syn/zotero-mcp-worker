@@ -74,7 +74,9 @@ line. The reference checker expands markers too, which is how `$('Node Name')` t
 The root `.env` configures the **stack**: images, ports, secrets, timezone, worker concurrency. A
 workflow's own settings live next to it and reach the container through Compose's `env_file`,
 declared once as an anchor and shared by both executing services. Name variables
-`<CATEGORY>_<NNN>_<SETTING>`: all injected files share one container namespace.
+`<CATEGORY>_<NNN>_<SETTING>`: all injected files share one container namespace. A workflow's own
+`.env` is gitignored and may carry a shared secret such as `KOFI_010_CODE_TOKEN`; only its
+`.env.example` with a placeholder is tracked.
 
 ## Checks before import
 

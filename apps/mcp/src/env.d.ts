@@ -57,6 +57,22 @@ interface Env {
    * Ko-fi's webhook settings page.
    */
   KOFI_WEBHOOK_TOKEN: string;
+  /**
+   * The HMAC key the Worker derives a Ko-fi donation's redeem code with
+   * (`HMAC-SHA-256(key, 'kofi-code:' ... + kofi_transaction_id)` in `@zmcp/core`). The code is
+   * deterministic per payment, only its SHA-256 is stored, and the plaintext is returned only to the
+   * token-authenticated `POST /kofi/code`. REQUIRED, so a deployment without it refuses to deploy. Generate
+   * 32 random bytes as hex and set it with `wrangler secret put KOFI_CODE_KEY`.
+   */
+  KOFI_CODE_KEY: string;
+  /**
+   * The shared bearer token the n8n Ko-fi workflow presents to `POST /kofi/code`
+   * (`Authorization: Bearer`, never in a URL), compared in constant time. It is not a customer credential
+   * and names no tenant. REQUIRED, so a deployment without it refuses to deploy. Generate 32 random bytes
+   * as hex and set it with `wrangler secret put KOFI_CODE_TOKEN`; the same value is the n8n workflow's
+   * `KOFI_010_CODE_TOKEN`.
+   */
+  KOFI_CODE_TOKEN: string;
 }
 
 /**

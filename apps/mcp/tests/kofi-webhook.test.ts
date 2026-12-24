@@ -1,3 +1,4 @@
+import { deriveKofiDonationCode } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
 import { MAX_EVENT_BYTES } from '../src/donations';
@@ -259,14 +260,17 @@ describe('the Ko-fi webhook: what it refuses', () => {
 });
 
 describe('the Ko-fi webhook: a recording, not a mint', () => {
-  it('records a qualifying donation as pending and mints, mails and fetches nothing', async () => {
+  it('records a qualifying donation as pending and mints, mails and returns no code', async () => {
     const response = await deliver();
-    expect(await answer(response)).toEqual({
-      status: 200,
-      body: { received: true, outcome: 'pending', created: true },
-    });
+    const raw = (await response.json()) as Record<string, unknown>;
+    const sample = await deriveKofiDonationCode('kofi-webhook-sample-key', TX);
+    expect(raw).toEqual({ received: true, outcome: 'pending', created: true });
+    expect(JSON.stringify(raw)).not.toContain(sample.code);
+    expect(JSON.stringify(raw)).not.toContain(sample.code.replaceAll('-', ''));
+    expect(JSON.stringify(raw)).not.toContain(sample.hash);
 
-    expect(await kofiRows()).toEqual([
+    const rows = await kofiRows();
+    expect(rows).toEqual([
       {
         kofi_transaction_id: TX,
         message_id: 'e1c0d9a8-0000-4000-8000-000000000001',
@@ -282,6 +286,8 @@ describe('the Ko-fi webhook: a recording, not a mint', () => {
         claimed_tenant_id: null,
       },
     ]);
+    expect(JSON.stringify(rows)).not.toContain(sample.code.replaceAll('-', ''));
+    expect(JSON.stringify(rows)).not.toContain(sample.hash);
     expect(await count('donation_codes')).toBe(0);
     expect(await count('email_log')).toBe(0);
     expect(fetched).toEqual([]);

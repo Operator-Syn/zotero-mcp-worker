@@ -1,10 +1,10 @@
 # apps/n8n — the Ko-fi webhook email stack
 
 A dedicated n8n stack: it receives Ko-fi's webhook for Eisora, forwards each delivery to the MCP
-Worker so the payment is recorded, and emails the donor a claim notice through Gmail when the
-Worker says the delivery created a new qualifying donation. It runs on node1 beside the other
-compose stacks; it is not a bun workspace, not a Worker, and not deployed by CI — the same kind of
-app as `apps/render`.
+Worker so the payment is recorded, fetches the redeem code the Worker derived for the payment, and
+emails the donor a claim notice through Gmail when the Worker says the delivery created a new
+qualifying donation. It runs on node1 beside the other compose stacks; it is not a bun workspace, not
+a Worker, and not deployed by CI — the same kind of app as `apps/render`.
 
 Shared rules — take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`,
 one path per commit, keep secrets out of the repository — are owned by the root `AGENTS.md`; this
@@ -23,16 +23,23 @@ file owns what this stack enforces.
 
 ## Invariants
 
-- **The Worker records the payment; this stack forwards and emails.** `apps/mcp/src/kofi.ts` still
-  verifies Ko-fi's `verification_token`, classifies the payment and is the mutex on
-  `kofi_transaction_id`. The workflow forwards the form body unchanged and acts on the Worker's
-  answer (`created === true && outcome === 'pending'`), so the classification rules exist once, in
-  the Worker. A change to those rules belongs in `apps/mcp`, never repeated here.
+- **The Worker records the payment and mints the code; this stack forwards, fetches and emails.**
+  `apps/mcp/src/kofi.ts` still verifies Ko-fi's `verification_token`, classifies the payment and is
+  the mutex on `kofi_transaction_id`; it also derives the payment's redeem code statelessly from
+  `KOFI_CODE_KEY` and stores only its hash (`POST /kofi/code`). The workflow forwards the form body
+  unchanged and acts on the Worker's answer (`created === true && outcome === 'pending'`), then
+  fetches the code with the `KOFI_CODE_TOKEN` bearer in the `Authorization` header (never in a URL)
+  and sends it in the email. If the fetch fails the email is still sent without the code paragraph;
+  the classification, derivation and minting rules exist once, in the Worker, never here.
 - **Ko-fi's one webhook URL points at this stack.** Ko-fi allows one per page, so the workflow is
   the receiver and the Worker is its downstream call; do not add a second public receiver.
 - **Nothing secret lives here.** No Ko-fi token (the Worker holds `KOFI_WEBHOOK_TOKEN`), no Google
-  secret in a workflow file: the `Eisora Gmail` credential stays in n8n's encrypted store. `.env`
-  files are gitignored; only `.env.example` templates are tracked.
+  secret in a workflow file: the `Eisora Gmail` credential stays in n8n's encrypted store. The
+  shared bearer for `POST /kofi/code` (`KOFI_010_CODE_TOKEN`, equal to the Worker's
+  `KOFI_CODE_TOKEN`) lives only in the host's gitignored workflow `.env` (`chmod 600`); `.env`
+  files are gitignored and only `.env.example` templates with placeholders are tracked. The code the
+  email carries is a bearer secret for one donation, so a failed execution's saved data is sensitive
+  for its retention window (see the workflow README's accepted risk).
 - **n8n 3.0 readiness is pinned, not inherited.** The settings in `compose.yaml` that 3.0 moves are
   set explicitly and checked by `scripts/check-instance-env.py`; an upgrade is a deliberate
   `N8N_VERSION` change, never a floating tag.

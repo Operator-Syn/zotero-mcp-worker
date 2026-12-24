@@ -8,11 +8,14 @@ import {
   DONATION_CODE_SQL,
   DonationCodeRepository,
   decodeDonationCode,
+  deriveKofiDonationCode,
   donationCodeHash,
   encodeDonationCode,
   formatDonationCode,
   generateDonationCode,
   hashDonationCodeInput,
+  KOFI_CODE_MESSAGE_PREFIX,
+  KofiDonationRepository,
   TenantsRepository,
 } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -23,6 +26,9 @@ import migration0008 from '../migrations/0008_donations.sql?raw';
 import migration0012 from '../migrations/0012_audit_credential_rotated.sql?raw';
 import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 import migration0022 from '../migrations/0022_donation_codes.sql?raw';
+import migration0023 from '../migrations/0023_kofi_donations.sql?raw';
+import migration0024 from '../migrations/0024_kofi_donation_claims.sql?raw';
+import migration0025 from '../migrations/0025_donation_codes_kofi.sql?raw';
 
 /**
  * Issue #154: the donation code. The format and canonicalisation are pure; the repository is tested
@@ -48,6 +54,7 @@ function statements(sql: string): string[] {
 async function resetSchema(): Promise<void> {
   await db.batch([
     db.prepare('DROP TABLE IF EXISTS donation_codes'),
+    db.prepare('DROP TABLE IF EXISTS kofi_donations'),
     db.prepare('DROP TABLE IF EXISTS donation_events'),
     db.prepare('DROP TABLE IF EXISTS audit_events'),
     db.prepare('DROP TABLE IF EXISTS usage_rate'),
@@ -65,6 +72,9 @@ async function resetSchema(): Promise<void> {
     ...statements(migration0012),
     ...statements(migration0017),
     ...statements(migration0022),
+    ...statements(migration0023),
+    ...statements(migration0024),
+    ...statements(migration0025),
   ];
   await db.batch(schema.map((sql) => db.prepare(sql)));
 }
@@ -74,6 +84,28 @@ async function seedTenant(tenantId: string): Promise<number> {
   const account = await repo.createAccount({ authIssuer: 'https://auth.example', authSubject: `subject-${tenantId}` });
   await repo.createTenant({ id: tenantId, accountId: account.id });
   return account.id;
+}
+
+const KOFI_KEY = 'kofi-code-test-key-0123456789abcdef';
+const KOFI_TX = 'bx-40f0-4e3c-9a15-7d2c1b9e6f20';
+const KOFI_ADDRESS = 'donor@example.com';
+
+async function seedKofi(
+  kofiTransactionId = KOFI_TX,
+  outcome: 'pending' | 'no_email' = 'pending',
+  amount = AMOUNT,
+): Promise<void> {
+  await new KofiDonationRepository(db).recordIfNew({
+    kofiTransactionId,
+    messageId: `msg-${kofiTransactionId}`,
+    type: 'Donation',
+    amount,
+    currency: 'USD',
+    email: KOFI_ADDRESS,
+    fromName: 'Jo Donor',
+    receivedAt: NOW,
+    outcome,
+  });
 }
 
 describe('the code format', () => {
@@ -163,6 +195,40 @@ describe('the hash', () => {
     const b = await generateDonationCode();
     expect(a.hash).not.toBe(b.hash);
     expect(await hashDonationCodeInput('not a code')).toBeNull();
+  });
+});
+
+describe('deriveKofiDonationCode', () => {
+  it('is the first 16 bytes of HMAC-SHA-256 of the versioned transaction id, in the existing code format', async () => {
+    const transaction = 'tx-2f1e-4b8a-9c7d-0e6f1a2b3c4d';
+    const derived = await deriveKofiDonationCode(KOFI_KEY, transaction);
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(KOFI_KEY),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const mac = new Uint8Array(
+      await crypto.subtle.sign('HMAC', key, encoder.encode(`${KOFI_CODE_MESSAGE_PREFIX}${transaction}`)),
+    );
+    const canonical = encodeDonationCode(mac.slice(0, 16));
+    expect(derived.code).toBe(formatDonationCode(canonical));
+    expect(derived.hash).toBe(await donationCodeHash(canonical));
+    expect(canonicalDonationCode(derived.code)).toBe(canonical);
+    expect(derived.code).toMatch(/^([0-9A-HJKMNP-TV-Z]{4}-){6}[0-9A-HJKMNP-TV-Z]{2}$/);
+  });
+
+  it('is deterministic per transaction and differs for another transaction or another key', async () => {
+    const first = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    expect(await deriveKofiDonationCode(KOFI_KEY, KOFI_TX)).toEqual(first);
+    expect((await deriveKofiDonationCode(KOFI_KEY, `${KOFI_TX}-other`)).code).not.toBe(first.code);
+    expect((await deriveKofiDonationCode(`${KOFI_KEY}-other`, KOFI_TX)).code).not.toBe(first.code);
+  });
+
+  it('requires a non-empty key', async () => {
+    await expect(deriveKofiDonationCode('', KOFI_TX)).rejects.toThrow(RangeError);
   });
 });
 
@@ -279,5 +345,184 @@ describe('DonationCodeRepository', () => {
 
   it('keeps the plaintext out of every SQL string it issues', () => {
     for (const sql of Object.values(DONATION_CODE_SQL)) expect(sql).not.toMatch(/'[0-9A-Z]{26}'/);
+  });
+
+  it('mints one linked row for a Ko-fi payment: amount and link from the payment, only its hash stored', async () => {
+    await seedKofi();
+    const repo = new DonationCodeRepository(db);
+    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    expect(await repo.issueKofi(derived.hash, KOFI_TX, NOW)).toBe(true);
+    const row = await db.prepare('SELECT * FROM donation_codes').first<Record<string, unknown>>();
+    expect(row).toMatchObject({
+      code_hash: derived.hash,
+      amount: AMOUNT,
+      created_at: NOW,
+      kofi_transaction_id: KOFI_TX,
+      redeemed_at: null,
+    });
+    const canonical = derived.code.replaceAll('-', '');
+    for (const value of Object.values(row ?? {})) {
+      expect(String(value)).not.toContain(canonical);
+      expect(String(value)).not.toContain(derived.code);
+    }
+    expect(await repo.byKofiTransaction(KOFI_TX)).toEqual({
+      hash: derived.hash,
+      amount: AMOUNT,
+      redeemedAt: null,
+      redeemedTenantId: null,
+    });
+  });
+
+  it('mints no second row for the same payment, even a racing fetch', async () => {
+    await seedKofi();
+    const repo = new DonationCodeRepository(db);
+    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    const results = await Promise.all([
+      repo.issueKofi(derived.hash, KOFI_TX, NOW),
+      repo.issueKofi(derived.hash, KOFI_TX, NOW),
+      repo.issueKofi(derived.hash, KOFI_TX, NOW),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect((await db.prepare('SELECT * FROM donation_codes').all()).results).toHaveLength(1);
+  });
+
+  it('mints nothing for an unknown, non-pending or already-claimed payment', async () => {
+    const accountId = await seedTenant('tenant-a');
+    await seedKofi('tx-no-mail', 'no_email');
+    await seedKofi();
+    const repo = new DonationCodeRepository(db);
+    const missing = await deriveKofiDonationCode(KOFI_KEY, 'tx-missing');
+    const noMail = await deriveKofiDonationCode(KOFI_KEY, 'tx-no-mail');
+    const pending = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    expect(await repo.issueKofi(missing.hash, 'tx-missing', NOW)).toBe(false);
+    expect(await repo.issueKofi(noMail.hash, 'tx-no-mail', NOW)).toBe(false);
+    await new KofiDonationRepository(db).claim(KOFI_TX, 'tenant-a', accountId, NOW);
+    expect(await repo.issueKofi(pending.hash, KOFI_TX, NOW)).toBe(false);
+    expect((await db.prepare('SELECT * FROM donation_codes').all()).results).toEqual([]);
+  });
+
+  it('redeems a linked code as one grant: boost, audit, code spent and Ko-fi row claimed', async () => {
+    const accountId = await seedTenant('tenant-a');
+    await seedKofi();
+    const repo = new DonationCodeRepository(db);
+    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    await repo.issueKofi(derived.hash, KOFI_TX, NOW);
+
+    const redeemed = await repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 5);
+    expect(redeemed).toEqual({ amount: AMOUNT, boostUntil: NOW + 5 + BOOST_DURATION_DAYS * DAY_MS });
+    expect(await repo.byHash(derived.hash)).toEqual({
+      amount: AMOUNT,
+      redeemedAt: NOW + 5,
+      redeemedTenantId: 'tenant-a',
+    });
+    expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
+      claimedAt: NOW + 5,
+      claimedTenantId: 'tenant-a',
+    });
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toEqual([
+      {
+        tenantId: 'tenant-a',
+        actorKind: 'account',
+        actorId: String(accountId),
+        action: 'donation_received',
+        field: 'donation',
+        eventId: null,
+        amount: AMOUNT,
+        at: NOW + 5,
+      },
+    ]);
+
+    expect(await repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 10)).toBeNull();
+    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(
+      NOW + 5 + BOOST_DURATION_DAYS * DAY_MS,
+    );
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
+    expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
+      claimedAt: NOW + 5,
+      claimedTenantId: 'tenant-a',
+    });
+  });
+
+  it('refuses a linked code when its payment was claimed by email first and writes nothing', async () => {
+    const accountId = await seedTenant('tenant-a');
+    await seedKofi();
+    const repo = new DonationCodeRepository(db);
+    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    await repo.issueKofi(derived.hash, KOFI_TX, NOW);
+    const claimed = await new KofiDonationRepository(db).claim(KOFI_TX, 'tenant-a', accountId, NOW);
+    expect(claimed).not.toBeNull();
+    const boostAfterClaim = (await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil;
+
+    expect(await repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 10)).toBeNull();
+    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(boostAfterClaim);
+    expect(await repo.byHash(derived.hash)).toEqual({ amount: AMOUNT, redeemedAt: null, redeemedTenantId: null });
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
+    expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
+      claimedAt: NOW,
+      claimedTenantId: 'tenant-a',
+    });
+  });
+
+  it('makes a later email claim of a redeemed payment claim nothing', async () => {
+    const accountId = await seedTenant('tenant-a');
+    await seedKofi();
+    const repo = new DonationCodeRepository(db);
+    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    await repo.issueKofi(derived.hash, KOFI_TX, NOW);
+    const redeemed = await repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 5);
+    expect(redeemed).not.toBeNull();
+
+    expect(await new KofiDonationRepository(db).claim(KOFI_TX, 'tenant-a', accountId, NOW + 20)).toBeNull();
+    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(redeemed?.boostUntil);
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
+    expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
+      claimedAt: NOW + 5,
+      claimedTenantId: 'tenant-a',
+    });
+  });
+
+  it('lets two racing redeems of a linked code produce one boost, one audit and one claim', async () => {
+    const accountId = await seedTenant('tenant-a');
+    await seedKofi();
+    const repo = new DonationCodeRepository(db);
+    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    await repo.issueKofi(derived.hash, KOFI_TX, NOW);
+
+    const results = await Promise.all([
+      repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 5),
+      repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 5),
+    ]);
+    expect(results.filter((result) => result !== null)).toHaveLength(1);
+    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(
+      NOW + 5 + BOOST_DURATION_DAYS * DAY_MS,
+    );
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
+    expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
+      claimedAt: NOW + 5,
+      claimedTenantId: 'tenant-a',
+    });
+  });
+
+  it('lets a racing redeem and email claim grant exactly one of them', async () => {
+    const accountId = await seedTenant('tenant-a');
+    await seedKofi();
+    const repo = new DonationCodeRepository(db);
+    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
+    await repo.issueKofi(derived.hash, KOFI_TX, NOW);
+
+    const [redeemed, claimed] = await Promise.all([
+      repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 5),
+      new KofiDonationRepository(db).claim(KOFI_TX, 'tenant-a', accountId, NOW + 5),
+    ]);
+    expect([redeemed !== null, claimed !== null].filter(Boolean)).toHaveLength(1);
+    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(
+      NOW + 5 + BOOST_DURATION_DAYS * DAY_MS,
+    );
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
+    expect((await repo.byHash(derived.hash))?.redeemedAt).toBe(redeemed !== null ? NOW + 5 : null);
+    expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
+      claimedAt: NOW + 5,
+      claimedTenantId: 'tenant-a',
+    });
   });
 });
