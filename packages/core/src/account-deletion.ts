@@ -168,6 +168,8 @@ export class AccountDeletionRepository {
               OR (?4 IS NOT NULL AND lower(recipient) = lower(?4))`,
         )
         .bind(anchor, accountId, accountLogKey, email),
+      db.prepare('DELETE FROM email_consent WHERE address = lower(trim(?1))').bind(email),
+      db.prepare('DELETE FROM email_unsubscribe_tokens WHERE address = lower(trim(?1))').bind(email),
       db
         .prepare(
           `UPDATE kofi_donations SET email = ?1, from_name = NULL
