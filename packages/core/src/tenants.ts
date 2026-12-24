@@ -491,6 +491,13 @@ export async function consumeRate(
   };
 }
 
+/**
+ * The boost's one formula: a live boost is extended from its end, an expired or absent one starts from
+ * now (`?2`), plus the duration (`?3`). Both boost statements below interpolate this text, so a donation
+ * by invoice and a donation by code cannot disagree about it.
+ */
+const BOOST_EXTENSION = 'MAX(COALESCE(boost_until, ?2), ?2) + ?3';
+
 /** Every SQL string this module issues. Exported for the injection test. */
 export const SQL = {
   insertAccount: `
@@ -591,8 +598,22 @@ export const SQL = {
    */
   recordBoost: `
     UPDATE tenants
-    SET boost_until = MAX(COALESCE(boost_until, ?2), ?2) + ?3
+    SET boost_until = ${BOOST_EXTENSION}
     WHERE id = ?1
+    RETURNING boost_until
+  `,
+  /**
+   * `recordBoost`, only while a donation code is still spendable (issue #154): `?1` tenant, `?2` now,
+   * `?3` the duration, `?4` the code's hash. The arithmetic is `BOOST_EXTENSION`, the same text
+   * `recordBoost` uses, so there is one formula and one duration. The condition is what keeps a spent or
+   * unknown code from extending a boost when this rides in a batch with the spend; it must run BEFORE
+   * the statement that spends the code (see `DonationCodeRepository.redeem`).
+   */
+  recordBoostForCode: `
+    UPDATE tenants
+    SET boost_until = ${BOOST_EXTENSION}
+    WHERE id = ?1
+      AND EXISTS (SELECT 1 FROM donation_codes WHERE code_hash = ?4 AND redeemed_at IS NULL)
     RETURNING boost_until
   `,
   incrementUsage: `
@@ -819,6 +840,15 @@ export class TenantsRepository {
   /** The boost statement, unrun, for a caller that batches it with another write. Same arithmetic as `recordBoost`. */
   boostStatement(tenantId: string, now: Date): D1PreparedStatement {
     return this.db.prepare(SQL.recordBoost).bind(tenantId, now.getTime(), BOOST_DURATION_MS);
+  }
+
+  /**
+   * The boost statement for a donation code, unrun, for `DonationCodeRepository.redeem`'s batch. Same
+   * arithmetic as `recordBoost`, applied only while the code is still unspent; it answers its new
+   * `boost_until` through `RETURNING` and nothing at all when the code was not spendable.
+   */
+  boostForCodeStatement(tenantId: string, now: Date, codeHash: string): D1PreparedStatement {
+    return this.db.prepare(SQL.recordBoostForCode).bind(tenantId, now.getTime(), BOOST_DURATION_MS, codeHash);
   }
 
   async recordBoost(tenantId: string, now: Date): Promise<number> {
