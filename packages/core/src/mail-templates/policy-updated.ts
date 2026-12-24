@@ -68,7 +68,7 @@ export type PolicyUpdatedVars = {
 };
 
 export const policyUpdated = {
-  /** An obligation the product owes the customer. See `docs/15-email.md`. */
+  /** An obligation the product owes the customer. See `docs/08-mail.md`. */
   class: 'service' as const,
   /** Every var the message reads. */
   vars: ['changedOn'] as const,

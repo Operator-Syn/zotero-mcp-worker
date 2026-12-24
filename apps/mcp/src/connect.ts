@@ -41,9 +41,11 @@ import {
   encryptKey,
   FileLinksRepository,
   hashDonationCodeInput,
+  isMailAddress,
   KofiDonationRepository,
   type MasterKeyring,
   SQL,
+  sendMail,
   type Tenant,
   TenantsRepository,
   USAGE_RENDER_WEIGHT,
@@ -51,7 +53,6 @@ import {
   usageToday,
   withDashboardCors,
 } from '@zmcp/core';
-import { isMailAddress, sendMail } from './mail';
 import { accessToken, createInvoice, PayPalError, readInvoice, recipientViewUrl, sendInvoice } from './paypal';
 import { admitIfNeeded, parseKeyring, sha256Hex } from './principal';
 import { deleteTenantCopies, tenantNamespace } from './retention';

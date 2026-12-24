@@ -1,7 +1,9 @@
 import { env, SELF } from 'cloudflare:test';
+import { MAILJET_SEND_URL, RETENTION_DAYS } from '@zmcp/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
+import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
 import { encodeBase64url } from '../src/base64url';
 import { consentContentSecurityPolicy, formActionSource } from '../src/consent';
 import { signValue } from '../src/state';
@@ -48,8 +50,28 @@ function statements(sql: string): string[] {
     .filter((statement) => statement.length > 0);
 }
 
+/** What the mailer was asked to send, one parsed message per provider call. */
+const mailjetMessages: { To: { Email: string }[]; Subject: string; TextPart: string; HTMLPart: string }[] = [];
+const MAILJET_SUCCESS =
+  '{"Messages":[{"Status":"success","To":[{"Email":"reader@example.com","MessageID":1,"MessageUUID":"u"}]}]}';
+
+async function welcomeRows(): Promise<
+  { tenant_id: string; template: string; idempotency_key: string; status: string }[]
+> {
+  return (
+    await db.prepare('SELECT tenant_id, template, idempotency_key, status FROM email_log ORDER BY id').all<{
+      tenant_id: string;
+      template: string;
+      idempotency_key: string;
+      status: string;
+    }>()
+  ).results;
+}
+
 async function resetSchema(): Promise<void> {
+  mailjetMessages.length = 0;
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS email_log'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
     db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
     db.prepare('DROP TABLE IF EXISTS tenants'),
@@ -57,6 +79,7 @@ async function resetSchema(): Promise<void> {
   ]);
   await db.batch(statements(migration0001).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0004).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0021).map((statement) => db.prepare(statement)));
 }
 
 async function accountCount(): Promise<number> {
@@ -159,8 +182,13 @@ async function stubGoogle(input: {
   const idToken = await googleIdToken(input);
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (request: RequestInfo | URL) => {
+    vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof request === 'string' ? request : request instanceof URL ? request.href : request.url;
+      if (url === MAILJET_SEND_URL) {
+        const body = JSON.parse(String(init?.body)) as { Messages: (typeof mailjetMessages)[number][] };
+        mailjetMessages.push(...body.Messages);
+        return new Response(MAILJET_SUCCESS);
+      }
       if (url === 'https://oauth2.googleapis.com/token') {
         return jsonResponse({ access_token: 'test-access', token_type: 'Bearer', expires_in: 3600, id_token: idToken });
       }
@@ -392,6 +420,32 @@ describe('authorization server', () => {
     expect(redirect.pathname).toBe('/cb');
     expect(redirect.searchParams.get('code')).toBeTruthy();
     expect(redirect.searchParams.get('state')).toBe(CLIENT_STATE);
+  });
+
+  it('case 6b: the first sign-in sends the welcome before any key exists, and a second sends nothing (issue #249)', async () => {
+    const { account } = await completeFlow();
+
+    expect(mailjetMessages).toHaveLength(1);
+    expect(mailjetMessages[0]?.To).toEqual([{ Email: 'reader@example.com' }]);
+    expect(mailjetMessages[0]?.Subject).toBe('Welcome to Eisora');
+    for (const part of [mailjetMessages[0]?.TextPart, mailjetMessages[0]?.HTMLPart]) {
+      expect(part).toContain('https://zotero-mcp.syn-forge.com/mcp');
+      expect(part).toContain(`${RETENTION_DAYS} days`);
+    }
+    const key = await db.prepare('SELECT COUNT(*) AS count FROM zotero_credentials').first<{ count: number }>();
+    expect(key?.count).toBe(0);
+    expect(await welcomeRows()).toEqual([
+      {
+        tenant_id: `account:${account.id}`,
+        template: 'welcome',
+        idempotency_key: `welcome:${account.id}`,
+        status: 'sent',
+      },
+    ]);
+
+    await completeFlow();
+    expect(mailjetMessages).toHaveLength(1);
+    expect(await welcomeRows()).toHaveLength(1);
   });
 
   it('case 7: the authorization response carries iss', async () => {

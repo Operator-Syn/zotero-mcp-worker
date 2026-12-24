@@ -1,4 +1,4 @@
-import { TenantsRepository, USAGE_NOTICE_SPENT, usageDay } from '@zmcp/core';
+import { MAILJET_SEND_URL, TenantsRepository, USAGE_NOTICE_SPENT, usageDay } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
 import { mailNotice, noticeMailKey } from '../src/notice-mail';
@@ -46,7 +46,9 @@ function stubMailjet(answer: () => Response | Promise<Response> = () => new Resp
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      return new URL(href).hostname === 'api.mailjet.com' ? mailjet(href, init) : upstream(input, init);
+      return new URL(href).hostname === new URL(MAILJET_SEND_URL).hostname
+        ? mailjet(href, init)
+        : upstream(input, init);
     }),
   );
 }

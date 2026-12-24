@@ -33,10 +33,11 @@ import { encodeBase64url } from './base64url';
 import { handleConnect } from './connect';
 import { consentContentSecurityPolicy, renderConsentPage } from './consent';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
+import { MCP_RESOURCE } from './resource';
 import { connectSessionAccountId, endConnectSession, type SessionStores } from './session';
 import { signValue, verifyValue } from './state';
+import { sendWelcome } from './welcome';
 
-const RESOURCE = 'https://zotero-mcp.syn-forge.com/mcp';
 const SCOPES = ['zotero.read', 'zotero.write', 'offline_access'];
 const STATE_TTL_SECONDS = 10 * 60;
 const CONSENT_TTL_SECONDS = 10 * 60;
@@ -107,7 +108,7 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
     super(ctx, env);
     this.oauth = new OAuthAuthorizationServer<Env>({
       issuer: env.ISSUER,
-      resources: [RESOURCE],
+      resources: [MCP_RESOURCE],
       scopesSupported: SCOPES,
       clientRegistrationEndpoint: '/oauth/register',
     });
@@ -237,6 +238,8 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
       authSubject: identity.subject,
       email: identity.email,
     });
+    // The first sign-in of an account sends the welcome; a returning one answers `duplicate` (issue #249).
+    await sendWelcome(this.env, account, account.email ?? identity.email);
 
     const consentId = encodeBase64url(crypto.getRandomValues(new Uint8Array(24)));
     await this.env.OAUTH_KV.put(`${CONSENT_PREFIX}${consentId}`, '1', { expirationTtl: CONSENT_TTL_SECONDS });

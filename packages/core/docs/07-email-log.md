@@ -1,9 +1,9 @@
 # The send log: one row per message tried
 
-Issue #134. Every email the deployment sends goes through one function in `apps/mcp/src/mail.ts`, and
+Issue #134. Every email the deployment sends goes through one function in `packages/core/src/mail.ts`, and
 that function writes `email_log` before it asks the provider anything. This page owns the table and the
-repository over it; the Worker's side, the transport and the rules a sender follows, is in
-`apps/mcp/docs/15-email.md`.
+repository over it; the transport and the rules a sender follows are in
+`packages/core/docs/08-mail.md`.
 
 ## The table
 

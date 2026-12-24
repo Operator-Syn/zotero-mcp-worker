@@ -22,7 +22,7 @@ const MAILJET = { MAILJET_API_KEY: 'test-key', MAILJET_SECRET_KEY: 'test-secret'
 /**
  * The provider's answer, built as text rather than with `JSON.stringify`: a 64-bit
  * `MessageID` does not survive a JavaScript number literal, and the whole reason
- * `mail.ts` reads it out of the raw body is that it must arrive intact.
+ * `packages/core/src/mail.ts` reads it out of the raw body is that it must arrive intact.
  */
 const MESSAGE_ID = '288230419745182905';
 const MAILJET_SUCCESS = `{"Messages":[{"Status":"success","To":[{"Email":"${ADDRESS_A}","MessageID":${MESSAGE_ID}}]}]}`;

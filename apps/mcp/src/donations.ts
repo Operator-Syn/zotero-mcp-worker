@@ -39,9 +39,10 @@ import {
   invoiceIdOf,
   invoiceTenantId,
   isFullyPaid,
+  isMailAddress,
+  sendMail,
   TenantsRepository,
 } from '@zmcp/core';
-import { isMailAddress, sendMail } from './mail';
 import { letterInstant } from './notice-mail';
 import { accessToken, forgetAccessToken } from './paypal';
 

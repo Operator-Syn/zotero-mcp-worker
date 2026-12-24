@@ -1,8 +1,8 @@
 import { env as testEnv } from 'cloudflare:test';
-import { EmailLogRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
-import { isMailAddress, MAIL_FROM, type MailEnv, type SendMailInput, sendMail } from '../src/mail';
+import migration0021 from '../migrations/0021_email_log.sql?raw';
+import { EmailLogRepository } from '../src/email-log';
+import { isMailAddress, MAIL_FROM, MAILJET_SEND_URL, type MailEnv, type SendMailInput, sendMail } from '../src/mail';
 import { allowanceSpent } from '../src/mail-templates/allowance-spent';
 import { boostEnding } from '../src/mail-templates/boost-ending';
 import { keyAdded } from '../src/mail-templates/key-added';
@@ -111,7 +111,7 @@ describe('the request to Mailjet', () => {
     expect(result.status).toBe('sent');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://api.mailjet.com/v3.1/send');
+    expect(url).toBe(MAILJET_SEND_URL);
     expect(init.method).toBe('POST');
     const headers = init.headers as Record<string, string>;
     expect(headers.Authorization).toBe(`Basic ${btoa(`${API_KEY}:${SECRET_KEY}`)}`);

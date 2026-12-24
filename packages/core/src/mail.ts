@@ -15,10 +15,10 @@
  * the result. The credential travels in the `Authorization` header, built here
  * from the two secrets, and is never put in a URL, logged or returned.
  *
- * `docs/15-email.md` owns the rules and the consent prerequisite.
+ * `docs/08-mail.md` owns the rules and the consent prerequisite.
  */
 
-import { EmailLogRepository } from '@zmcp/core';
+import { EmailLogRepository } from './email-log';
 import { allowanceSpent } from './mail-templates/allowance-spent';
 import { boostEnding } from './mail-templates/boost-ending';
 import { keyAdded } from './mail-templates/key-added';
@@ -28,8 +28,10 @@ import { receipt } from './mail-templates/receipt';
 import type { RenderedMail } from './mail-templates/shared';
 import { tokenCreated } from './mail-templates/token-created';
 import { tokenRevoked } from './mail-templates/token-revoked';
+import { welcome } from './mail-templates/welcome';
 
-const MAILJET_SEND_URL = 'https://api.mailjet.com/v3.1/send';
+/** The one place in this repository that names the provider's address; everything else imports it. */
+export const MAILJET_SEND_URL = 'https://api.mailjet.com/v3.1/send';
 const REQUEST_TIMEOUT_MS = 10_000;
 
 /**
@@ -59,6 +61,7 @@ export interface TemplateDefinition<Vars> {
 
 /** The closed set of registered messages, each with the vars it declares. */
 export interface TemplateVars {
+  welcome: Parameters<typeof welcome.render>[0];
   'key-added': Parameters<typeof keyAdded.render>[0];
   'key-removed': Parameters<typeof keyRemoved.render>[0];
   'token-created': Parameters<typeof tokenCreated.render>[0];
@@ -72,6 +75,7 @@ export interface TemplateVars {
 export type MailTemplate = keyof TemplateVars;
 
 const TEMPLATES: { [K in MailTemplate]: TemplateDefinition<TemplateVars[K]> } = {
+  welcome,
   'key-added': keyAdded,
   'key-removed': keyRemoved,
   'token-created': tokenCreated,
@@ -100,6 +104,11 @@ export type MailResult =
   | { status: 'failed'; reason: MailFailureReason; error: string };
 
 export interface SendMailInput<T extends MailTemplate = MailTemplate> {
+  /**
+   * The tenant the message is for, or, before one exists, the account: a mail sent at first sign-in (`welcome`)
+   * has no tenant yet, so its subject is `account:<id>` (see `docs/07-email-log.md`). The log has no foreign
+   * key, so either is a valid claim key, and the prefix keeps the two id spaces from meeting.
+   */
   tenantId: string;
   /** Read from `accounts.email` or a table by the caller, never from a request body. */
   to: string;
@@ -108,7 +117,15 @@ export interface SendMailInput<T extends MailTemplate = MailTemplate> {
   idempotencyKey: string;
 }
 
-export type MailEnv = Pick<Env, 'MAILJET_API_KEY' | 'MAILJET_SECRET_KEY'>;
+/**
+ * The two Mailjet secrets, handed in by the caller: this package reads no `env`. A Worker passes its own
+ * `env` (which carries both names); a test passes a literal. Optional here because a type cannot see a
+ * secret that was never set, and `sendMail` answers `config` for a missing or empty value.
+ */
+export interface MailEnv {
+  MAILJET_API_KEY?: string;
+  MAILJET_SECRET_KEY?: string;
+}
 
 type Outcome = { ok: true; messageId: string | null } | { ok: false; reason: 'refused' | 'unavailable'; error: string };
 

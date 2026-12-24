@@ -31,7 +31,7 @@
  * know which one changed and no summary of the change has to be written.
  *
  * The message is the product's own: it is rendered by the Worker's real template
- * (`apps/mcp/src/mail-templates/policy-updated.ts`), so the notice a customer
+ * (`packages/core/src/mail-templates/policy-updated.ts`), so the notice a customer
  * receives is exactly what the mail test suite renders, not a second copy of the
  * design that drifts.
  *
@@ -54,13 +54,12 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { LAST_UPDATED } from '../apps/landing/src/content/legal';
-import { longDate } from '../apps/mcp/src/mail-templates/policy-updated';
+import { MAIL_FROM, MAILJET_SEND_URL } from '../packages/core/src/mail';
+import { longDate } from '../packages/core/src/mail-templates/policy-updated';
 
 const ROOT = join(import.meta.dir, '..');
 const WRANGLER_CWD = join(ROOT, 'apps', 'mcp');
 const DATABASE = 'zotero-mcp-tenants';
-const MAILJET_URL = 'https://api.mailjet.com/v3.1/send';
-const FROM = { Email: 'notices@eisora.syn-forge.com', Name: 'Eisora' };
 const TEMPLATE = 'policy-updated';
 
 type Args = { version: string; remote: boolean; dryRun: boolean; only: string | null; help: boolean };
@@ -158,7 +157,7 @@ async function main(): Promise<void> {
 
   // Dynamic so a dry run neither imports nor needs the Worker's module graph when
   // it is only being used to print who would be mailed.
-  const { policyUpdated } = await import('../apps/mcp/src/mail-templates/policy-updated');
+  const { policyUpdated } = await import('../packages/core/src/mail-templates/policy-updated');
   const mail = policyUpdated.render({ changedOn });
 
   const recipients = query(
@@ -185,7 +184,7 @@ async function main(): Promise<void> {
   console.log(`database: ${args.remote ? `remote ${DATABASE}` : `local ${DATABASE}`}`);
   console.log(`message:  ${mail.subject}`);
   console.log(`key:      ${TEMPLATE} / ${key}${args.dryRun ? '   (dry run: nothing is sent or written)' : ''}`);
-  console.log(`from:     ${FROM.Name} <${FROM.Email}>\n`);
+  console.log(`from:     ${MAIL_FROM.Name} <${MAIL_FROM.Email}>\n`);
 
   for (const row of recipients) {
     const email = String(row.email);
@@ -241,13 +240,13 @@ async function send(
   const auth = Buffer.from(`${apiKey}:${apiSecret}`).toString('base64');
   let response: Response;
   try {
-    response = await fetch(MAILJET_URL, {
+    response = await fetch(MAILJET_SEND_URL, {
       method: 'POST',
       headers: { Authorization: `Basic ${auth}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         Messages: [
           {
-            From: FROM,
+            From: MAIL_FROM,
             To: [{ Email: to }],
             Subject: mail.subject,
             TextPart: mail.text,

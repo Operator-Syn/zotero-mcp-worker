@@ -4,6 +4,7 @@ import {
   BOOST_MULTIPLIER,
   decryptKey,
   FileLinksRepository,
+  MAILJET_SEND_URL,
   type MasterKeyring,
   TenantsRepository,
   USAGE_DAILY_CAP,
@@ -2093,7 +2094,7 @@ describe('key mails on connect and disconnect', () => {
         const url = new URL(
           typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url,
         );
-        if (url.hostname === 'api.mailjet.com') return mailjet(url.href, init);
+        if (url.hostname === new URL(MAILJET_SEND_URL).hostname) return mailjet(url.href, init);
         expect(url.hostname).toBe('api.zotero.org');
         const sent = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '') ?? '';
         if (url.pathname === '/keys/current') {
@@ -2161,7 +2162,7 @@ describe('key mails on connect and disconnect', () => {
     expect(mailjet).toHaveBeenCalledTimes(1);
 
     const [url, init] = mailjet.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://api.mailjet.com/v3.1/send');
+    expect(url).toBe(MAILJET_SEND_URL);
     const message = (JSON.parse(String(init.body)) as { Messages: Record<string, unknown>[] }).Messages[0] as Record<
       string,
       unknown
@@ -2397,7 +2398,7 @@ describe('token mails on create and revoke (issue #248)', () => {
         const url = new URL(
           typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url,
         );
-        if (url.hostname === 'api.mailjet.com') return mailjet(url.href, init);
+        if (url.hostname === new URL(MAILJET_SEND_URL).hostname) return mailjet(url.href, init);
         expect(url.hostname).toBe('api.zotero.org');
         if (url.pathname === '/keys/current') {
           return Response.json({ userID: USER_ID, username: 'Reader', access: zotero.access });

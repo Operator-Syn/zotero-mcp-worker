@@ -8,6 +8,11 @@
 GOOGLE_CLIENT_ID=replace-with-a-google-oauth-client-id
 GOOGLE_CLIENT_SECRET=replace-with-a-google-oauth-client-secret
 
+# The Mailjet API key and secret the welcome mail is sent with. Without them a
+# local sign-in still works and sends nothing (the mailer answers `config`).
+MAILJET_API_KEY=replace-with-a-mailjet-api-key
+MAILJET_SECRET_KEY=replace-with-a-mailjet-secret-key
+
 # The issuer this Worker advertises. The production var is
 # https://auth.syn-forge.com; a local worker names its own origin, which is also
 # the base of the redirect URI Google must have registered.

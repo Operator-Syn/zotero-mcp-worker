@@ -27,8 +27,7 @@
  * day the page does not state.
  */
 
-import { isMailAddress, sendMail } from './mail';
-import { longDate } from './mail-templates/policy-updated';
+import { isMailAddress, longDate, sendMail } from '@zmcp/core';
 
 export const POLICY_NOTICE_ROUTE = '/notices/policy';
 

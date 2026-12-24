@@ -341,7 +341,7 @@ beta retired the promise with the wait — anyone who signs in is in — so emai
 on the beta. It is the channel the rest of the product assumes exists.
 
 What it is now, 2026-12-21: **a rail, and four messages on it.** Mailjet sends from
-`notices@eisora.syn-forge.com`, `sendMail` in `apps/mcp/src/mail.ts` is the one entry point, and
+`notices@eisora.syn-forge.com`, `sendMail` in `packages/core/src/mail.ts` (moved from `apps/mcp` by #249) is the one entry point, and
 `email_log` holds one row per attempt, keyed so a retried request sends nothing twice (#134). The
 welcome that would have run on key connect was retired as copy and replanned for first sign-in
 (#135, #249); a Zotero key added or removed mails every time (#247); an access token created or
@@ -359,7 +359,7 @@ nobody verified in advance arrived.** A probe went from `notices@eisora.syn-forg
 dashboard cannot carry a product whose customers are strangers, so the delivery is the whole argument.
 
 The API is a plain HTTPS `POST https://api.mailjet.com/v3.1/send` with HTTP Basic auth
-(`apps/mcp/src/mail.ts`), so the Worker carries no SDK and no new dependency. Mail volume is metered
+(`packages/core/src/mail.ts`), so the Workers carry no SDK and no new dependency. Mail volume is metered
 by the provider and not by this product: `mail.ts` writes no usage row and charges nothing to a
 tenant's allowance, so sending a message never spends the ten-thousand-a-day pool or takes a render
 slot.
