@@ -5,6 +5,7 @@ import {
   DONATION_INVOICE_TTL_MS,
   DonationInvoiceRepository,
   DonationRepository,
+  DonationStatementRepository,
   donationIdempotencyKeyAccepted,
   donationInvoice,
   invoiceAmount,
@@ -23,6 +24,7 @@ import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 import migration0018 from '../migrations/0018_donation_invoices_currency_and_state.sql?raw';
 import migration0019 from '../migrations/0019_donation_invoice_expiry.sql?raw';
 import migration0020 from '../migrations/0020_donation_idempotency_key.sql?raw';
+import migration0022 from '../migrations/0022_donation_codes.sql?raw';
 
 /**
  * Issue #64: the donation idempotency record and the invoice arithmetic. The
@@ -54,6 +56,7 @@ function apply(...migrations: string[]): Promise<D1Result<unknown>[]> {
 
 async function dropSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS donation_codes'),
     db.prepare('DROP TABLE IF EXISTS donation_invoices'),
     db.prepare('DROP TABLE IF EXISTS donation_events'),
     db.prepare('DROP TABLE IF EXISTS audit_events_new'),
@@ -112,6 +115,7 @@ beforeEach(async () => {
     migration0018,
     migration0019,
     migration0020,
+    migration0022,
   );
   await seedTenant(TENANT);
 });
@@ -840,5 +844,123 @@ describe('0020 intent column', () => {
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'donation_invoices_tenant_intent'")
       .first<{ sql: string }>();
     expect(index?.sql).toContain('WHERE idempotency_key IS NOT NULL');
+  });
+});
+
+describe('DonationStatementRepository (#171)', () => {
+  const repo = () => new DonationStatementRepository(db);
+
+  async function invoiceRow(
+    tenantId: string,
+    invoiceId: string,
+    createdAt: number,
+    status = 'paid',
+    amount = '10.00',
+  ): Promise<void> {
+    await db
+      .prepare(
+        'INSERT INTO donation_invoices (invoice_id, tenant_id, amount, currency, created_at, status, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        invoiceId,
+        tenantId,
+        amount,
+        DONATION_CURRENCY,
+        createdAt,
+        status,
+        status === 'paid' || status === 'reversed' ? createdAt + 1000 : null,
+      )
+      .run();
+  }
+
+  async function codeRow(
+    hash: string,
+    amount: string,
+    createdAt: number,
+    redeemedAt: number | null,
+    tenantId: string | null,
+  ): Promise<void> {
+    await db
+      .prepare(
+        'INSERT INTO donation_codes (code_hash, amount, created_at, redeemed_at, redeemed_tenant_id) VALUES (?, ?, ?, ?, ?)',
+      )
+      .bind(hash, amount, createdAt, redeemedAt, tenantId)
+      .run();
+  }
+
+  it('merges both rails newest first, carries the rail, and never exposes a code id or hash', async () => {
+    await invoiceRow(TENANT, 'INV-OLD', 1_000, 'paid', '10.00');
+    await invoiceRow(TENANT, 'INV-NEW', 3_000, 'pending', '1.25');
+    await codeRow('hash-spent', '25.00', 500, 2_000, TENANT);
+    await codeRow('hash-unspent', '25.00', 500, null, null);
+    await seedTenant('tenant-b');
+    await codeRow('hash-other', '50.00', 500, 2_500, 'tenant-b');
+
+    const page = await repo().listForTenant(TENANT, null, 10);
+
+    expect(page.hasMore).toBe(false);
+    expect(page.rows).toEqual([
+      {
+        rail: 'PayPal',
+        invoiceId: 'INV-NEW',
+        amount: '1.25',
+        currency: DONATION_CURRENCY,
+        status: 'pending',
+        createdAt: 3_000,
+        paidAt: null,
+      },
+      {
+        rail: 'code',
+        amount: '25.00',
+        currency: DONATION_CURRENCY,
+        status: 'redeemed',
+        redeemedAt: 2_000,
+      },
+      {
+        rail: 'PayPal',
+        invoiceId: 'INV-OLD',
+        amount: '10.00',
+        currency: DONATION_CURRENCY,
+        status: 'paid',
+        createdAt: 1_000,
+        paidAt: 2_000,
+      },
+    ]);
+    const serialized = JSON.stringify(page.rows);
+    expect(serialized).not.toContain('hash-');
+    for (const row of page.rows.filter((candidate) => candidate.rail === 'code')) {
+      expect(Object.keys(row).sort()).toEqual(['amount', 'currency', 'rail', 'redeemedAt', 'status']);
+    }
+  });
+
+  it('keeps an equal-instant group whole across a page boundary and continues strictly older', async () => {
+    await invoiceRow(TENANT, 'INV-T', 2_000, 'paid', '10.00');
+    await codeRow('hash-t', '25.00', 500, 2_000, TENANT);
+    await invoiceRow(TENANT, 'INV-OLD', 1_000, 'pending', '1.25');
+    await codeRow('hash-old', '25.00', 500, 1_000, TENANT);
+
+    const first = await repo().listForTenant(TENANT, null, 1);
+    expect(first.hasMore).toBe(true);
+    expect(
+      first.rows.map((row) => (row.rail === 'code' ? `code:${row.redeemedAt}` : `paypal:${row.invoiceId}`)),
+    ).toEqual(['paypal:INV-T', 'code:2000']);
+
+    const second = await repo().listForTenant(TENANT, 2_000, 1);
+    expect(second.hasMore).toBe(false);
+    expect(
+      second.rows.map((row) => (row.rail === 'code' ? `code:${row.redeemedAt}` : `paypal:${row.invoiceId}`)),
+    ).toEqual(['paypal:INV-OLD', 'code:1000']);
+  });
+
+  it('hides a redeemed code whose tenant was deleted, while its redeemed_at remains the spend', async () => {
+    await seedTenant('tenant-b');
+    await codeRow('hash-gone', '25.00', 500, 2_000, 'tenant-b');
+    await db.prepare("DELETE FROM tenants WHERE id = 'tenant-b'").run();
+
+    const stored = await db
+      .prepare("SELECT redeemed_at, redeemed_tenant_id FROM donation_codes WHERE code_hash = 'hash-gone'")
+      .first<{ redeemed_at: number | null; redeemed_tenant_id: string | null }>();
+    expect(stored).toEqual({ redeemed_at: 2_000, redeemed_tenant_id: null });
+    await expect(repo().listForTenant(TENANT, null, 10)).resolves.toEqual({ rows: [], hasMore: false });
   });
 });

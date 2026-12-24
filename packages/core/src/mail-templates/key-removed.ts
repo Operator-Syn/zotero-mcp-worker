@@ -21,7 +21,7 @@ import { compose, type RenderedMail } from './shared';
 export type KeyRemovedVars = Record<string, never>;
 
 export const keyRemoved = {
-  /** A message the recipient's own action caused. See `docs/15-email.md`. */
+  /** A message the recipient's own action caused. See `docs/08-mail.md`. */
   class: 'service' as const,
   /** Every var the message reads. None. */
   vars: [] as const,

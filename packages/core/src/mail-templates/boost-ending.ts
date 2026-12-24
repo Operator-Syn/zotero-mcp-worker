@@ -27,7 +27,7 @@ export interface BoostEndingVars {
 }
 
 export const boostEnding = {
-  /** A fact about the customer's own donation. See `docs/15-email.md`. */
+  /** A fact about the customer's own donation. See `docs/08-mail.md`. */
   class: 'service' as const,
   /** Every var the message reads. */
   vars: ['endsOn'] as const,

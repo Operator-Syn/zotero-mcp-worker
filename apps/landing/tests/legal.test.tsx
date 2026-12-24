@@ -7,7 +7,16 @@ import { longDate } from '~/components/LegalPage';
 import { PrivacyPolicy } from '~/components/PrivacyPolicy';
 import { Colophon } from '~/components/Submit';
 import { TermsOfService } from '~/components/TermsOfService';
-import { COOKIES, FILE_COPY_DAYS, GOVERNING_LAW, LAST_UPDATED, openFacts, UNSET } from '~/content/legal';
+import {
+  BACKUP_DAYS,
+  COOKIES,
+  FILE_COPY_DAYS,
+  GOVERNING_LAW,
+  LAST_UPDATED,
+  openFacts,
+  TIME_TRAVEL_DAYS,
+  UNSET,
+} from '~/content/legal';
 
 /** A file elsewhere in the repository, as text. The pages state facts those files establish, so the test reads them. */
 const read = (relative: string) =>
@@ -26,7 +35,7 @@ function textOf(markup: string): string {
 const privacy = textOf(renderToStaticMarkup(<PrivacyPolicy />));
 const terms = textOf(renderToStaticMarkup(<TermsOfService />));
 
-const ready = { operator: 'A. Person', contacts: ['a@example.com'], expiryEnforced: true };
+const ready = { operator: 'A. Person', contacts: ['a@example.com'], expiryEnforced: true, backupExpiryEnforced: true };
 
 describe('the privacy policy states what the code stores', () => {
   const schema = readdirSync(fileURLToPath(new URL('../../../packages/core/migrations/', import.meta.url)))
@@ -242,7 +251,7 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('or when you write to us about a Ko-fi payment made without an account');
     // No Ko-fi message is sent: the code mail is gone and the page no longer promises one.
     expect(privacy).not.toContain('A redeem code bought through Ko-fi is sent the same way');
-    expect(read('apps/mcp/src/mail.ts')).not.toContain('donation-code');
+    expect(read('packages/core/src/mail.ts')).not.toContain('donation-code');
     expect(privacy).toContain('handles a donation made through its site.');
     expect(terms).toContain('Ko-fi handles a payment made through its site under its own');
     expect(terms).toContain(
@@ -251,7 +260,7 @@ describe('the privacy policy states what the code stores', () => {
   });
 
   it('says what is sent to the mailer, which is what the request payload carries (#134)', () => {
-    const mail = read('apps/mcp/src/mail.ts');
+    const mail = read('packages/core/src/mail.ts');
     expect(mail).toContain("'https://api.mailjet.com/v3.1/send'");
     // The address goes in as the only recipient, and the sender is the role address Mailjet validated.
     expect(mail).toContain('To: [{ Email: input.to }]');
@@ -315,6 +324,19 @@ describe('the privacy policy states what the code stores', () => {
   it('keeps copies of files in the bucket the Worker binds, and states the number of days once, from the constant', () => {
     expect(read('apps/mcp/wrangler.jsonc')).toContain('PDF_BUCKET');
     expect(privacy.match(new RegExp(`${FILE_COPY_DAYS} days`, 'g'))?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('names the backup retention and the Time Travel window, and what a restore can bring back, as the backups doc records them', () => {
+    const backups = read('packages/core/docs/13-backups.md');
+    // The bucket's lifecycle rule lives in Cloudflare, not here: the doc records the rule that was set and read back.
+    expect(backups).toContain('expire-old-dumps');
+    expect(backups).toContain(`--expire-days ${BACKUP_DAYS}`);
+    expect(backups).toContain(`${TIME_TRAVEL_DAYS} days on the Workers Free plan`);
+    expect(privacy).toContain(`taken every day and kept in our private storage for ${BACKUP_DAYS} days`);
+    expect(privacy).toContain(`restore points reach back ${TIME_TRAVEL_DAYS} days`);
+    expect(privacy).toContain(
+      'a restore from either the daily copy or a restore point can bring back a record deleted after it was taken',
+    );
   });
 
   it("is run by the owner: the renderer it names is on the owner's own host", () => {
@@ -422,7 +444,7 @@ describe('both pages', () => {
 });
 
 describe('the deploy gate', () => {
-  it('opens only when the operator, the contact and the file expiry are all settled', () => {
+  it('opens only when the operator, the contact and both expiries are all settled', () => {
     expect(openFacts(ready)).toEqual([]);
   });
 
@@ -433,10 +455,11 @@ describe('the deploy gate', () => {
     ['one good contact and one placeholder', { ...ready, contacts: ['a@example.com', UNSET] }, ['CONTACT_EMAILS']],
     ['no contact at all', { ...ready, contacts: [] }, ['CONTACT_EMAILS']],
     ['a file expiry nothing enforces', { ...ready, expiryEnforced: false }, ['FILE_EXPIRY_ENFORCED']],
+    ['a backup expiry nothing enforces', { ...ready, backupExpiryEnforced: false }, ['BACKUP_EXPIRY_ENFORCED']],
     [
-      'all three open',
-      { operator: UNSET, contacts: [UNSET], expiryEnforced: false },
-      ['OPERATOR_NAME', 'CONTACT_EMAILS', 'FILE_EXPIRY_ENFORCED'],
+      'all four open',
+      { operator: UNSET, contacts: [UNSET], expiryEnforced: false, backupExpiryEnforced: false },
+      ['OPERATOR_NAME', 'CONTACT_EMAILS', 'FILE_EXPIRY_ENFORCED', 'BACKUP_EXPIRY_ENFORCED'],
     ],
   ])('stays shut for %s', (_label, facts, expected) => {
     expect(openFacts(facts)).toEqual(expected);

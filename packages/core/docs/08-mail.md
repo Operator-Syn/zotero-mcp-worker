@@ -1,8 +1,17 @@
 # Sending mail
 
-Issue #134. `src/mail.ts` is the only code in this repository that sends email, and it has five call
-sites: four in the connect routes (issues #135, #247 and #248) and the PayPal webhook (issue #137), all
-described below. The table it writes is documented in `packages/core/docs/07-email-log.md`.
+Issue #134. `packages/core/src/mail.ts` is the only code in this repository that sends email, and it has
+six call sites: four in the MCP Worker's connect routes (issues #135, #247 and #248), the PayPal webhook
+(issue #137), and the authorization server's two sign-in callbacks (issue #249), all described below. The
+table it writes is documented in `packages/core/docs/07-email-log.md`.
+
+**The mailer lives in `@zmcp/core`, not in a Worker (issue #249).** It started in `apps/mcp`, but the
+welcome has to be sent where an account is first written, which is `apps/auth`, and a second sender would
+be a second place the rules below can be skipped. It moved beside `email-log.ts`, which owns the claim, and
+`grep -rn "api.mailjet.com" --include=*.ts .` finds one file. It fits the package's own rule: it reads no
+`env` and no clock of its own. Both Workers hand it their `DB` and their two Mailjet secrets as arguments,
+and the provider's address (`MAILJET_SEND_URL`) is exported from `mail.ts` for the tests and the operator
+script to import, never retyped.
 
 ## Consent comes first
 
@@ -15,8 +24,11 @@ rule is stated here and a reviewer of the route that adds such a template checks
 
 ## The rules
 
-- **One entry point.** `sendMail(db, env, { tenantId, to, template, vars, idempotencyKey })`. No route,
-  webhook or script calls the provider, builds a mail body or reads the Mailjet secrets itself. A second
+- **One entry point.** `sendMail(db, env, { tenantId, to, template, vars, idempotencyKey })`, where `env`
+  is anything carrying `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` (`MailEnv`): a Worker passes its own.
+  No route, webhook or script calls the provider, builds a mail body or reads the Mailjet secrets itself.
+  `scripts/notify-policy-change.ts`, which cannot go through `sendMail` (it writes the claim by hand over
+  `wrangler d1`), imports `MAILJET_SEND_URL` and `MAIL_FROM` from the module instead of keeping copies. A second
   way to send is a second place the rules below can be skipped.
 - **One attempt, never a retry loop.** The provider is called once. A failure is logged and returned,
   and the key stays spent, so the same call afterwards answers `duplicate` and sends nothing. A second
@@ -29,19 +41,22 @@ rule is stated here and a reviewer of the route that adds such a template checks
 - **The recipient is never taken from a request body.** The caller reads the address from
   `accounts.email` or a table, for a tenant it has already resolved; a caller that cannot name a tenant
   cannot send. The mailer refuses anything that is not a syntactically valid address before any fetch.
-- **Copy lives one file per message.** `src/mail-templates/<name>.ts` holds the subject, the text and
+- **Copy lives one file per message.** `packages/core/src/mail-templates/<name>.ts` holds the subject, the text and
   the HTML, built from typed vars. No call site contains a sentence of a message. Vars are checked
   against the template's declared keys: an undeclared or missing one is a programming error and comes
   back as a failed result before anything is claimed, so a test run shows it. A number that is a policy
-  (`RETENTION_DAYS`) is imported, and the endpoint is a var the caller reads from `env.MCP_RESOURCE`;
-  neither is typed into the copy.
+  (`RETENTION_DAYS`, in `packages/core/src/retention.ts`) is imported, and the endpoint is a var the caller
+  passes in (`env.MCP_RESOURCE` in the MCP Worker, `MCP_RESOURCE` from `apps/auth/src/resource.ts` in the
+  authorization server); neither is typed into the copy.
 - **A log row is never a copy of the mail.** See the schema page.
 
 ## The two secrets and the sender
 
-- `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` are Worker secrets, set with `wrangler secret put`. They
-  are required: in `src/env.d.ts` and in `secrets.required`, so a deployment without them refuses to
-  deploy instead of quietly sending nothing (#135, once both were set in production). `sendMail` still
+- `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` are Worker secrets, set with `wrangler secret put`, and
+  **secrets are per Worker**: both `zotero-mcp` and `zotero-mcp-auth` hold their own copy of the pair
+  (`wrangler secret put <NAME> --name zotero-mcp-auth`, from `apps/auth`). They are required on both: in
+  each app's `env.d.ts` and in its `secrets.required`, so a deployment without them refuses to deploy
+  instead of quietly sending nothing (#135 for the MCP Worker, #249 for the authorization server). `sendMail` still
   answers a failed result with reason `config`, calls nothing and spends no key when a value is missing
   or empty at runtime, because a type cannot see an empty string.
 - The Basic header is `base64(key:secret)`, built in code and sent only as the `Authorization` header.
@@ -58,7 +73,7 @@ Mailjet answers `200` with `{"Messages":[{"Status": "success" | "error", "To": [
 "Errors": [...]}]}`. The result is **`Messages[0].Status === 'success'`**, and the provider's id is
 `Messages[0].To[0].MessageID`. Anything else, including a `200` whose status is `error`, is a failure
 carrying the provider's error identifiers. `response.ok` is never the result, and
-`tests/mail.test.ts` has a test whose only job is the `200` with `Status: "error"`.
+`packages/core/tests/mail.test.ts` has a test whose only job is the `200` with `Status: "error"`.
 
 `MessageID` is a 64-bit integer, and JSON parsing rounds anything past 2^53, so the id is read from
 the response text; `MessageUUID` is the fallback. Both `TextPart` and `HTMLPart` are sent, because
@@ -69,7 +84,7 @@ provider answered and rejected the message or the address (a 4xx, or a `200` wit
 `recipient refused` when the error names the `To` field), and `unavailable` means the provider could not
 be reached or did not finish (a 5xx or 429, a network failure, a timeout, an answer that cannot be
 read). No code Mailjet does not send is invented. The deadline is `REQUEST_TIMEOUT_MS`, an
-`AbortSignal.timeout`, as in `src/paypal.ts`.
+`AbortSignal.timeout`, as in `apps/mcp/src/paypal.ts`.
 
 ## Message classes
 
@@ -80,7 +95,7 @@ get added by giving a template the `service` label.
 
 ## The call sites
 
-Five. Four are in `src/connect.ts` and each answers something the customer just did; the fifth is the PayPal webhook, described in its own section below the connect routes ("The receipt for a donation").
+Six. Four are in `apps/mcp/src/connect.ts` and each answers something the customer just did; the fifth is the PayPal webhook, described in its own section below the connect routes ("The receipt for a donation"); the sixth is the sign-in in `apps/auth`, described in "The welcome".
 
 | Route                                               | Template        | `idempotencyKey`                    | Vars                             |
 | --------------------------------------------------- | --------------- | ----------------------------------- | -------------------------------- |
@@ -94,7 +109,7 @@ Five. Four are in `src/connect.ts` and each answers something the customer just 
   refusal returns earlier, so a key Zotero rejects, a key with no personal-library access and a failed
   credential write send nothing and claim nothing. `key-removed` is sent after the stored file copies,
   the tokens, the file links and the credential are deleted and the `disconnect` audit row is written.
-  `tests/connect.test.ts` has a case for each.
+  `apps/mcp/tests/connect.test.ts` has a case for each.
 - **Only a real removal is mailed.** The route records a `disconnect` for a repeat too. `key-removed` is
   sent only if a credential row existed before the delete (revoked or not), so a repeat sends nothing:
   "your key was removed" would be false.
@@ -110,7 +125,7 @@ Five. Four are in `src/connect.ts` and each answers something the customer just 
   while the text part keeps the customer's own characters; a template must not escape it again (that
   double-escapes the HTML and corrupts the text). `token-created` shows at most 40 code points of it, then an
   ellipsis, so a label at the route's 60-character limit cannot make a wall of text, and it never puts the
-  label in the subject. `tests/connect.test.ts` case `f` pins the escaping and `g` the bound.
+  label in the subject. `apps/mcp/tests/connect.test.ts` case `f` pins the escaping and `g` the bound.
 - **No part of a token in any message.** The token value, its hash and any prefix of either are never a var,
   never in the copy and never in `email_log`: `token-created` declares the label alone, and case `e` asserts
   it against the actual `zmcp_` string the route answered.
@@ -123,7 +138,7 @@ Five. Four are in `src/connect.ts` and each answers something the customer just 
   timestamp or a random id makes a retried request send twice with nothing to show for it. The audit
   row's id (`AuditRepository.record` answers it) gives one mail per **recorded event**, so the mail and
   the history the customer can see agree. A retried request that writes a second audit row is honestly
-  two events, two rows and two mails, and `tests/connect.test.ts` says so (case `c2`).
+  two events, two rows and two mails, and `apps/mcp/tests/connect.test.ts` says so (case `c2`).
 - **No audit row, no mail.** `audit()` answers `null` if the write failed (the request still stands). There
   is then no event to key on, and falling back to a literal would bring back the silent second change, so
   nothing is sent for it.
@@ -135,13 +150,51 @@ Five. Four are in `src/connect.ts` and each answers something the customer just 
   mailer's 10 s timeout (`REQUEST_TIMEOUT_MS`) on a slow provider, added to the response once per event.
 - **The result is not read.** A failed send was already logged by the mailer and never changes what the
   customer is told. A failed send keeps its key spent (see the rules above).
-- **The welcome is gone.** `welcome` was removed from the registry and its file deleted: nothing sends it,
-  and a registered template nothing sends is how the wrong copy gets wired to the wrong trigger. Issue
-  #249 reintroduces a signup welcome whose copy is different (next steps rather than what is stored).
+- **`key-added` is not a welcome.** #135 sent a welcome-shaped message on the first key; the welcome moved
+  to the sign-in (next section), and `key-added` now reports the one thing its trigger is evidence of: a
+  key was connected. It says so, names what a stranger could do about it, and keeps the endpoint for a
+  person who has not yet added it, without recounting what the assistant can do or counting steps left.
+
+## The welcome
+
+Issue #249. The first sign-in of an account sends `welcome`, before any Zotero key or tenant exists, from
+the two places an account is first written: the OAuth callback (`/auth/google/callback`, in
+`apps/auth/src/index.ts`) and the Connect callback (`/connect/callback`, in `apps/auth/src/connect.ts`),
+both through `sendWelcome` in `apps/auth/src/welcome.ts`. #135 sent its welcome on the first key instead,
+so a person who signed in and stopped had heard nothing, and one on their third key was told the product
+once, too late to help.
+
+- **The claim: `('account:<id>', 'welcome', 'welcome:<id>')`.** `email_log.tenant_id` is `NOT NULL TEXT`
+  with no foreign key (`0021_email_log.sql`), and there is no tenant at sign-in, so the account stands in
+  for it under its own prefix: an account id and a tenant id are different id spaces, and the prefix keeps
+  a welcome from ever sharing a unique-index slot with a tenant's mail. No migration was needed and none
+  was written. The key is `welcome:<account id>`; `<account id>` is `accounts.id`, stable across sign-ins
+  because the account key is `(auth_issuer, auth_subject)`.
+- **Once ever, without detecting an insert.** The account upsert is `ON CONFLICT DO UPDATE` and cannot say
+  whether it inserted (the trap #165 hit with invoices). It does not need to: every sign-in calls
+  `sendWelcome`, the first owns the claim, and the rest answer `duplicate` with no provider call. It also
+  means an account that existed before #249 gets its welcome at its next sign-in, once.
+- **A failed welcome is not retried.** As everywhere: the key stays spent, so a Mailjet outage on a
+  person's first sign-in costs them the welcome rather than risking two. The sign-in never fails because
+  of it: `sendMail` resolves to a result in every case, `sendWelcome` catches the one thing that is not its
+  to promise, and the result is not read.
+- **Awaited inline.** The Connect handler holds no `ctx` for `waitUntil`, and awaiting keeps the log row
+  settled before the redirect. The worst case is the mailer's 10 s deadline added to one sign-in during a
+  provider outage.
+- **Who.** `accounts.email` as the upsert returned it, falling back to the Google email the same callback
+  just verified; never a request value. An address the mailer refuses sends nothing.
+- **Copy.** One sentence on what the assistant will be able to do, then the three steps in the order a
+  person does them: connect a Zotero key, copy the endpoint, add it to the assistant. The endpoint is
+  `MCP_RESOURCE` (`apps/auth/src/resource.ts`, the constant the OAuth provider's `resources` list reads) and
+  the retention sentence is worded from `RETENTION_DAYS`. `packages/core/tests/welcome.test.ts` asserts both
+  against the constants; `apps/auth/tests/connect.test.ts` and `oauth.test.ts` assert one message for
+  repeat sign-ins and one for an account with no key.
+- **`service`.** Signing in is the person's own action: no unsubscribe link, no reply invitation, not held
+  by the consent decision.
 
 ## The receipt for a donation
 
-Issue #137. The fifth call site is `POST /paypal/webhook` (`handleDonationWebhook` in `src/donations.ts`), template `receipt`. PayPal invoices the donor and sends its own receipt; this one says what PayPal's cannot, which is what the donation bought here.
+Issue #137. The fifth call site is `POST /paypal/webhook` (`handleDonationWebhook` in `apps/mcp/src/donations.ts`), template `receipt`. PayPal invoices the donor and sends its own receipt; this one says what PayPal's cannot, which is what the donation bought here.
 
 - **When.** Only for a delivery that granted: a verified, fully paid `INVOICING.INVOICE.PAID` whose event id was new. It is sent after the boost is granted, the `donation_received` audit row is written and the outcome is recorded. A replay returns before any of that, so it sends nothing and does not extend the boost again; a refused, ignored or partial delivery sends nothing.
 - **Key.** `receipt:<eventId>` (`receiptMailKey`), the donation event id PayPal assigned. The replay is already skipped by `recordIfNew`; the key is the second lock, so a replay that did get past it would still be a `duplicate` with no fetch.
@@ -150,7 +203,7 @@ Issue #137. The fifth call site is `POST /paypal/webhook` (`handleDonationWebhoo
 - **Nothing live, nothing sent.** If the tenant read after the grant shows no live boost, or the event carries no invoice id or amount, nothing is sent rather than inventing a value.
 - **The marked line.** Exactly one paragraph is marked: if the amount or the dates look wrong, write to `RECEIPT_REPLY_ADDRESS` and we will look at it. The address is a copy of the first entry of the landing page's `CONTACT_EMAILS`, because this Worker imports nothing from `apps/landing`, and `apps/dashboard/tests/jsdom/receipt-copy.test.ts` reads both files so the copy cannot drift. It is named in the sentence only; there is no reply-to header. There is no unsubscribe line, no footer and no request for another donation.
 - **A failed send is never the webhook's.** The helper is awaited inline and never throws; a failure is logged and the response is still `200`, so PayPal does not retry a delivery that already granted. The key stays spent, as everywhere.
-- **Tests.** `tests/receipt.test.ts` covers the template and the webhook: one `email_log` row per grant, none on a replay, the dates and limits checked against `letterInstant` and `effectiveLimits`, no address, and a Mailjet 500 that leaves the `200` and the grant.
+- **Tests.** `apps/mcp/tests/receipt.test.ts` covers the template and the webhook: one `email_log` row per grant, none on a replay, the dates and limits checked against `letterInstant` and `effectiveLimits`, no address, and a Mailjet 500 that leaves the `200` and the grant.
 
 ## The notices that are also mailed
 
@@ -183,7 +236,7 @@ the first says when calls resume, the second says the date.
 - **The in-product notice is unconditional.** It is appended first and does not depend on the mail. A
   tenant with no address, an address the mailer refuses, and a send that fails all still get the sentence,
   and the tool result is byte-for-byte what it would have been without the mail.
-- **Where it lives.** `src/notice-mail.ts` (`mailNotice`), called by `appendNotices` in `src/index.ts`
+- **Where it lives.** `apps/mcp/src/notice-mail.ts` (`mailNotice`), called by `appendNotices` in `apps/mcp/src/index.ts`
   with the notice the core function returned (`SpokenNotice`: kind, threshold, cycle, text). The address
   is `accounts.email` joined through `tenants.account_id` for the tenant the gate resolved, never a
   request value. No address sends nothing and logs nothing; a failure is logged by the mailer and
@@ -193,9 +246,9 @@ the first says when calls resume, the second says the date.
 
 ## The paper a message is written on
 
-Every message is a sheet on a desk, in the product's own palette: `mail-templates/palette.ts` holds the
+Every message is a sheet on a desk, in the product's own palette: `packages/core/src/mail-templates/palette.ts` holds the
 colours, and each one is a copy of a token in `apps/landing/src/styles/app.css` (`@theme`), named in a
-comment beside it. `compose()` in `mail-templates/shared.ts` builds the sheet — a manila tab carrying the
+comment beside it. `compose()` in `packages/core/src/mail-templates/shared.ts` builds the sheet — a manila tab carrying the
 name, a red-pen rule, the subject as a serif heading, the paragraphs, and the endpoint on a slip of older
 paper in a monospaced face. A template passes sentences and, where one line must not be skimmed, marks it
 so the highlighter goes behind it; no template writes a colour, a font or a pixel.
@@ -213,7 +266,7 @@ so the highlighter goes behind it; no template writes a colour, a font or a pixe
 - **Contrast, measured** (AA for body text is 4.5:1): ink on paper 15.8, ink-soft on paper 8.6, ink on the
   slip 14.2, ink on the highlighter 13.6, ink on the manila tab 10.5, red pen on paper 5.1.
 - **The plain-text part is the message, not a fallback.** It carries the same sentences undecorated, and
-  `tests/mail.test.ts` holds the two to each other, so a reader in a terminal loses nothing.
+  `packages/core/tests/mail.test.ts` holds the two to each other, so a reader in a terminal loses nothing.
 - **One mark, and it is the sentence that matters.** The highlighter goes on the line about a change the
   reader may not have made ("If this was not you…", "If you did not disconnect it…"), never on emphasis
   for its own sake. A test asserts exactly one mark per message and what it covers.
@@ -240,7 +293,7 @@ future change and nothing is composed per version — the only var is the day.
   same work from a terminal for a day that was already published. There is still no customer-facing
   request that means "the policy changed": no tenant bearer opens this route, and the shared secret is
   not one the product ever issues. Both paths render the real template (so the notice is exactly what
-  `mail.test.ts` exercises), mail only accounts that have an address and a connected key, and claim each
+  `packages/core/tests/mail.test.ts` exercises), mail only accounts that have an address and a connected key, and claim each
   send in `email_log` as `policy-updated` / `policy:<version>` — the version being the day the text
   changed. Run either twice and nobody is mailed twice; next month's version mails everybody again.
 - **The deploy sends it, so changing the pages is the whole act.** The `landing` workflow's deploy job

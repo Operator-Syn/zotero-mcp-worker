@@ -18,7 +18,7 @@ import { compose, type RenderedMail } from './shared';
 export type TokenRevokedVars = Record<string, never>;
 
 export const tokenRevoked = {
-  /** A message the recipient's own action caused. See `docs/15-email.md`. */
+  /** A message the recipient's own action caused. See `docs/08-mail.md`. */
   class: 'service' as const,
   /** Every var the message reads. None. */
   vars: [] as const,

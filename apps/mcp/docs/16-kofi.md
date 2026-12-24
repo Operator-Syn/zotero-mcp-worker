@@ -78,7 +78,7 @@ The audit row is `donation_received` with `field = 'donation'`, actor kind `acco
 - **The tables are applied to production by hand before the Worker deploys**: `0024` (and already `0023`) before the Worker that claims a payment, and `KOFI_WEBHOOK_TOKEN` must be set (`wrangler secret put KOFI_WEBHOOK_TOKEN`, from the token on Ko-fi's webhook settings) before `secrets.required` lets the deploy through. The webhook URL registered on Ko-fi is `https://<the Worker's host>/kofi/webhook`.
 - **A `no_email` payment** is the operator's to settle: the transaction id on the row is the reference, and `scripts/donation-code.ts` issues a code by hand, which the donor spends through `POST /connect/donate/redeem`.
 - **The table holds a supporter's email and display name**, which the privacy policy does not describe. The policy text is the owner's change; `apps/landing/tests/legal.test.tsx` lists the table so it cannot be forgotten.
-- **No mail is sent for a Ko-fi payment.** `docs/15-email.md` lists the five mail call sites, none of which is Ko-fi.
+- **No mail is sent for a Ko-fi payment.** `packages/core/docs/08-mail.md` lists the mail call sites, none of which is Ko-fi.
 
 ## Tests
 

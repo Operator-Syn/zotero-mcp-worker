@@ -25,11 +25,11 @@ import {
   DonationCodeRepository,
   deriveKofiDonationCode,
   donationAmountAccepted,
+  isMailAddress,
   KofiDonationRepository,
   type KofiOutcome,
 } from '@zmcp/core';
 import { MAX_EVENT_BYTES } from './donations';
-import { isMailAddress } from './mail';
 
 export const KOFI_WEBHOOK_ROUTE = '/kofi/webhook';
 export const KOFI_CODE_ROUTE = '/kofi/code';

@@ -1,4 +1,4 @@
-import { FILE_COPY_DAYS } from '~/content/legal';
+import { BACKUP_DAYS, FILE_COPY_DAYS, TIME_TRAVEL_DAYS } from '~/content/legal';
 import { PRODUCT_NAME } from '~/content/site';
 import { CookieList, Item, Key, LegalPage, type LegalSectionSpec, WhoWeAre } from './LegalPage';
 
@@ -217,6 +217,13 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           Disconnecting does not remove your Google identifier, your email or your usage counts. Nor does it remove the
           log of changes to your connection, the records of donations, invoices and redeem codes, or the record of the
           messages we sent you. To have them deleted, write to either address above and we will delete them.
+        </Item>
+        <Item title="Backups">
+          A copy of the database is taken every day and kept in our private storage for {BACKUP_DAYS} days, and
+          Cloudflare&apos;s own database restore points reach back {TIME_TRAVEL_DAYS} days. A backup taken before you
+          disconnect still holds your encrypted Zotero key and the records described above as they were then, and a
+          restore from either the daily copy or a restore point can bring back a record deleted after it was taken,
+          until the copy or point expires.
         </Item>
       </>
     ),

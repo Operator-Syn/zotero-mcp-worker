@@ -22,6 +22,9 @@ export default defineConfig({
           ISSUER: 'https://auth.syn-forge.com',
           GOOGLE_CLIENT_ID: 'test-client.apps.googleusercontent.com',
           GOOGLE_CLIENT_SECRET: 'test-client-secret',
+          // Placeholders, like the Google pair: Mailjet is never called, each test stubs `fetch`.
+          MAILJET_API_KEY: 'test-mailjet-key',
+          MAILJET_SECRET_KEY: 'test-mailjet-secret',
         },
       },
     }),

@@ -55,7 +55,7 @@ function isPositiveInteger(value: unknown): value is number {
 }
 
 export const receipt = {
-  /** A fact about the customer's own payment. See `docs/15-email.md`. */
+  /** A fact about the customer's own payment. See `docs/08-mail.md`. */
   class: 'service' as const,
   /** Every var the message reads. */
   vars: ['amount', 'currency', 'invoiceId', 'endsOn', 'dailyCap', 'rateBurst', 'rateRefillPerSecond'] as const,

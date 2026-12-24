@@ -13,6 +13,7 @@ const MCP = PRODUCTION_ORIGINS.mcp;
 const SIGN_IN = signInUrl(PRODUCTION_ORIGINS);
 
 interface Row {
+  rail: 'PayPal';
   invoiceId: string;
   amount: string;
   currency: string;
@@ -24,6 +25,7 @@ interface Row {
 
 function row(overrides: Partial<Row> = {}): Row {
   return {
+    rail: 'PayPal',
     invoiceId: 'INV-1',
     amount: '10.00',
     currency: 'USD',

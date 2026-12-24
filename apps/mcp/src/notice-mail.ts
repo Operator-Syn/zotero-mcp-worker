@@ -4,7 +4,7 @@
  *
  * The in-product sentence is unconditional and has already been appended by the
  * time this runs; this module only decides whether a spoken notice earns a mail
- * as well, and sends it. The rule is a table, in `docs/15-email.md`: 50, 75 and
+ * as well, and sends it. The rule is a table, in `packages/core/docs/08-mail.md`: 50, 75 and
  * 90% and the week and three-day boost windows stay in the tool result, and
  * everything that is not a wall or a deadline returns here without a read or a
  * send.
@@ -21,9 +21,16 @@
  * same threshold twice in a cycle is a duplicate with no fetch.
  */
 
-import { BOOST_NOTICE_WINDOWS, type SpokenNotice, USAGE_NOTICE_SPENT, utcDate } from '@zmcp/core';
-import { isMailAddress, type MailResult, sendMail } from './mail';
-import { longDate } from './mail-templates/policy-updated';
+import {
+  BOOST_NOTICE_WINDOWS,
+  isMailAddress,
+  longDate,
+  type MailResult,
+  type SpokenNotice,
+  sendMail,
+  USAGE_NOTICE_SPENT,
+  utcDate,
+} from '@zmcp/core';
 
 /** The last day of a boost: the smallest window, the one nearest its end. */
 const BOOST_LAST_DAY = Math.min(...BOOST_NOTICE_WINDOWS);

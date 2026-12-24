@@ -57,7 +57,7 @@ function shownLabel(label: string): string {
 }
 
 export const tokenCreated = {
-  /** A message the recipient's own action caused. See `docs/15-email.md`. */
+  /** A message the recipient's own action caused. See `docs/08-mail.md`. */
   class: 'service' as const,
   /** Every var the message reads. A var outside this list is a programming error. */
   vars: ['label'] as const,

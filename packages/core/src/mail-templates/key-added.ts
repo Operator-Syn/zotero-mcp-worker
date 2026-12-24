@@ -26,7 +26,7 @@ export interface KeyAddedVars {
 }
 
 export const keyAdded = {
-  /** A message the recipient's own action caused. See `docs/15-email.md`. */
+  /** A message the recipient's own action caused. See `docs/08-mail.md`. */
   class: 'service' as const,
   /** Every var the message reads. A var outside this list is a programming error. */
   vars: ['endpoint'] as const,
@@ -38,13 +38,13 @@ export const keyAdded = {
     return compose(
       'Your Zotero key is connected to Eisora',
       [
-        `All set — your Zotero key is connected, so your assistant can reach your library now. It can search it, read the records and notes, and fetch the PDFs attached to them.`,
+        'Your Zotero key is connected to Eisora, so your assistant can reach your library.',
         `Eisora stores the key encrypted. When you ask for a PDF, a copy of the file is kept and deleted after ${retentionDays()}.`,
         {
           text: 'If this was not you, choose "Disconnect Zotero key" in the dashboard. That deletes the key and the copies of your files Eisora stored — and the key itself stays valid at zotero.org until you delete it there.',
           marked: true,
         },
-        "One step left: add this address as a connector in your assistant's settings, and sign in when it asks.",
+        'If your assistant does not have it yet, add this address as a connector in its settings, and sign in when it asks.',
       ],
       vars.endpoint,
     );

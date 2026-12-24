@@ -27,7 +27,7 @@ export interface AllowanceSpentVars {
 }
 
 export const allowanceSpent = {
-  /** A fact about the customer's own account, caused by their own use. See `docs/15-email.md`. */
+  /** A fact about the customer's own account, caused by their own use. See `docs/08-mail.md`. */
   class: 'service' as const,
   /** Every var the message reads. */
   vars: ['resetAt'] as const,

@@ -1,8 +1,10 @@
 import { env, SELF } from 'cloudflare:test';
+import { MAILJET_SEND_URL, RETENTION_DAYS } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
 import migration0009 from '../../../packages/core/migrations/0009_connect_sessions.sql?raw';
+import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
 import { decodeBase64url, encodeBase64url } from '../src/base64url';
 import AuthWorker from '../src/index';
 import {
@@ -56,8 +58,28 @@ function statements(sql: string): string[] {
     .filter((statement) => statement.length > 0);
 }
 
+/** What the mailer was asked to send, one parsed message per provider call. */
+const mailjetMessages: { To: { Email: string }[]; Subject: string; TextPart: string; HTMLPart: string }[] = [];
+const MAILJET_SUCCESS =
+  '{"Messages":[{"Status":"success","To":[{"Email":"reader@example.com","MessageID":1,"MessageUUID":"u"}]}]}';
+
+async function welcomeRows(): Promise<
+  { tenant_id: string; template: string; idempotency_key: string; status: string }[]
+> {
+  return (
+    await db.prepare('SELECT tenant_id, template, idempotency_key, status FROM email_log ORDER BY id').all<{
+      tenant_id: string;
+      template: string;
+      idempotency_key: string;
+      status: string;
+    }>()
+  ).results;
+}
+
 async function resetSchema(): Promise<void> {
+  mailjetMessages.length = 0;
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS email_log'),
     db.prepare('DROP TABLE IF EXISTS connect_sessions'),
     db.prepare('DROP TABLE IF EXISTS connect_states'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
@@ -68,6 +90,7 @@ async function resetSchema(): Promise<void> {
   await db.batch(statements(migration0001).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0004).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0009).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0021).map((statement) => db.prepare(statement)));
 }
 
 async function accountCount(): Promise<number> {
@@ -109,9 +132,14 @@ async function googleIdToken(nonce: string): Promise<string> {
 function stubFetch(): void {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
 
+      if (url === MAILJET_SEND_URL) {
+        const body = JSON.parse(String(init?.body)) as { Messages: (typeof mailjetMessages)[number][] };
+        mailjetMessages.push(...body.Messages);
+        return new Response(MAILJET_SUCCESS);
+      }
       if (url === 'https://oauth2.googleapis.com/token') {
         expect(nonceForToken).not.toBe('');
         return jsonResponse({
@@ -533,6 +561,48 @@ describe('connect sign-in', () => {
     expect(cookie.startsWith('connect_session=')).toBe(true);
     await expect(accountCount()).resolves.toBe(1);
     await expect(worker.validateConnectSession(sessionId)).resolves.toEqual({ accountId });
+  });
+
+  it('sends the welcome at the first sign-in, before any key exists, and a returning sign-in sends nothing (issue #249)', async () => {
+    const { accountId } = await signIn();
+
+    expect(mailjetMessages).toHaveLength(1);
+    expect(mailjetMessages[0]?.To).toEqual([{ Email: 'reader@example.com' }]);
+    expect(mailjetMessages[0]?.Subject).toBe('Welcome to Eisora');
+    for (const part of [mailjetMessages[0]?.TextPart, mailjetMessages[0]?.HTMLPart]) {
+      expect(part).toContain('https://zotero-mcp.syn-forge.com/mcp');
+      expect(part).toContain(`${RETENTION_DAYS} days`);
+    }
+    const key = await db.prepare('SELECT COUNT(*) AS count FROM zotero_credentials').first<{ count: number }>();
+    expect(key?.count).toBe(0);
+    const claim = { tenant_id: `account:${accountId}`, template: 'welcome', idempotency_key: `welcome:${accountId}` };
+    expect(await welcomeRows()).toEqual([{ ...claim, status: 'sent' }]);
+
+    await signIn();
+    await signIn();
+    expect(mailjetMessages).toHaveLength(1);
+    expect(await welcomeRows()).toEqual([{ ...claim, status: 'sent' }]);
+  });
+
+  it('still signs the person in when Mailjet is down, and spends the key rather than retrying', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const google = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
+      if (url === MAILJET_SEND_URL) return new Response('unavailable', { status: 503 });
+      return google(input, init);
+    });
+
+    const { accountId, destination } = await signIn();
+    expect(destination).toBe(DASHBOARD_CONNECT);
+    expect((await welcomeRows()).map((row) => row.status)).toEqual(['failed']);
+
+    stubFetch();
+    await signIn();
+    expect(mailjetMessages).toHaveLength(0);
+    expect(await welcomeRows()).toHaveLength(1);
+    expect(accountId).toBeGreaterThan(0);
+    consoleError.mockRestore();
   });
 
   it('refuses a replayed state and writes nothing the second time', async () => {

@@ -32,7 +32,7 @@ interface Env {
   PAYPAL_CLIENT_SECRET: string;
   PAYPAL_WEBHOOK_ID: string;
   /**
-   * The Mailjet API key and secret `src/mail.ts` builds its Basic header from.
+   * The Mailjet API key and secret `@zmcp/core`'s mailer builds its Basic header from.
    * REQUIRED: a mail is sent on every key added or removed, so a deployment
    * without them must refuse to deploy (`secrets.required` in `wrangler.jsonc`)
    * rather than quietly send nothing. Set with `wrangler secret put
