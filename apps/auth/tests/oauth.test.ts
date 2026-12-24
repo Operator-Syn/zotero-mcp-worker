@@ -3,7 +3,13 @@ import { MAILJET_SEND_URL, RETENTION_DAYS } from '@zmcp/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
+import migration0007 from '../../../packages/core/migrations/0007_audit_events.sql?raw';
+import migration0008 from '../../../packages/core/migrations/0008_donations.sql?raw';
+import migration0009 from '../../../packages/core/migrations/0009_connect_sessions.sql?raw';
+import migration0012 from '../../../packages/core/migrations/0012_audit_credential_rotated.sql?raw';
+import migration0017 from '../../../packages/core/migrations/0017_audit_suspension.sql?raw';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
+import migration0028 from '../../../packages/core/migrations/0028_account_deletion.sql?raw';
 import { encodeBase64url } from '../src/base64url';
 import { consentContentSecurityPolicy, formActionSource } from '../src/consent';
 import { signValue } from '../src/state';
@@ -72,6 +78,10 @@ async function resetSchema(): Promise<void> {
   mailjetMessages.length = 0;
   await db.batch([
     db.prepare('DROP TABLE IF EXISTS email_log'),
+    db.prepare('DROP TABLE IF EXISTS connect_sessions'),
+    db.prepare('DROP TABLE IF EXISTS connect_states'),
+    db.prepare('DROP TABLE IF EXISTS audit_events'),
+    db.prepare('DROP TABLE IF EXISTS donation_events'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
     db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
     db.prepare('DROP TABLE IF EXISTS tenants'),
@@ -79,7 +89,13 @@ async function resetSchema(): Promise<void> {
   ]);
   await db.batch(statements(migration0001).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0004).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0007).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0008).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0012).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0017).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0009).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0021).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0028).map((statement) => db.prepare(statement)));
 }
 
 async function accountCount(): Promise<number> {
@@ -662,6 +678,36 @@ describe('authorization server', () => {
     expect(response.status).toBe(400);
     expect(await response.text()).toMatch(/already used or has expired/i);
     await expect(grantCount()).resolves.toBe(0);
+  });
+
+  it('case 30: a pending-deletion account is refused at the Google callback and at consent with access_denied', async () => {
+    const first = await completeFlow();
+    const now = Date.now();
+    await db
+      .prepare('UPDATE accounts SET deletion_requested_at = ?, deletion_scheduled_for = ? WHERE id = ?')
+      .bind(now, now + 7 * 24 * 60 * 60 * 1000, first.account.id)
+      .run();
+
+    // The Google callback refuses before consent: redirect back to the client with access_denied.
+    const clientId = await registerClient();
+    const authorize = await SELF.fetch(authorizeUrl(clientId), { redirect: 'manual' });
+    const { nonce, state } = startOfFlow(authorize.headers.get('location'));
+    await stubGoogle({ nonce });
+    const callback = await SELF.fetch(callbackUrl('test-code', state), { redirect: 'manual' });
+    expect(callback.status).toBe(302);
+    const refused = new URL(callback.headers.get('location') ?? '');
+    expect(refused.origin).toBe('https://client.example');
+    expect(refused.searchParams.get('error')).toBe('access_denied');
+    expect(refused.searchParams.get('error_description')).toMatch(/scheduled for deletion/i);
+
+    // A consent value for the same pending account is refused at completion too, and issues no second grant.
+    const pending = await signedConsent(clientId, { accountId: first.account.id });
+    const consent = await postConsent(pending, 'approve');
+    expect(consent.status).toBe(302);
+    const consentRefused = new URL(consent.headers.get('location') ?? '');
+    expect(consentRefused.searchParams.get('error')).toBe('access_denied');
+    expect(consentRefused.searchParams.get('error_description')).toMatch(/scheduled for deletion/i);
+    await expect(grantCount()).resolves.toBe(1);
   });
 
   it('case 24: an unreachable token endpoint is refused, not a 500', async () => {
