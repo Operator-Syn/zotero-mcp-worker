@@ -14,8 +14,9 @@ try {
     ignoreHttpStatusErrors: true,
   });
 } catch (error) {
-  console.error(`forward to the Worker failed: ${error?.message ?? error}`);
-  return [{ json: { status: 0, body: null, delivery } }];
+  const message = String(error?.message ?? error).slice(0, 500);
+  console.error(`forward to the Worker failed: ${message}`);
+  return [{ json: { status: 0, body: null, delivery, forwardError: message } }];
 }
 let body = response.body ?? null;
 if (typeof body === 'string') {
