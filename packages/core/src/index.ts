@@ -18,6 +18,7 @@ export * from './donation-codes';
 export * from './donations';
 export * from './email-log';
 export * from './filelinks';
+export * from './kofi-donations';
 export * from './notices';
 export * from './reach';
 export * from './tenants';
