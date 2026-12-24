@@ -84,7 +84,10 @@ jobs:
           echo "issues: ${ISSUES:-none}"
           [ -n "$ISSUES" ] || exit 0
 
-          gh project item-list 1 --owner "${REPO%%/*}" --format json --limit 200 \
+          # The whole board, not the first 200: the Eisora board holds 219 items, so a limit of 200
+          # made every card past it invisible (a re-add, and a move that did not stick — #286).
+          # The CLI pages internally up to the limit, so this is a handful of reads.
+          gh project item-list 1 --owner "${REPO%%/*}" --format json --limit 2000 \
             --jq '.items[] | "\(.content.number // "") \(.id) \(.status // "")"' > items.txt
 
           # An issue nobody added to the board has no card, and a loop over the cards would skip it
