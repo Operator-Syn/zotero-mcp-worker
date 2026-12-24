@@ -1,9 +1,10 @@
 # apps/n8n
 
 The n8n stack behind Eisora's Ko-fi email. Ko-fi's webhook lands here; the workflow forwards each
-delivery to the MCP Worker so the payment is recorded, and emails the donor a claim notice through
-Gmail when the Worker says the delivery created a new qualifying donation (`created: true`,
-`outcome: 'pending'`). The donor then claims the boost on the dashboard, and no code is minted.
+delivery to the MCP Worker so the payment is recorded, fetches the redeem code the Worker derived for
+that payment, and emails the donor a claim notice through Gmail when the Worker says the delivery
+created a new qualifying donation (`created: true`, `outcome: 'pending'`). The donor can enter the
+code or claim the boost by email on the dashboard.
 
 - `workflows/kofi-010-donation-email/` — the one workflow, and its README.
 - `compose.yaml` — n8n (queue mode), PostgreSQL 18, Redis and a worker, on loopback port 5690.
