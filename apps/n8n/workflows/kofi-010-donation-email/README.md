@@ -161,9 +161,8 @@ and `EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false`; this workflow's `settings` s
 them or whose Log node reads `verification_token`, `from_name` or a bare `code`. A normal run leaves
 no `execution_data` or `execution_entity` row. Diagnostics live in `workflow_log`, which stores only
 `codeStatus`/`codeError`, `emailPresent` and other safe facts — never the code, token or donor's
-address. A host that ran an earlier revision can still hold old execution rows for
-`EXECUTIONS_MAX_AGE_HOURS`; purge them once after deploying this revision (command in
-`docs/operations/01-deployment.md`).
+address. A host that ran an earlier revision can still hold old execution rows; purge them once
+after deploying this revision (command in `docs/operations/01-deployment.md`).
 
 ## Running it
 
