@@ -13,6 +13,7 @@ import { useRefetchOnFocus } from '~/lib/useRefetchOnFocus';
 import { Colophon } from './Colophon';
 import { Masthead } from './Masthead';
 import { SquiggleMark } from './marks';
+import { RedeemCode } from './RedeemCode';
 import { Sheet } from './Sheet';
 
 /** What the query holds: the rows known so far, newest first, and the cursor for the page after the oldest of them. */
@@ -213,7 +214,16 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
                 {view.message}
               </p>
             )}
-            {view.phase === 'listed' && <Statement view={view} onOlder={older} />}
+            {view.phase === 'listed' && (
+              <>
+                <RedeemCode
+                  api={api}
+                  onRedeemed={() => void client.refetchQueries({ queryKey: QUERY_KEY })}
+                  onSignedOut={(message) => client.setQueryData<Statement>(QUERY_KEY, { kind: 'signed-out', message })}
+                />
+                <Statement view={view} onOlder={older} />
+              </>
+            )}
           </div>
         </Sheet>
         <p className="mt-6 text-[1rem]">
