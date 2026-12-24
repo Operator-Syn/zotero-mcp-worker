@@ -9,6 +9,7 @@ import { Colophon } from '~/components/Submit';
 import { TermsOfService } from '~/components/TermsOfService';
 import {
   BACKUP_DAYS,
+  CONTACT_EMAILS,
   COOKIES,
   FILE_COPY_DAYS,
   GOVERNING_LAW,
@@ -460,6 +461,9 @@ describe('both pages', () => {
     const footer = renderToStaticMarkup(<Colophon />);
     expect(footer).toContain('href="/privacy"');
     expect(footer).toContain('href="/terms"');
+    expect(footer).toContain(`href="mailto:${CONTACT_EMAILS[0]}"`);
+    expect(footer).toContain('Email support:');
+    expect(footer).toContain(`aria-label="Email support at ${CONTACT_EMAILS[0]}"`);
   });
 
   it('name the operator and the contact the same way', () => {
