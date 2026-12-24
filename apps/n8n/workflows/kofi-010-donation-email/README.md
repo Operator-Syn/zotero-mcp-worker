@@ -213,8 +213,8 @@ them, uses n8n static data, or whose Log node reads `verification_token`, `from_
 `workflow_log`, which stores only `codeStatus`/`codeError`, `emailPresent` and other safe facts —
 never the code, token or donor's address. The Worker's email state columns hold only the status,
 attempt count and timestamps, never the address, code or token. A host that ran an earlier revision
-can still hold old execution rows for `EXECUTIONS_MAX_AGE_HOURS`; purge them once after deploying
-this revision (command in `docs/operations/01-deployment.md`).
+can still hold old execution rows; purge them once after deploying this revision (command in
+`docs/operations/01-deployment.md`).
 
 ## Running it
 

@@ -122,9 +122,9 @@ every new workflow follows this before its first import:
 
 ## Workflow configuration belongs to the workflow
 
-The root `.env` configures the **stack**: images, ports, secrets, timezone, worker concurrency. A
+The root `.env` configures the **stack**: images, ports, secrets, timezone. A
 workflow's own settings live next to it and reach the container through Compose's `env_file`,
-declared once as an anchor and shared by both executing services. Name variables
+declared once as an anchor and applied to the n8n service. Name variables
 `<CATEGORY>_<NNN>_<SETTING>`: all injected files share one container namespace. A workflow's own
 `.env` is gitignored and may carry a shared secret such as `KOFI_010_CODE_TOKEN`; only its
 `.env.example` with a placeholder is tracked.
