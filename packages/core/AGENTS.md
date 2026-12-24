@@ -12,6 +12,8 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 - `src/admissions.ts` — the record of who is in the beta: prepared statements for `tenant_admissions`, no clock, no `env` (issue #30, opened to everyone 2026-12-21).
 - `src/donations.ts` — the D1 idempotency record for PayPal deliveries and the invoice arithmetic that decides a fully paid grant.
 - `src/email-log.ts` — the send log: `EmailLogRepository.claim` is the one `ON CONFLICT DO NOTHING` insert that decides which attempt may send, and a row holds identifiers and an outcome, never a message (issue #134).
+- `src/mail.ts` and `src/mail-templates/` — the one mailer (`sendMail`, the Mailjet transport, the closed template registry, `MAIL_FROM`, `MAILJET_SEND_URL`) and the copy, one file per message. **It is the only place in the repository that names Mailjet's address**; the secrets arrive as the `MailEnv` argument and nothing here reads `env`. `welcome` is claimed per account before any tenant exists, as `('account:<id>', 'welcome', 'welcome:<id>')`. `docs/08-mail.md` owns the rules, `tests/mail.test.ts` and `tests/welcome.test.ts` hold them.
+- `src/retention.ts` — `RETENTION_DAYS`, the retention promise stated once; `apps/mcp/src/retention.ts` re-exports it and the mail copy words it.
 - `src/accounts.ts` — the sign-in upsert: one account per `(issuer, subject)`, email refreshed on each sign-in.
 - `src/reach.ts` — selector → library resolution against a key's reachable set.
 - `src/dashboard.ts` — the one allow-list of dashboard origins: which `return` URL sign-in may follow and which origin the Connect JSON answers CORS for. Exact strings keyed on the issuer, never a pattern or a wildcard; both Workers call it so the decision cannot drift.
