@@ -182,6 +182,24 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('PayPal emails the invoice to that address');
   });
 
+  it('says what a donation record and a redeem code keep, as the schema does (#154)', () => {
+    const codes = read('packages/core/migrations/0022_donation_codes.sql');
+    for (const column of ['code_hash', 'amount', 'created_at', 'redeemed_at', 'redeemed_tenant_id']) {
+      expect(codes).toContain(column);
+    }
+    // The invoice statuses the page names are the CHECK list the schema enforces.
+    expect(read('packages/core/migrations/0018_donation_invoices_currency_and_state.sql')).toContain(
+      "status IN ('pending', 'paid', 'reversed', 'cancelled')",
+    );
+    expect(privacy).toContain('whether it was paid, reversed or cancelled');
+    expect(privacy).toContain('a one-way hash of the code');
+    expect(privacy).toContain('when and which connection spent it');
+    expect(privacy).toContain('the code itself is not kept');
+    // The audit row's event_id is PayPal's and NULL for a code; the actor is the account that spent it.
+    expect(privacy).toContain("PayPal's event identifier when PayPal handled the payment");
+    expect(privacy).toContain('the account that spent it when a donation was spent as a redeem code');
+  });
+
   it('says what is sent to the mailer, which is what the request payload carries (#134)', () => {
     const mail = read('apps/mcp/src/mail.ts');
     expect(mail).toContain("'https://api.mailjet.com/v3.1/send'");
@@ -280,6 +298,11 @@ describe('the terms promise only what the product does', () => {
     expect(terms).toMatch(/not a payment for the service/i);
     expect(terms).toMatch(/not refundable/i);
     expect(terms).toMatch(/does not change who is allowed to connect/i);
+    // A code's boost runs from the day it is spent, which is the instant the redeem route passes.
+    expect(read('apps/mcp/src/connect.ts')).toContain('redeem(codeHash, tenant.id, accountId, Date.now())');
+    expect(terms).toContain('or from the day a redeem code is spent');
+    expect(terms).toContain('A redeem code can be spent once.');
+    expect(terms).toContain('Ko-fi handles a payment made through its site under its own');
     // A refund is recorded and the boost it paid for is not cut short.
     expect(read('apps/mcp/src/donations.ts')).toMatch(/donation_refunded/);
     expect(read('apps/mcp/docs/12-donations.md')).toMatch(/a refund is recorded and never\s+shortens it/i);
@@ -391,6 +414,8 @@ describe('the sentences a mutation once changed without a test noticing', () => 
     ['privacy', 'disconnect deletes the key', 'It deletes your stored Zotero key'],
     ['privacy', 'there is a disconnect button', 'has a disconnect button'],
     ['privacy', 'a usage count exists and holds no content', 'a running total of the requests made that day'],
+    ['privacy', 'a redeem code is stored only as a hash', 'a one-way hash of the code'],
+    ['terms', 'a redeem code is spent once', 'A redeem code can be spent once.'],
     ['terms', 'the trash is reversible', 'the trash can be undone'],
     ['terms', 'the service is not open to everyone', 'not open to everyone yet'],
   ];
