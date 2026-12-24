@@ -603,17 +603,30 @@ export const SQL = {
     RETURNING boost_until
   `,
   /**
-   * `recordBoost`, only while a donation code is still spendable (issue #154): `?1` tenant, `?2` now,
-   * `?3` the duration, `?4` the code's hash. The arithmetic is `BOOST_EXTENSION`, the same text
-   * `recordBoost` uses, so there is one formula and one duration. The condition is what keeps a spent or
-   * unknown code from extending a boost when this rides in a batch with the spend; it must run BEFORE
-   * the statement that spends the code (see `DonationCodeRepository.redeem`).
+   * `recordBoost`, only while a donation code is still spendable (issue #154), including a code linked to a
+   * Ko-fi payment whose payment must still be claimable: `?1` tenant, `?2` now, `?3` the duration, `?4` the
+   * code's hash. The arithmetic is `BOOST_EXTENSION`, the same text `recordBoost` uses, so there is one
+   * formula and one duration. The condition is what keeps a spent or unknown code, or a linked code whose
+   * Ko-fi payment was already claimed, from extending a boost when this rides in a batch with the spend;
+   * it must run BEFORE the statement that spends the code (see `DonationCodeRepository.redeem`). A code
+   * with no `kofi_transaction_id` (operator-issued) passes the link half of the predicate unchanged.
    */
   recordBoostForCode: `
     UPDATE tenants
     SET boost_until = ${BOOST_EXTENSION}
     WHERE id = ?1
-      AND EXISTS (SELECT 1 FROM donation_codes WHERE code_hash = ?4 AND redeemed_at IS NULL)
+      AND EXISTS (
+        SELECT 1 FROM donation_codes c
+        WHERE c.code_hash = ?4 AND c.redeemed_at IS NULL
+          AND (
+            c.kofi_transaction_id IS NULL
+            OR EXISTS (
+              SELECT 1 FROM kofi_donations k
+              WHERE k.kofi_transaction_id = c.kofi_transaction_id
+                AND k.outcome = ?5 AND k.claimed_at IS NULL
+            )
+          )
+      )
     RETURNING boost_until
   `,
   /**
@@ -862,7 +875,9 @@ export class TenantsRepository {
    * `boost_until` through `RETURNING` and nothing at all when the code was not spendable.
    */
   boostForCodeStatement(tenantId: string, now: Date, codeHash: string): D1PreparedStatement {
-    return this.db.prepare(SQL.recordBoostForCode).bind(tenantId, now.getTime(), BOOST_DURATION_MS, codeHash);
+    return this.db
+      .prepare(SQL.recordBoostForCode)
+      .bind(tenantId, now.getTime(), BOOST_DURATION_MS, codeHash, 'pending');
   }
 
   /**
