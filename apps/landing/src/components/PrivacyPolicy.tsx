@@ -29,12 +29,11 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           We send a message each time a Zotero key is connected or removed, and each time an access token is created or
           revoked. When a key is connected it says what the assistant can now do, what is stored and how to disconnect;
           when one is removed it says what was deleted and how to connect again. A message about a token names the label
-          you gave it and never the token itself. We also send a receipt when a donation is paid, a notice when the
-          day&apos;s allowance is spent or a boost is ending, and a notice when this policy or the terms change.
-          Messages about your account go through Mailjet, which receives your email address to deliver them and nothing
-          else. A redeem code bought through Ko-fi is sent the same way, to the address the supporter shared with Ko-fi.
-          We keep a record of each message we send: which message, which address, what Mailjet answered and when, so the
-          same message can never be sent twice.
+          you gave it and never the token itself. We also send a receipt when a donation made from the dashboard is
+          paid, a notice when the day&apos;s allowance is spent or a boost is ending, and a notice when this policy or
+          the terms change. Messages about your account go through Mailjet, which receives your email address to deliver
+          them and nothing else. We keep a record of each message we send: which message, which address, what Mailjet
+          answered and when, so the same message can never be sent twice.
         </Item>
         <Item title="Your Zotero key">
           You paste in a Zotero API key so the service can reach your library, and we keep it encrypted with
@@ -85,20 +84,23 @@ const SECTIONS: readonly LegalSectionSpec[] = [
         <Item title="A record of what happened to your connection">
           For each connection we keep a short log of the changes made to it: that a key was connected or disconnected,
           which account did it and when, including whether a donation was received or refunded. A donation record keeps
-          its amount and when it arrived, PayPal&apos;s event identifier when PayPal handled the payment, and the
-          account that spent it when a donation was spent as a redeem code. It names the kind of change and never what
-          was in your library, so no title, note, search or file is ever written into it. It is kept after you
-          disconnect, and we delete it when you ask us to delete your account record.
+          its amount and when it arrived, was spent or was claimed, PayPal&apos;s event identifier when PayPal handled
+          the payment, and the account that spent a redeem code or claimed a Ko-fi donation. It names the kind of change
+          and never what was in your library, so no title, note, search or file is ever written into it. It is kept
+          after you disconnect, and we delete it when you ask us to delete your account record.
         </Item>
         <Item title="Donations and redeem codes">
-          A donation is recorded with its amount, its currency and when it arrived. A donation paid through PayPal also
-          keeps the invoice we sent, whether it was paid, reversed or cancelled, and PayPal&apos;s identifiers for the
-          invoice and the payment. A donation paid another way and turned into a redeem code keeps a one-way hash of the
-          code, its amount, when it was issued and, once it is spent, when and which connection spent it; the code
-          itself is not kept. A donation made through Ko-fi keeps the payment&apos;s own reference, its amount and
-          currency, when it arrived and what we did with it, with the supporter&apos;s display name and, if they chose
-          to share it, their email address, so the code can be sent. Donation records are kept after you disconnect, and
-          we delete what names you when you ask us to delete your account record.
+          A donation paid through PayPal or Ko-fi is recorded with its amount, its currency and when it arrived. A
+          donation paid through PayPal also keeps the invoice we sent, whether it was paid, reversed or cancelled, and
+          PayPal&apos;s identifiers for the invoice and the event. A donation paid another way and turned into a redeem
+          code keeps a one-way hash of the code, its amount, when it was issued and, once it is spent, when and which
+          connection spent it; the code itself is not kept. A donation made through Ko-fi keeps the payment&apos;s own
+          reference, its amount and currency, when it arrived and what we did with it, with the supporter&apos;s display
+          name and, if they chose to share it, their email address, so the donation can be linked to your account when
+          you sign in with that address or enter it on the dashboard; once it is linked, we also keep when it was linked
+          and which connection it added the time to. Donation records are kept after you disconnect, and we delete what
+          names you when you ask us to delete your account record, or when you write to us about a Ko-fi payment made
+          without an account.
         </Item>
         <Item title="Your assistant and what you let it do">
           So that we recognise your assistant when it returns, we keep what it told us about itself: its name, its
