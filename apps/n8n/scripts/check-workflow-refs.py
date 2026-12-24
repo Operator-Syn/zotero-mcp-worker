@@ -33,7 +33,7 @@ OUTPUTS = {
     "n8n-nodes-base.extractFromFile": 1,
     "n8n-nodes-base.postgres": 1,
     "n8n-nodes-base.httpRequest": 1,
-    "n8n-nodes-base.gmail": 1,
+    "n8n-nodes-base.gmail": 2,
     "n8n-nodes-base.webhook": 1,
     "n8n-nodes-base.scheduleTrigger": 1,
     "n8n-nodes-base.executeWorkflowTrigger": 1,

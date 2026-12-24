@@ -77,7 +77,7 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        660,
+        880,
         -160
       ]
     },
@@ -140,7 +140,7 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        1100,
+        1320,
         -120
       ]
     },
@@ -196,7 +196,7 @@
       "typeVersion": 2,
       "position": [
         1320,
-        -160
+        -40
       ]
     },
     {
@@ -213,7 +213,7 @@
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.2,
       "position": [
-        1320,
+        1540,
         -40
       ],
       "credentials": {
@@ -222,7 +222,7 @@
           "name": "Eisora Gmail"
         }
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
@@ -235,9 +235,134 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        1540,
+        1980,
         60
       ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "@file:sql/workflow-log-insert.sql",
+        "options": {
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'parse', 'warn', null, null, 'malformed_body', { reason: $json.malformedReason ?? 'unknown' }, $json.malformedReason ?? 'malformed_body' ] }}"
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000010",
+      "name": "Log Malformed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        660,
+        -160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ON_IMPORT",
+          "name": "Eisora Log DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "@file:sql/workflow-log-insert.sql",
+        "options": {
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'forward', 'error', $json.delivery?.kofiTransactionId ?? null, $json.delivery?.messageId ?? null, $json.status === 0 ? 'worker_unreachable' : 'worker_http_' + $json.status, { status: $json.status ?? null, workerBody: $json.body ?? null, forwardError: $json.forwardError ?? null, amount: $json.delivery?.amount ?? null }, $json.status === 0 ? ($json.forwardError ?? 'worker unreachable') : ('HTTP ' + $json.status + (typeof $json.body === 'object' && $json.body !== null && $json.body.error ? ' ' + $json.body.error : (typeof $json.body === 'string' ? ' ' + $json.body.slice(0, 200) : ''))) ] }}"
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000011",
+      "name": "Log Worker Failure",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1100,
+        -120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ON_IMPORT",
+          "name": "Eisora Log DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "@file:sql/workflow-log-insert.sql",
+        "options": {
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'decision', 'info', $json.delivery?.kofiTransactionId ?? null, $json.delivery?.messageId ?? null, ($json.body?.outcome === 'pending' && $json.body?.created !== true) ? 'pending_replay' : ($json.body?.outcome ?? 'unknown'), { workerStatus: $json.status ?? null, created: $json.body?.created ?? null, received: $json.body?.received ?? null, amount: $json.delivery?.amount ?? null, emailPresent: Boolean($json.delivery?.email) }, null ] }}"
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000012",
+      "name": "Log Skipped",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1320,
+        60
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ON_IMPORT",
+          "name": "Eisora Log DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "@file:sql/workflow-log-insert.sql",
+        "options": {
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', $('Fetch Donation Code').first().json.codeStatus === 'ok' ? 'info' : 'warn', $('Fetch Donation Code').first().json.delivery?.kofiTransactionId ?? null, $('Fetch Donation Code').first().json.delivery?.messageId ?? null, $('Fetch Donation Code').first().json.codeStatus === 'ok' ? 'email_sent' : 'email_sent_without_code', { gmailId: $json.id ?? null, gmailThreadId: $json.threadId ?? null, codeStatus: $('Fetch Donation Code').first().json.codeStatus ?? null, codeError: $('Fetch Donation Code').first().json.codeError ?? null, codeAttempts: $('Fetch Donation Code').first().json.attempts ?? null, amount: $('Fetch Donation Code').first().json.delivery?.amount ?? null }, $('Fetch Donation Code').first().json.codeError ?? null ] }}"
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000013",
+      "name": "Log Email Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1760,
+        -60
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ON_IMPORT",
+          "name": "Eisora Log DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "@file:sql/workflow-log-insert.sql",
+        "options": {
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', 'error', $('Fetch Donation Code').first().json.delivery?.kofiTransactionId ?? null, $('Fetch Donation Code').first().json.delivery?.messageId ?? null, 'email_failed', { codeStatus: $('Fetch Donation Code').first().json.codeStatus ?? null, codeError: $('Fetch Donation Code').first().json.codeError ?? null, amount: $('Fetch Donation Code').first().json.delivery?.amount ?? null, gmailError: $json.error?.description ?? $json.error?.message ?? $json.message ?? $json.description ?? null }, typeof $json.error === 'string' ? $json.error : ($json.error?.message ?? $json.error?.description ?? $json.message ?? $json.description ?? 'gmail send failed') ] }}"
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000014",
+      "name": "Log Email Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1760,
+        40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ON_IMPORT",
+          "name": "Eisora Log DB"
+        }
+      },
+      "onError": "continueRegularOutput"
     }
   ],
   "connections": {
@@ -267,7 +392,7 @@
       "main": [
         [
           {
-            "node": "Respond 400",
+            "node": "Log Malformed",
             "type": "main",
             "index": 0
           }
@@ -275,6 +400,17 @@
         [
           {
             "node": "Forward to Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Malformed": {
+      "main": [
+        [
+          {
+            "node": "Respond 400",
             "type": "main",
             "index": 0
           }
@@ -303,6 +439,17 @@
         ],
         [
           {
+            "node": "Log Worker Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Worker Failure": {
+      "main": [
+        [
+          {
             "node": "Respond Retry",
             "type": "main",
             "index": 0
@@ -319,6 +466,17 @@
             "index": 0
           }
         ],
+        [
+          {
+            "node": "Log Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Skipped": {
+      "main": [
         [
           {
             "node": "Respond OK",
@@ -340,6 +498,35 @@
       ]
     },
     "Send Claim Email": {
+      "main": [
+        [
+          {
+            "node": "Log Email Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Email Sent": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Email Failed": {
       "main": [
         [
           {

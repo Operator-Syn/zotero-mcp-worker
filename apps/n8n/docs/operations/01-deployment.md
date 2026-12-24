@@ -67,14 +67,23 @@ cp workflows/kofi-010-donation-email/.env.example workflows/kofi-010-donation-em
 chmod 600 workflows/kofi-010-donation-email/.env   # then set KOFI_010_CODE_TOKEN
 ```
 
+Create the workflow log table once on the host and create the **`Eisora Log DB`** credential in the
+n8n UI (over NetBird): Credentials → New → Postgres, host `postgres`, port `5432`, database `n8n`,
+user `n8n`, password the stack `.env`'s `POSTGRES_PASSWORD`, SSL disabled. All five `Log …` nodes
+name that credential; import remaps the id by name.
+
+```sh
+docker compose exec -T postgres psql -U n8n -d n8n < infra/postgres/01-workflow-log.sql
+```
+
 ```sh
 ./scripts/workflows.sh check
 ./scripts/workflows.sh import
 ```
 
-Then in the n8n UI (over NetBird), open `kofi-010-donation-email`, confirm the `Send Claim Email`
-node still names `Eisora Gmail`, and publish/activate it. `./scripts/workflows.sh status` must
-read `armed`.
+Then in the n8n UI (over NetBird), open `kofi-010-donation-email`, confirm `Send Claim Email` still
+names `Eisora Gmail` and the `Log …` nodes name `Eisora Log DB`, and publish/activate it.
+`./scripts/workflows.sh status` must read `armed`.
 
 Finally set Ko-fi's webhook URL (`https://ko-fi.com/manage/webhooks`) to:
 
@@ -90,11 +99,22 @@ unchanged and the Worker is the one that checks it.
 
 - Ko-fi's webhook page has a "Send Test" button; the Worker answers `400` for its test body and the
   workflow answers `500` (nothing recorded, nothing emailed) — that is expected.
-- A real tip: the n8n execution log shows the delivery, the Worker's `{received, outcome, created}`,
-  the `Fetch Donation Code` node and the email node. The Worker's `200` is
-  `{received: true, outcome: 'pending', created: true}` for a new qualifying donation; a replay
-  answers `created: false` and sends no email. A code fetch that still fails after its one retry is
-  logged with `console.error` and the email goes out without the code paragraph.
+- A real tip writes a `workflow_log` row per terminal outcome, so the delivery is diagnosable
+  without n8n's execution retention window:
+
+  ```sh
+  docker compose exec -T postgres psql -U n8n -d n8n -c \
+    "SELECT logged_at, stage, level, outcome, kofi_transaction_id, detail, error
+       FROM workflow_log ORDER BY logged_at DESC LIMIT 20;"
+  ```
+
+  A successful email is `stage = 'email', outcome = 'email_sent'` (`email_sent_without_code` with a
+  `warn` level when the code fetch failed after its retry, with `codeError` in `detail`). A replay
+  or an ignored/no-email delivery is `stage = 'decision'` (`pending_replay` or the Worker's
+  `ignored:*`/`no_email`), a malformed body is `stage = 'parse'`, and any Worker non-200 or network
+  failure is `stage = 'forward', level = 'error'` with the status and body in `detail`. A delivery
+  with no row at all died before a terminal node — check the n8n execution while it is still around.
+  Rows never contain the redeem code, a token, or the donor's address.
 - `SELECT kofi_transaction_id, outcome, claimed_at FROM kofi_donations ORDER BY received_at DESC;`
   shows the payment on the remote D1, and
   `SELECT kofi_transaction_id, code_hash, redeemed_at, redeemed_tenant_id FROM donation_codes WHERE kofi_transaction_id IS NOT NULL;`

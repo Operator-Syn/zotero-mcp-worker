@@ -33,12 +33,12 @@ while (attempts < 2 && code === null) {
       try {
         body = JSON.parse(body);
       } catch (error) {
-        lastFailure = error;
+        lastFailure = String(error?.message ?? error).slice(0, 500);
       }
     }
   } catch (error) {
-    lastFailure = error;
-    console.error(`donation code fetch for ${delivery.kofiTransactionId} failed: ${error?.message ?? error}`);
+    lastFailure = String(error?.message ?? error).slice(0, 500);
+    console.error(`donation code fetch for ${delivery.kofiTransactionId} failed: ${lastFailure}`);
     break;
   }
   if (status === 200) {
@@ -56,10 +56,11 @@ while (attempts < 2 && code === null) {
   break;
 }
 
+const codeError = code === null ? String(lastFailure ?? 'unknown').slice(0, 500) : null;
 if (code === null) {
   console.error(
-    `donation code unavailable for ${delivery.kofiTransactionId} (${lastFailure}); sending the claim email without it`,
+    `donation code unavailable for ${delivery.kofiTransactionId} (${codeError}); sending the claim email without it`,
   );
 }
 
-return [{ json: { delivery, code } }];
+return [{ json: { delivery, code, codeStatus: code === null ? 'unavailable' : 'ok', codeError, attempts } }];

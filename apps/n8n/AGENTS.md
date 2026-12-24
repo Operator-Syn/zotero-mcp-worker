@@ -15,9 +15,10 @@ file owns what this stack enforces.
 | path                                 | owns                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | `compose.yaml`, `.env.example`       | self-hosted n8n 2.44.5 in queue mode with PostgreSQL 18, Redis and one worker; loopback port 5690 |
-| `workflows/<category>-<NNN>-<name>/` | one n8n workflow export plus its `code/` files, `.env.example` and `README.md`                    |
+| `workflows/<category>-<NNN>-<name>/` | one n8n workflow export plus its `code/`, `sql/`, `.env.example` and `README.md`                  |
 | `scripts/`                           | workflow import, export, run and status; the `@file:` marker renderer; the four checks            |
 | `infra/nginx/`                       | the reverse-proxy block deployed on node1                                                         |
+| `infra/postgres/`                    | the stack's own tables (`01-workflow-log.sql`) applied once on the host                           |
 | `docs/`                              | automation and operations; index at `docs/README.md`                                              |
 | `tests/`                             | no test runner: `scripts/workflows.sh check` and the Worker's own tests cover the contract        |
 
@@ -48,6 +49,12 @@ file owns what this stack enforces.
 - **Code-node bodies live in `code/*.js`.** `workflow.json` holds `@file:` markers rendered at
   import; the repository's Biome excludes `apps/n8n/workflows` from its repo-wide pass and
   `scripts/check-js-lint.py` lints the bodies wrapped as n8n runs them.
+- **Every workflow owns its logging.** n8n execution storage cannot be relied on (no success data,
+  expiring failures, container-only `console.error`), so every terminal outcome writes a row to the
+  Postgres `workflow_log` table (`infra/postgres/01-workflow-log.sql`) through a Postgres `Log …`
+  node before its `Respond …` node; the credential is `Eisora Log DB`. Rows never carry the redeem
+  code, a token, or the donor's address. `scripts/check-workflow-layout.py` fails a workflow with no
+  log sink or a `Respond to Webhook` node not fed by one.
 - **The Gmail credential is `operator.synaciel@gmail.com`,** the account n8n sends as. Its OAuth
   credential grants Gmail read/modify on that mailbox, so the n8n volume and `N8N_ENCRYPTION_KEY`
   are as sensitive as a mailbox login.

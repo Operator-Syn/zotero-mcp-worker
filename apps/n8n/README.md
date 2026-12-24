@@ -10,6 +10,8 @@ code or claim the boost by email on the dashboard.
 - `compose.yaml` — n8n (queue mode), PostgreSQL 18, Redis and a worker, on loopback port 5690.
 - `infra/nginx/eisora-n8n.conf` — the host's only public door: `POST /webhook/kofi`; the editor,
   REST API and OAuth callback are NetBird-only.
+- `infra/postgres/01-workflow-log.sql` — the `workflow_log` table every workflow writes its terminal
+  outcome to (the stack's durable logging; see `workflows/kofi-010-donation-email/README.md`).
 - `scripts/workflows.sh` — check, import, export, run and status.
 - `docs/operations/01-deployment.md` — the host steps, the Gmail credential, the Ko-fi webhook URL.
 - `AGENTS.md` — the map and the invariants.
