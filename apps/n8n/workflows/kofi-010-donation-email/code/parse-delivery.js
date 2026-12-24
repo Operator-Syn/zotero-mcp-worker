@@ -3,16 +3,16 @@
 // the Worker receives the same fields, and the email's recipient and amount are read here.
 const body = $input.first().json.body;
 const raw = typeof body?.data === 'string' ? body.data : null;
-if (raw === null) return [{ json: { malformed: true } }];
+if (raw === null) return [{ json: { malformed: true, malformedReason: 'missing_data' } }];
 
 let fields;
 try {
   fields = JSON.parse(raw);
 } catch {
-  return [{ json: { malformed: true } }];
+  return [{ json: { malformed: true, malformedReason: 'invalid_json' } }];
 }
 if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) {
-  return [{ json: { malformed: true } }];
+  return [{ json: { malformed: true, malformedReason: 'not_object' } }];
 }
 
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : null);
