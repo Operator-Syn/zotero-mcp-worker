@@ -25,6 +25,8 @@ One directory per workflow:
 workflows/
   kofi-010-donation-email/
     workflow.json     definition (source of truth)
+    code/             Code-node bodies, referenced with @file:
+    sql/              Postgres queries, referenced with @file:
     .env.example      committed template for this workflow's settings
     .env              local values, gitignored
     README.md         purpose, boundary, how to run
@@ -69,6 +71,47 @@ workflows/kofi-010-donation-email/
 line. The reference checker expands markers too, which is how `$('Node Name')` typos inside
 `code/*.js` are still caught before import.
 
+## Every workflow owns its logging (SOP)
+
+n8n's own execution storage is not a diagnostic record: successful runs save no node data
+(`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`), failed runs expire after the retention window, and
+`console.error` only reaches container logs that rotate away. So **every workflow writes its own
+terminal log to the stack's Postgres `workflow_log` table**, and every new workflow follows this
+before its first import:
+
+- **One shared table, one shared credential.** `infra/postgres/01-workflow-log.sql` creates
+  `workflow_log` (applied once per host: `docker compose exec -T postgres psql -U n8n -d n8n <
+  infra/postgres/01-workflow-log.sql`). The n8n credential is **`Eisora Log DB`** (type Postgres,
+  host `postgres`, port `5432`, database `n8n`, user `n8n`, password `POSTGRES_PASSWORD` from the
+  stack `.env`), created once in the UI over NetBird; workflow nodes reference it by name and import
+  remaps the id. Never drop, rename or add secret columns to the table.
+- **One row per terminal outcome, before the response.** Each branch ends in a Postgres node named
+  `Log <What>` running the workflow's `sql/workflow-log-insert.sql` (`INSERT … VALUES ($1 … $9)`,
+  `$8::jsonb`), and its `Respond …` node takes input only from that log node. Branches to log:
+  malformed input, downstream rejection/failure (status + body/detail), skipped/ignored/replay,
+  action sent, action failed (via the provider node's error output). A scheduled or outbound
+  workflow with no webhook response still ends every branch at a `Log <Outcome>` node.
+- **Payload goes in the node's query parameters, not string interpolation.** Set
+  `parameters.options.queryReplacement` to one n8n array expression of exactly nine values, with
+  `?? null` on every optional slot (an `undefined` is dropped by the node and shifts every later
+  `$n`). Log the diagnostic facts — HTTP status, Worker/service body, `created`, amount,
+  provider message id, attempt counts, error message — in `detail` and `error`.
+- **Shape of a row.** `workflow` = directory name; `stage` = pipeline step in lowercase
+  (`parse`, `forward`, `decision`, `email`, …); `level` = `info` | `warn` | `error`; `outcome` = a
+  short machine string (`email_sent`, `email_sent_without_code`, `worker_http_401`, `pending_replay`,
+  `ignored:type`, `malformed_body`); `kofi_transaction_id` and `message_id` are the payment
+  workflow's correlation keys — other workflows leave them null and put their own ids in `detail`.
+- **Never log secrets or the donor's address/name.** No redeem code, bearer token, password, API
+  key, full recipient email or person name. Log `codeStatus`/`codeError`, `emailPresent: boolean`,
+  and error messages instead; a log that leaks a secret becomes a second incident.
+- **A log failure must not break the workflow.** Every `Log …` node sets
+  `onError: continueRegularOutput`; a provider node whose failure must be visible (Gmail, HTTP)
+  uses `continueErrorOutput` and routes its error output into a `Log … Failed` node, so the webhook
+  still answers `200` and the row says why. A delivery with **no row** means the execution died
+  before a terminal log node — never read silence as success.
+- **`check-workflow-layout.py` enforces it:** a workflow with no Postgres node inserting into
+  `workflow_log`, or a `Respond to Webhook` node not fed by one, fails the gate.
+
 ## Workflow configuration belongs to the workflow
 
 The root `.env` configures the **stack**: images, ports, secrets, timezone, worker concurrency. A
@@ -86,7 +129,8 @@ declared once as an anchor and shared by both executing services. Name variables
 - `check-workflow-refs.py` — every `$('Name')` resolves, connections point at real nodes and real
   outputs, and a workflow has an `id`;
 - `check-workflow-layout.py` — every workflow has a README, an `.env.example` when it reads env,
-  and names every credential it declares;
+  names every credential it declares, carries a Postgres `workflow_log` sink, and sends no
+  `Respond to Webhook` without a log node before it;
 - `check-js-lint.py` — Biome (the repository root's config and binary) on the Code-node bodies as
   n8n runs them (wrapped, so top-level `return` and `await` parse). The root `biome.json` excludes
   `apps/n8n/workflows`: the raw files do not parse outside n8n's wrapper, and this check is the gate.
