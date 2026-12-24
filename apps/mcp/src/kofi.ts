@@ -33,6 +33,9 @@ import { MAX_EVENT_BYTES } from './donations';
 
 export const KOFI_WEBHOOK_ROUTE = '/kofi/webhook';
 export const KOFI_CODE_ROUTE = '/kofi/code';
+export const KOFI_EMAIL_CLAIM_ROUTE = '/kofi/email/claim';
+export const KOFI_EMAIL_SENT_ROUTE = '/kofi/email/sent';
+export const KOFI_EMAIL_FAILED_ROUTE = '/kofi/email/failed';
 
 /** The longest transaction or message id accepted: Ko-fi's are UUIDs, so this is headroom, not a limit it meets. */
 const MAX_ID_LENGTH = 100;
@@ -110,6 +113,11 @@ async function boundedBody(request: Request): Promise<string | null> {
 
 function boundedId(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' && value.length <= MAX_ID_LENGTH ? value : null;
+}
+
+/** The claim number a send settlement carries back; a positive integer, or null for anything else. */
+function boundedAttempt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 1_000_000 ? value : null;
 }
 
 /** Everything the route decided from the delivery, before any row exists. */
@@ -288,6 +296,112 @@ export async function handleKofiCode(request: Request, env: Env): Promise<Respon
     return json({ code: derived.code });
   } catch (failure) {
     console.error('kofi: could not issue a donation code', failure);
+    return json({ error: 'internal' }, 500);
+  }
+}
+
+/** The shared shape of the three internal claim-email routes: POST, bearer, JSON body with a transaction id. */
+interface KofiInternalRequest {
+  transactionId: string;
+  body: Record<string, unknown>;
+}
+
+async function readKofiInternalRequest(request: Request, env: Env): Promise<KofiInternalRequest | Response> {
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: { Allow: 'POST', 'Content-Type': 'application/json' },
+    });
+  }
+
+  const expectedToken = env.KOFI_CODE_TOKEN;
+  if (typeof expectedToken !== 'string' || expectedToken === '') {
+    console.error('kofi: KOFI_CODE_TOKEN is not set; refusing every internal call');
+    return json({ error: 'not_configured' }, 503);
+  }
+
+  const given = bearerToken(request);
+  if (given === null || !(await sameSecret(given, expectedToken))) {
+    return json({ error: 'unauthorized' }, 401);
+  }
+
+  let parsed: Record<string, unknown> | null;
+  try {
+    const text = await boundedBody(request);
+    if (text === null) return json({ error: 'body_too_large' }, 413);
+    parsed = asRecord(JSON.parse(text));
+  } catch {
+    return json({ error: 'malformed_body' }, 400);
+  }
+  if (parsed === null) return json({ error: 'malformed_body' }, 400);
+  const transactionId = boundedId(parsed.kofi_transaction_id);
+  if (transactionId === null) return json({ error: 'malformed_body' }, 400);
+  return { transactionId, body: parsed };
+}
+
+/**
+ * `POST /kofi/email/claim`: the n8n workflow asks whether this execution may send the donor's claim
+ * email (issue #310). The Worker owns the durable state on `kofi_donations` (migration 0026) because
+ * it already owns the `kofi_transaction_id` mutex and the derived code; n8n keeps no state between
+ * executions. A granted claim increments the attempt and returns it; the workflow carries that
+ * number back when it settles the send. A replay after a sent email answers `{ send: false, state:
+ * 'sent' }`, a concurrent live claim answers `in_progress`, and a payment that is not pending and
+ * unclaimed answers `not_claimable`. A database failure is `500 { error: 'internal' }` so the
+ * workflow can answer Ko-fi with a retryable 5xx.
+ */
+export async function handleKofiEmailClaim(request: Request, env: Env): Promise<Response> {
+  const parsed = await readKofiInternalRequest(request, env);
+  if (parsed instanceof Response) return parsed;
+
+  try {
+    const repo = new KofiDonationRepository(env.DB);
+    const claim = await repo.claimEmail(parsed.transactionId, Date.now());
+    if (claim.outcome === 'granted') return json({ send: true, attempt: claim.attempt });
+    return json({ send: false, state: claim.outcome });
+  } catch (failure) {
+    console.error('kofi: could not claim the claim email', failure);
+    return json({ error: 'internal' }, 500);
+  }
+}
+
+/**
+ * `POST /kofi/email/sent`: settle a claimed send as sent after Gmail accepted the message. The
+ * attempt number guards the write, so a stale execution cannot mark a newer claim. `{ marked: false }`
+ * means the claim was stale or already settled; the caller logs it and still answers Ko-fi `200`,
+ * because the message is already out.
+ */
+export async function handleKofiEmailSent(request: Request, env: Env): Promise<Response> {
+  const parsed = await readKofiInternalRequest(request, env);
+  if (parsed instanceof Response) return parsed;
+  const attempt = boundedAttempt(parsed.body.attempt);
+  if (attempt === null) return json({ error: 'malformed_body' }, 400);
+
+  try {
+    const repo = new KofiDonationRepository(env.DB);
+    const marked = await repo.markEmailSent(parsed.transactionId, attempt, Date.now());
+    return json({ marked });
+  } catch (failure) {
+    console.error('kofi: could not mark the claim email sent', failure);
+    return json({ error: 'internal' }, 500);
+  }
+}
+
+/**
+ * `POST /kofi/email/failed`: settle a claimed send as failed so the next Ko-fi retry can claim the
+ * unsent email again. The attempt number guards the write, like `/kofi/email/sent`.
+ */
+export async function handleKofiEmailFailed(request: Request, env: Env): Promise<Response> {
+  const parsed = await readKofiInternalRequest(request, env);
+  if (parsed instanceof Response) return parsed;
+  const attempt = boundedAttempt(parsed.body.attempt);
+  if (attempt === null) return json({ error: 'malformed_body' }, 400);
+
+  try {
+    const repo = new KofiDonationRepository(env.DB);
+    const marked = await repo.markEmailFailed(parsed.transactionId, attempt, Date.now());
+    return json({ marked });
+  } catch (failure) {
+    console.error('kofi: could not mark the claim email failed', failure);
     return json({ error: 'internal' }, 500);
   }
 }
