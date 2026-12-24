@@ -9,8 +9,10 @@
  *
  * This route mints nothing and sends no mail. Ko-fi cannot deliver a per-donor secret and our own mail was
  * the only way a donor got the boost, so the payment is recorded and the signed-in account later claims it
- * by email (`POST /connect/donate/claim`, `docs/16-kofi.md`). A qualifying donation with a usable address
- * is `pending` (the only claimable outcome); one without is `no_email`; anything else is `ignored:<why>`.
+ * by email (`POST /connect/donate/claim`, `docs/16-kofi.md`); the n8n workflow fetches the donor's
+ * derived redeemable code from `POST /kofi/code` (below) and mails it. The webhook itself never returns a
+ * code or its hash. A qualifying payment with a usable address is `pending` (the only claimable outcome);
+ * one without is `no_email`; anything else is `ignored:<why>`.
  *
  * Ko-fi retries until it is answered `200`, with the same `kofi_transaction_id`, and the table is the
  * mutex: `recordIfNew` decides which delivery owns a payment. Every recorded delivery answers `200`; the
@@ -18,11 +20,19 @@
  * retried is `4xx`: a body that is not Ko-fi's, a wrong token.
  */
 
-import { DONATION_CURRENCY, donationAmountAccepted, KofiDonationRepository, type KofiOutcome } from '@zmcp/core';
+import {
+  DONATION_CURRENCY,
+  DonationCodeRepository,
+  deriveKofiDonationCode,
+  donationAmountAccepted,
+  KofiDonationRepository,
+  type KofiOutcome,
+} from '@zmcp/core';
 import { MAX_EVENT_BYTES } from './donations';
 import { isMailAddress } from './mail';
 
 export const KOFI_WEBHOOK_ROUTE = '/kofi/webhook';
+export const KOFI_CODE_ROUTE = '/kofi/code';
 
 /** The longest transaction or message id accepted: Ko-fi's are UUIDs, so this is headroom, not a limit it meets. */
 const MAX_ID_LENGTH = 100;
@@ -187,6 +197,97 @@ export async function handleKofiWebhook(request: Request, env: Env): Promise<Res
     return received(row.outcome, created);
   } catch (failure) {
     console.error('kofi: could not process a delivery', failure);
+    return json({ error: 'internal' }, 500);
+  }
+}
+
+/**
+ * The bare token from an `Authorization: Bearer <token>` header, or null for anything else. A query-string
+ * token is never read: credentials in URLs end up in logs and histories, so `/kofi/code` accepts only the
+ * header.
+ */
+function bearerToken(request: Request): string | null {
+  const header = request.headers.get('authorization');
+  if (header === null) return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1] ?? null;
+}
+
+/**
+ * `POST /kofi/code`: the n8n workflow's one fetch of the redeemable code minted for a Ko-fi payment.
+ *
+ * The credential is `KOFI_CODE_TOKEN` in `Authorization: Bearer`, compared in constant time with the same
+ * helper as the webhook's token; a missing secret refuses `503` before any body is read and a missing or
+ * wrong token is `401` with no database access. `KOFI_CODE_KEY` is the other secret: the code is derived
+ * from `HMAC-SHA-256(KOFI_CODE_KEY, 'kofi-code:v1:' + kofi_transaction_id)` and only its SHA-256 is
+ * stored (`donation_codes.code_hash`), so repeating the fetch returns the same code and never a second
+ * row, and nothing can read the plaintext out of D1.
+ *
+ * Only a stored Ko-fi row whose outcome is `pending` and `claimed_at IS NULL` gets a code: an unknown
+ * transaction, a non-pending row and an already-claimed row are one `404 { error: 'not_claimable' }`, with
+ * no oracle difference between them. A database failure is `500 { error: 'internal' }` so the workflow can
+ * retry. The code is returned formatted, never hashed and never logged.
+ */
+export async function handleKofiCode(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: { Allow: 'POST', 'Content-Type': 'application/json' },
+    });
+  }
+
+  const expectedToken = env.KOFI_CODE_TOKEN;
+  const codeKey = env.KOFI_CODE_KEY;
+  if (typeof expectedToken !== 'string' || expectedToken === '' || typeof codeKey !== 'string' || codeKey === '') {
+    console.error('kofi: KOFI_CODE_TOKEN or KOFI_CODE_KEY is not set; refusing every code fetch');
+    return json({ error: 'not_configured' }, 503);
+  }
+
+  const given = bearerToken(request);
+  if (given === null || !(await sameSecret(given, expectedToken))) {
+    return json({ error: 'unauthorized' }, 401);
+  }
+
+  let transactionId: string | null;
+  try {
+    const text = await boundedBody(request);
+    if (text === null) return json({ error: 'body_too_large' }, 413);
+    const parsed = asRecord(JSON.parse(text));
+    if (parsed === null) return json({ error: 'malformed_body' }, 400);
+    transactionId = boundedId(parsed.kofi_transaction_id);
+  } catch {
+    return json({ error: 'malformed_body' }, 400);
+  }
+  if (transactionId === null) return json({ error: 'malformed_body' }, 400);
+
+  try {
+    const kofi = new KofiDonationRepository(env.DB);
+    const row = await kofi.byTransaction(transactionId);
+    if (row === null || row.outcome !== 'pending' || row.claimedAt !== null || row.amount === null) {
+      return json({ error: 'not_claimable' }, 404);
+    }
+
+    const derived = await deriveKofiDonationCode(codeKey, transactionId);
+    const codes = new DonationCodeRepository(env.DB);
+    const inserted = await codes.issueKofi(derived.hash, transactionId, Date.now());
+    if (!inserted) {
+      const existing = await codes.byKofiTransaction(transactionId);
+      if (existing === null) return json({ error: 'not_claimable' }, 404);
+      if (existing.hash !== derived.hash) {
+        // A rotated KOFI_CODE_KEY derives a different code for an already-linked payment; the stored row
+        // still holds the original hash, so the new code would not redeem. Refuse as an operator fault
+        // rather than hand out a dead secret.
+        console.error('kofi: stored donation code does not match the current KOFI_CODE_KEY');
+        return json({ error: 'internal' }, 500);
+      }
+      const current = await kofi.byTransaction(transactionId);
+      if (current === null || current.outcome !== 'pending' || current.claimedAt !== null) {
+        return json({ error: 'not_claimable' }, 404);
+      }
+    }
+    return json({ code: derived.code });
+  } catch (failure) {
+    console.error('kofi: could not issue a donation code', failure);
     return json({ error: 'internal' }, 500);
   }
 }
