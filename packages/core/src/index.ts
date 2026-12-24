@@ -14,6 +14,7 @@ export * from './admissions';
 export * from './audit';
 export * from './crypto';
 export * from './dashboard';
+export * from './donation-codes';
 export * from './donations';
 export * from './email-log';
 export * from './filelinks';
