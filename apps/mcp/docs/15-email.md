@@ -1,15 +1,15 @@
 # Sending mail
 
-Issue #134. `src/mail.ts` is the only code in this repository that sends email, and it has five call
-sites: four in the connect routes (issues #135, #247 and #248) and the PayPal webhook (issue #137), all
-described below. The table it writes is documented in `packages/core/docs/07-email-log.md`.
+Issue #134. `src/mail.ts` is the only code in this repository that sends email, and it has six call
+sites: four in the connect routes (issues #135, #247 and #248), the PayPal webhook (issue #137) and the
+Ko-fi webhook (issue #278), all described below. The table it writes is documented in `packages/core/docs/07-email-log.md`.
 
 ## Consent comes first
 
 **A message that is not a direct answer to something the customer did may not be sent until the
 consent decision (issue #136) is recorded.** This page owns that prerequisite. `key-added`, `key-removed`, `token-created`,
-`token-revoked` and `receipt` are `service` messages: pasting or disconnecting a Zotero key, and making or revoking an access token,
-is the customer's own action and the mail answers it, which is why issue #136 lists the connect-key slice as one that "may ship first". It is therefore not held by the
+`token-revoked`, `receipt` and `donation-code` are `service` messages: pasting or disconnecting a Zotero key, and making or revoking an access token,
+is the customer's own action and the mail answers it (a receipt and a donation code answer the donor's own payment), which is why issue #136 lists the connect-key slice as one that "may ship first". It is therefore not held by the
 decision. Any template that is not `service` is, and the mailer itself cannot know which is which, so the
 rule is stated here and a reviewer of the route that adds such a template checks it.
 
@@ -28,7 +28,8 @@ rule is stated here and a reviewer of the route that adds such a template checks
   sign-in, a webhook or a tool call must not become a 500 because mail was down.
 - **The recipient is never taken from a request body.** The caller reads the address from
   `accounts.email` or a table, for a tenant it has already resolved; a caller that cannot name a tenant
-  cannot send. The mailer refuses anything that is not a syntactically valid address before any fetch.
+  cannot send. The one caller with no tenant, the Ko-fi webhook, names the literal scope `kofi` and reads
+  the address from its own `kofi_donations` row (see "The donation code for a Ko-fi payment"). The mailer refuses anything that is not a syntactically valid address before any fetch.
 - **Copy lives one file per message.** `src/mail-templates/<name>.ts` holds the subject, the text and
   the HTML, built from typed vars. No call site contains a sentence of a message. Vars are checked
   against the template's declared keys: an undeclared or missing one is a programming error and comes
@@ -74,13 +75,13 @@ read). No code Mailjet does not send is invented. The deadline is `REQUEST_TIMEO
 ## Message classes
 
 Each template declares a class. `service` is the only one: a message the recipient's own action
-caused (connecting a key), which is why it carries no unsubscribe link. A message the customer did not cause
+caused (connecting a key, paying a donation), which is why it carries no unsubscribe link. A message the customer did not cause
 (an announcement, a reminder) is not `service`, needs its own class with its own rules, and does not
 get added by giving a template the `service` label.
 
 ## The call sites
 
-Five. Four are in `src/connect.ts` and each answers something the customer just did; the fifth is the PayPal webhook, described in its own section below the connect routes ("The receipt for a donation").
+Six. Four are in `src/connect.ts` and each answers something the customer just did; the fifth is the PayPal webhook, described in its own section below the connect routes ("The receipt for a donation"), and the sixth is the Ko-fi webhook ("The donation code for a Ko-fi payment"), the only call site that names no tenant.
 
 | Route                                               | Template        | `idempotencyKey`                    | Vars                             |
 | --------------------------------------------------- | --------------- | ----------------------------------- | -------------------------------- |
@@ -151,6 +152,23 @@ Issue #137. The fifth call site is `POST /paypal/webhook` (`handleDonationWebhoo
 - **The marked line.** Exactly one paragraph is marked: if the amount or the dates look wrong, write to `RECEIPT_REPLY_ADDRESS` and we will look at it. The address is a copy of the first entry of the landing page's `CONTACT_EMAILS`, because this Worker imports nothing from `apps/landing`, and `apps/dashboard/tests/jsdom/receipt-copy.test.ts` reads both files so the copy cannot drift. It is named in the sentence only; there is no reply-to header. There is no unsubscribe line, no footer and no request for another donation.
 - **A failed send is never the webhook's.** The helper is awaited inline and never throws; a failure is logged and the response is still `200`, so PayPal does not retry a delivery that already granted. The key stays spent, as everywhere.
 - **Tests.** `tests/receipt.test.ts` covers the template and the webhook: one `email_log` row per grant, none on a replay, the dates and limits checked against `letterInstant` and `effectiveLimits`, no address, and a Mailjet 500 that leaves the `200` and the grant.
+
+## The donation code for a Ko-fi payment
+
+Issue #278. The sixth call site is `POST /kofi/webhook` (`handleKofiWebhook` in `src/kofi.ts`), template `donation-code`. A Ko-fi payment carries no field that names an account, so the Worker mints a redeem code (#154) and this message is how it reaches the person who paid. `docs/16-kofi.md` owns the route; this section owns what is specific to the mail.
+
+| Route                | Template        | Log scope (`tenantId`) | `idempotencyKey`                                                               | Vars                         |
+| -------------------- | --------------- | ---------------------- | ------------------------------------------------------------------------------ | ---------------------------- |
+| `POST /kofi/webhook` | `donation-code` | `kofi`                 | `donation-code:<kofi_transaction_id>`, then `donation-code:<id>:<n>` for n ≥ 2 | `{ code, amount, currency }` |
+
+- **The class.** `service`: the mail answers the donor's own payment, so it carries no unsubscribe link, no footer and no offer, and **the recipient need not have an account**: a Ko-fi supporter has none here until they spend the code. The address is the one Ko-fi says the payer chose to share.
+- **The log scope is `kofi`, not a tenant.** `sendMail` refuses an empty `tenantId`, and `email_log.tenant_id` is `TEXT NOT NULL` with no foreign key, so the log row is partitioned under the literal `kofi` (`KOFI_LOG_SCOPE`). The rail is the scope; nothing is invented to stand in for a tenant. The recipient is read from the `kofi_donations` row the first delivery wrote, never from a request.
+- **The key is per attempt, and why.** An `email_log` claim stays spent after a failed send: `settle` moves the row to `failed` and a same-key retry answers `duplicate` without a fetch. Ko-fi retries until it is answered `200`, so a mail that failed would never be sent again under one key. The route therefore increments `kofi_donations.mail_attempts` first and keys the send on the attempt: `donation-code:<id>` for the first, `donation-code:<id>:<n>` for the nth. This is the one place a failed mail is sent again by code rather than by a person, and it is safe because each retry mints a fresh code: the undelivered code's hash is an inert row nobody holds.
+- **The cost of a timeout.** A send that timed out but was delivered leaves two live codes with one held by the donor (the second is the retry's). The loss is bounded by the donation's own value, since each code is worth that amount and no more, and it is accepted rather than designed away: refusing to retry would strand the donor of every ordinary failure.
+- **The code is the one secret ever in a mail.** It rides `compose`'s slip, the line a reader copies, and never the subject. The template refuses a code that is anything but letters, digits and hyphens, an amount that is not a plain decimal, and a currency that is not three capitals, and it does so before anything is claimed. The plaintext exists only between `generateDonationCode` and the render: it is not stored, not logged and not in the log row.
+- **What it says.** A short thanks naming the amount and currency, what the code buys (`BOOST_DURATION_DAYS` days of a doubled allowance, imported), how to spend it (sign in to the dashboard, the Payments page, the code field; no route is named) and one marked paragraph naming the operator address (`RECEIPT_REPLY_ADDRESS`, imported from `receipt.ts`, no third copy) for anything that looks wrong. No exclamation mark, no link and no reply-to header.
+- **The result is read here.** Unlike every other call site, a mail that was not `sent` makes the route answer `500` so Ko-fi retries, because otherwise the donor holds nothing. The mailer itself still never throws.
+- **Tests.** `tests/kofi-webhook.test.ts` covers the template (the paper rules `receipt.test.ts` holds) and the webhook end to end, including the retry keys.
 
 ## The notices that are also mailed
 
