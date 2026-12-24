@@ -56,6 +56,8 @@ function stubPayments(handler: (url: URL) => Response | Promise<Response>) {
   const calls: URL[] = [];
   const stub = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
+    // The Ko-fi claim panel asks on mount (#288); it is not part of the statement and is answered empty.
+    if (url.pathname === '/connect/donate/claim') return Response.json({ claimed: [], boostUntil: null });
     calls.push(url);
     return handler(url);
   });
