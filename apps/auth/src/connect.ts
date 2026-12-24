@@ -31,6 +31,7 @@ import {
   sessionCookie,
   verifyConnectState,
 } from './session';
+import { sendWelcome } from './welcome';
 
 function textResponse(status: number, message: string): Response {
   return new Response(message, {
@@ -149,6 +150,8 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
     authSubject: identity.subject,
     email: identity.email,
   });
+  // The first sign-in of an account sends the welcome; a returning one answers `duplicate` (issue #249).
+  await sendWelcome(env, account, account.email ?? identity.email);
 
   const sessionId = await createConnectSession(sessionStores(env), account.id);
   // Checked again: the record was written after allow-listing, but it is the allow-list, not the signature,
