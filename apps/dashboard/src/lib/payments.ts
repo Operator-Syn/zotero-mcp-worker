@@ -1,9 +1,10 @@
 /**
  * What the statement says about a payment, in the page's words.
  *
- * `GET /connect/payments` answers a `status` from a closed list of four (`apps/mcp/docs/12-donations.md`), and this table
+ * `GET /connect/payments` answers a `status` from a closed list of five (`apps/mcp/docs/12-donations.md`), and this table
  * is the page's side of it: one sentence for each, nothing derived from anything else. A status the table has never seen
- * (a route that grew a fifth word before this page did) gets a neutral sentence rather than `undefined` or a guess.
+ * (a route that grew a sixth word before this page did) gets a neutral sentence rather than `undefined` or a guess. A
+ * `redeemed` row is a donation code spent while signed in; it has no receipt and no code is shown for it.
  *
  * Donations are not refundable, and a reversal is something PayPal did, never something a person can ask for. So no
  * sentence here offers, requests or promises money back; `reversed` says what happened and that the boost did not change.
@@ -13,6 +14,7 @@ export const PAYMENT_STATUS_SENTENCES: Readonly<Record<string, string>> = {
   paid: 'Cleared.',
   reversed: 'PayPal reversed this payment. Your boost did not change.',
   cancelled: 'Expired unpaid.',
+  redeemed: 'Code redeemed.',
 };
 
 /** The sentence for a status, or a neutral one when the page does not know the word. */
