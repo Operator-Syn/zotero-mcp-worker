@@ -37,19 +37,29 @@ Every backup also records the current Time Travel bookmark beside the dump (`<ts
 
 One destination:
 
-| Destination                   | Key                                                      | Role          | Retention            |
-| ----------------------------- | -------------------------------------------------------- | ------------- | -------------------- |
-| R2 bucket `eisora-d1-backups` | `d1/zotero-mcp-tenants/<ts>.sql`, `.sha256`, `.bookmark` | The only copy | None yet (see below) |
+| Destination                   | Key                                                      | Role          | Retention                           |
+| ----------------------------- | -------------------------------------------------------- | ------------- | ----------------------------------- |
+| R2 bucket `eisora-d1-backups` | `d1/zotero-mcp-tenants/<ts>.sql`, `.sha256`, `.bookmark` | The only copy | 180 days, by lifecycle rule (below) |
 
 The dump never leaves that bucket and the runner. R2 is a different failure domain from D1 — a dropped table does not take the bucket with it — but both sit in one account, so a second provider is still worth having once it can be a private one.
 
-**Gap: the R2 bucket is private and has no lifecycle rule,** so dumps accumulate. Add one, for example keeping 180 days:
+### The bucket's lifecycle rule
+
+The bucket `eisora-d1-backups` carries the lifecycle rule `expire-old-dumps`: enabled, prefix `d1/`, expire objects after 180 days. It was added on 2026-12-24 and read back with `wrangler r2 bucket lifecycle list eisora-d1-backups`. The rule covers the `d1/` prefix the backup run writes, where each run uploads its three files.
 
 ```sh
-bunx wrangler r2 bucket lifecycle add eisora-d1-backups expire-old-dumps d1/ --expire-days 180
+# Inspect: the rule's name, prefix, action and enabled state.
+bunx wrangler r2 bucket lifecycle list eisora-d1-backups
+
+# Re-apply after a change: add the rule with the same number as BACKUP_DAYS.
+bunx wrangler r2 bucket lifecycle add eisora-d1-backups expire-old-dumps d1/ --expire-days 180 -y
 ```
 
-Check the flags against `bunx wrangler r2 bucket lifecycle add --help` for the installed wrangler before running it.
+`add` appends a rule; if `expire-old-dumps` is already present, remove it first with `bunx wrangler r2 bucket lifecycle remove eisora-d1-backups --name expire-old-dumps`. `-y` skips the confirmation and Basin Catalog validation prompt. The privacy page states this period from `BACKUP_DAYS` in `apps/landing/src/content/legal.ts`, whose `BACKUP_EXPIRY_ENFORCED` gate holds the deploy closed if the rule is ever removed.
+
+### The Time Travel window
+
+D1 Time Travel keeps its own restore window regardless of the file dumps: 7 days on the Workers Free plan or 30 days on the Workers Paid plan. Observed on 2026-12-24 UTC for `zotero-mcp-tenants`: the account holds no Workers Paid subscription, so the window is the free plan's 7 days, and `wrangler d1 time-travel info zotero-mcp-tenants --timestamp <time>` returned bookmarks back to the database's creation (2026-12-20T08:10Z) and refused every earlier time. The privacy page names both this window and the 180-day backup period (`TIME_TRAVEL_DAYS` and `BACKUP_DAYS` in `apps/landing/src/content/legal.ts`).
 
 The script never writes into the repository: its default output is under the OS temporary directory. `wrangler d1 export` resolves a relative `--output` against wrangler's working directory (`apps/mcp`), not the shell's, which is why the script passes an absolute path.
 
