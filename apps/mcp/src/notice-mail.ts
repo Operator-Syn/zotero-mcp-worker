@@ -53,7 +53,7 @@ const MONTHS = [
  * instant, two renderings, chosen by where it is read — never two different
  * moments.
  */
-function letterInstant(iso: string): string {
+export function letterInstant(iso: string): string {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) throw new Error(`letterInstant: not an instant: ${iso}`);
   const hours = String(at.getUTCHours()).padStart(2, '0');
