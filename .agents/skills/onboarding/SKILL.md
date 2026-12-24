@@ -42,15 +42,15 @@ read_file  README.md                        the design narrative, by section
 
 Seven workspaces own instructions, tests and docs; the root owns only the shared rules:
 
-| Workspace | Package / runtime | Own instructions |
-| --- | --- | --- |
-| `apps/mcp` | `@zmcp/mcp` Worker: 20 MCP tools, Connect routes, Ko-fi/PayPal/email, cron | `apps/mcp/AGENTS.md` |
-| `apps/auth` | `@zmcp/auth` Worker: Google sign-in, OAuth 2.1, consent, Connect sessions | `apps/auth/AGENTS.md` |
-| `apps/dashboard` | `@zmcp/dashboard` Worker: TanStack Start dashboard | `apps/dashboard/AGENTS.md` |
-| `apps/landing` | `@zmcp/landing` Worker: public homepage, terms, privacy | `apps/landing/AGENTS.md` |
-| `packages/core` | `@zmcp/core` shared schema, crypto, tenancy, reach, mail, money | `packages/core/AGENTS.md` |
-| `apps/render` | Python container: PDF pages to PNG; not a bun workspace, not CI-deployed | `apps/render/AGENTS.md` |
-| `apps/n8n` | Docker Compose n8n stack: Ko-fi webhook forwarder and claim email; not a bun workspace, not CI-deployed | `apps/n8n/AGENTS.md` |
+| Workspace        | Package / runtime                                                                                       | Own instructions           |
+| ---------------- | ------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `apps/mcp`       | `@zmcp/mcp` Worker: 20 MCP tools, Connect routes, Ko-fi/PayPal/email, cron                              | `apps/mcp/AGENTS.md`       |
+| `apps/auth`      | `@zmcp/auth` Worker: Google sign-in, OAuth 2.1, consent, Connect sessions                               | `apps/auth/AGENTS.md`      |
+| `apps/dashboard` | `@zmcp/dashboard` Worker: TanStack Start dashboard                                                      | `apps/dashboard/AGENTS.md` |
+| `apps/landing`   | `@zmcp/landing` Worker: public homepage, terms, privacy                                                 | `apps/landing/AGENTS.md`   |
+| `packages/core`  | `@zmcp/core` shared schema, crypto, tenancy, reach, mail, money                                         | `packages/core/AGENTS.md`  |
+| `apps/render`    | Python container: PDF pages to PNG; not a bun workspace, not CI-deployed                                | `apps/render/AGENTS.md`    |
+| `apps/n8n`       | Docker Compose n8n stack: Ko-fi webhook forwarder and claim email; not a bun workspace, not CI-deployed | `apps/n8n/AGENTS.md`       |
 
 `apps/mcp` and `apps/auth` import `@zmcp/core`; `apps/dashboard` and `apps/landing` import nothing from it, bind no secrets and copy only the constants they display, held by tests. `packages/core` never imports an app. `apps/auth` never reads a Zotero key; `apps/mcp` never reads Google credentials. Reading only the root file leaves you without the invariants your change has to keep.
 
