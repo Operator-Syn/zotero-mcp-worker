@@ -589,11 +589,7 @@ in the same millisecond, which would extend the boost twice for one code. Nothin
 being unique. The route reads `Date.now()` once and uses it for the spend, the boost, the audit row and, for a
 linked code, the payment's claim.
 
-**One single-use mutex across code and email claim.** Because the code batch marks the linked payment claimed
-only while it is pending+unclaimed, and the email claim batch marks the payment only while pending+unclaimed,
-the two doors cannot both grant. Redeem then email claim → the claim lists nothing and writes no boost or
-audit; email claim first → redeem answers its existing `422` refusal and writes nothing; a racing pair grants
-exactly one; two concurrent redeems grant one. The email-claim side is owned by `docs/16-kofi.md`.
+**One single-use mutex: the linked code.** The email-claim fallback was removed by issue #315, so spending the derived code is the only way a Ko-fi payment is claimed. The code batch marks the linked payment `claimed_at`/`claimed_tenant_id` only while it is `pending` and unclaimed and the code just spent for this tenant; an already-claimed payment fails every guard and answers the same `422` refusal with nothing written, and two concurrent redeems grant one. `docs/16-kofi.md` owns the Ko-fi side.
 
 **The answers.** `200`:
 
