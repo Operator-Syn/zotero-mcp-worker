@@ -32,7 +32,7 @@ interface DonateControlProps {
  */
 type Phase = 'ready' | 'starting' | 'waiting';
 
-/** The two ways to give (issue #309). PayPal is the default, so the panel behaves as it did before the choice existed. */
+/** The two ways to give (issue #309). Neither is chosen to begin with: the panel offers the options and waits. */
 type Method = 'paypal' | 'kofi';
 
 /**
@@ -91,7 +91,7 @@ function sendToInvoice(tab: Window | null, payUrl: string): boolean {
  */
 export function DonateControl({ api, topRule = true }: DonateControlProps) {
   const [phase, setPhase] = useState<Phase>('ready');
-  const [method, setMethod] = useState<Method>('paypal');
+  const [method, setMethod] = useState<Method | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [news, setNews] = useState<string | null>(null);
   /**
@@ -189,6 +189,7 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
           </label>
         </div>
       </fieldset>
+      {method === null && <p className="mt-3 max-w-xl text-[1.05rem] text-ink">Choose one of the two ways to give.</p>}
       {/* Hidden rather than unmounted under Ko-fi, so an amount already typed survives a switch back. The amount belongs
           to PayPal alone: Ko-fi's own page decides what is given. */}
       <form onSubmit={(event) => void start(event)} hidden={method !== 'paypal'} className="mt-4 max-w-xl">
@@ -252,14 +253,14 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
           </a>
           <p className="mt-4 font-serif text-[1.05rem] font-bold">After you pay</p>
           <ol className="mt-2 list-decimal pl-6 text-[1.05rem] text-ink">
-            <li>Pay on Ko-fi, with the email you want the donation linked to.</li>
-            <li>An email with a code is sent to the address you used on Ko-fi.</li>
+            <li>Pay on Ko-fi, using the email that should receive the code.</li>
+            <li>An email with a code is sent to that address.</li>
             <li>
               Come back to{' '}
               <a href="/connect/payments" className="underline decoration-blue-pen decoration-2 underline-offset-4">
                 Payments
               </a>{' '}
-              and enter that code, or enter the Ko-fi email there.
+              and enter that code.
             </li>
             <li>The donation then appears in your statement.</li>
           </ol>
