@@ -3,8 +3,13 @@ import { MAILJET_SEND_URL, RETENTION_DAYS } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0004 from '../../../packages/core/migrations/0004_accounts.sql?raw';
+import migration0007 from '../../../packages/core/migrations/0007_audit_events.sql?raw';
+import migration0008 from '../../../packages/core/migrations/0008_donations.sql?raw';
 import migration0009 from '../../../packages/core/migrations/0009_connect_sessions.sql?raw';
+import migration0012 from '../../../packages/core/migrations/0012_audit_credential_rotated.sql?raw';
+import migration0017 from '../../../packages/core/migrations/0017_audit_suspension.sql?raw';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
+import migration0028 from '../../../packages/core/migrations/0028_account_deletion.sql?raw';
 import { decodeBase64url, encodeBase64url } from '../src/base64url';
 import AuthWorker from '../src/index';
 import {
@@ -82,6 +87,8 @@ async function resetSchema(): Promise<void> {
     db.prepare('DROP TABLE IF EXISTS email_log'),
     db.prepare('DROP TABLE IF EXISTS connect_sessions'),
     db.prepare('DROP TABLE IF EXISTS connect_states'),
+    db.prepare('DROP TABLE IF EXISTS audit_events'),
+    db.prepare('DROP TABLE IF EXISTS donation_events'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
     db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
     db.prepare('DROP TABLE IF EXISTS tenants'),
@@ -89,8 +96,13 @@ async function resetSchema(): Promise<void> {
   ]);
   await db.batch(statements(migration0001).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0004).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0007).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0008).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0012).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0017).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0009).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0021).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0028).map((statement) => db.prepare(statement)));
 }
 
 async function accountCount(): Promise<number> {
@@ -1007,5 +1019,85 @@ describe('KV is the fast path and D1 answers when KV cannot (issue #79)', () => 
         .first<{ count: number }>();
       expect(stale?.count).toBe(0);
     });
+  });
+});
+
+describe('account deletion sessions and grants (issue #324)', () => {
+  it('refuses a pre-request session even against its stored copy, ends every device session, and keeps a pending session live through cancel', async () => {
+    const first = await signIn();
+    const second = await signIn();
+    expect(second.accountId).toBe(first.accountId);
+    const now = Date.now();
+    await db
+      .prepare('UPDATE accounts SET deletion_requested_at = ?, deletion_scheduled_for = ? WHERE id = ?')
+      .bind(now, now + 7 * 24 * 60 * 60 * 1000, first.accountId)
+      .run();
+
+    // Both pre-request sessions still have their KV and D1 copies here, and neither may validate while pending.
+    await expect(worker.validateConnectSession(first.sessionId)).resolves.toBeNull();
+    await expect(worker.validateConnectSession(second.sessionId)).resolves.toBeNull();
+
+    await worker.endAccountSessions(first.accountId);
+    await expect(env.OAUTH_KV.get(`connect_session:${first.sessionId}`)).resolves.toBeNull();
+    await expect(env.OAUTH_KV.get(`connect_session:${second.sessionId}`)).resolves.toBeNull();
+    await expect(d1Session(first.sessionId)).resolves.toBeNull();
+    await expect(d1Session(second.sessionId)).resolves.toBeNull();
+    await expect(env.OAUTH_KV.get(`account_pending:${first.accountId}`)).resolves.not.toBeNull();
+
+    // A later sign-in during the grace period creates a session marked pending, which validates.
+    const pendingId = await createConnectSession({ kv: env.OAUTH_KV, db: env.DB }, first.accountId, true);
+    await expect(worker.validateConnectSession(pendingId)).resolves.toEqual({ accountId: first.accountId });
+
+    // Cancel clears the columns and marker; the pending session keeps working while the old ids stay dead.
+    await db
+      .prepare('UPDATE accounts SET deletion_requested_at = NULL, deletion_scheduled_for = NULL WHERE id = ?')
+      .bind(first.accountId)
+      .run();
+    await worker.clearAccountPending(first.accountId);
+    await expect(env.OAUTH_KV.get(`account_pending:${first.accountId}`)).resolves.toBeNull();
+    await expect(worker.validateConnectSession(pendingId)).resolves.toEqual({ accountId: first.accountId });
+    await expect(worker.validateConnectSession(first.sessionId)).resolves.toBeNull();
+    await expect(worker.validateConnectSession(second.sessionId)).resolves.toBeNull();
+  });
+
+  it('lists and revokes only the account’s OAuth grants and their tokens through the provider API', async () => {
+    const userId = 9001;
+    const otherUser = 9002;
+    const grant = (id: string) =>
+      JSON.stringify({
+        id,
+        clientId: 'client-a',
+        userId: String(userId),
+        scope: ['zotero.read'],
+        metadata: {},
+        createdAt: 1000,
+        expiresAt: 9999999999,
+        redirectUri: 'https://client.example/cb',
+        resource: 'https://zotero-mcp.syn-forge.com/mcp',
+      });
+    await env.OAUTH_KV.put(`grant:${userId}:g-one`, grant('g-one').replace('"userId":"9001"', `"userId":"${userId}"`));
+    await env.OAUTH_KV.put(`grant:${userId}:g-two`, grant('g-two'));
+    await env.OAUTH_KV.put(`token:${userId}:g-one:t-one`, '1');
+    await env.OAUTH_KV.put(`token:${userId}:g-two:t-two`, '1');
+    await env.OAUTH_KV.put(
+      `grant:${otherUser}:g-other`,
+      grant('g-other').replace('"userId":"9001"', `"userId":"${otherUser}"`),
+    );
+    await env.OAUTH_KV.put(`token:${otherUser}:g-other:t-other`, '1');
+
+    await expect(worker.revokeAccountGrants(userId)).resolves.toBe(2);
+
+    for (const key of [
+      `grant:${userId}:g-one`,
+      `grant:${userId}:g-two`,
+      `token:${userId}:g-one:t-one`,
+      `token:${userId}:g-two:t-two`,
+    ]) {
+      await expect(env.OAUTH_KV.get(key)).resolves.toBeNull();
+    }
+    await expect(env.OAUTH_KV.get(`grant:${otherUser}:g-other`)).resolves.not.toBeNull();
+    await expect(env.OAUTH_KV.get(`token:${otherUser}:g-other:t-other`)).resolves.not.toBeNull();
+    await env.OAUTH_KV.delete(`grant:${otherUser}:g-other`);
+    await env.OAUTH_KV.delete(`token:${otherUser}:g-other:t-other`);
   });
 });
