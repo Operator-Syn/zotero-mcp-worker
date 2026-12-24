@@ -18,7 +18,7 @@
 --   * `email` and `from_name` are the supporter's address and display name. They are written ONLY for a
 --     payment that qualifies as a donation (so there was a reason to hold them), and `email` is the one
 --     the code was mailed to: the mail's recipient is read from this row, never from a request.
---     THIS TABLE HOLDS PERSONAL DATA the privacy policy does not describe yet.
+--     THIS TABLE HOLDS PERSONAL DATA, which the privacy policy describes (updated 2026-12-24, #281).
 --   * `received_at` is epoch milliseconds, the instant the first delivery arrived.
 --   * `outcome` is where the payment stands: `pending` (a donation with an address; the code is minted
 --     and mailed after the row exists, so a row still `pending` is an attempt that died or has not
