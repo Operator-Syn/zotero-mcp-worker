@@ -1789,6 +1789,75 @@ describe('GET /connect/payments (issue #168)', () => {
     expect(result.payments.map((p) => p.invoiceId)).toEqual(['INV-S']);
   });
 
+  it('disconnecting leaves the money record and the boost intact, and the statement still names only money and days (#172)', async () => {
+    await seed(tenantA());
+    const accountId = await accountOf('tenant-a');
+    const boostUntil = 1_766_300_000_000;
+    await db().prepare("UPDATE tenants SET boost_until = ? WHERE id = 'tenant-a'").bind(boostUntil).run();
+    await invoiceRow('tenant-a', 'INV-172', 1_000, 'paid', '10.00');
+    await db()
+      .prepare(
+        "INSERT INTO donation_events (event_id, event_type, tenant_id, amount, received_at, outcome) VALUES ('evt-172', 'INVOICING.INVOICE.PAID', 'tenant-a', '10.00', 2_000, 'granted')",
+      )
+      .run();
+
+    const response = await worker.fetch(
+      connectRequest('/connect/disconnect', LIVE_SESSION, 'POST'),
+      envFor({ accountId }),
+      CTX,
+    );
+    expect(response.status).toBe(200);
+
+    const credential = await db()
+      .prepare("SELECT COUNT(*) AS n FROM zotero_credentials WHERE tenant_id = 'tenant-a'")
+      .first<{ n: number }>();
+    expect(credential?.n).toBe(0);
+    const invoice = await db()
+      .prepare(
+        "SELECT invoice_id, amount, currency, status FROM donation_invoices WHERE tenant_id = 'tenant-a' ORDER BY created_at",
+      )
+      .all<{ invoice_id: string; amount: string; currency: string; status: string }>();
+    expect(invoice.results).toEqual([{ invoice_id: 'INV-172', amount: '10.00', currency: 'USD', status: 'paid' }]);
+    const event = await db()
+      .prepare("SELECT event_id, outcome FROM donation_events WHERE event_id = 'evt-172' AND tenant_id = 'tenant-a'")
+      .first<{ event_id: string; outcome: string }>();
+    expect(event).toEqual({ event_id: 'evt-172', outcome: 'granted' });
+    const tenant = await db()
+      .prepare("SELECT boost_until FROM tenants WHERE id = 'tenant-a'")
+      .first<{ boost_until: number | null }>();
+    expect(tenant?.boost_until).toBe(boostUntil);
+
+    // The key is gone, the record is not: the same session still reads its own statement.
+    const read = await worker.fetch(connectRequest('/connect/payments', LIVE_SESSION), envFor({ accountId }), CTX);
+    expect(read.status).toBe(200);
+    const text = await read.clone().text();
+    const body = (await read.json()) as Page;
+    expect(body.payments).toEqual([
+      {
+        rail: 'PayPal',
+        invoiceId: 'INV-172',
+        amount: '10.00',
+        currency: 'USD',
+        status: 'paid',
+        createdAt: 1_000,
+        paidAt: 2_000,
+        days: BOOST_DURATION_DAYS,
+      },
+    ]);
+    // Money and days only: no library title, item count or search history.
+    expect(Object.keys(body.payments[0] as object).sort()).toEqual([
+      'amount',
+      'createdAt',
+      'currency',
+      'days',
+      'invoiceId',
+      'paidAt',
+      'rail',
+      'status',
+    ]);
+    expect(text).not.toMatch(/\b(title|item|items|count|search|library)\b/i);
+  });
+
   it('answers no payer, funding, address, fee or total, and charges nothing', async () => {
     await seed(tenantA());
     await invoiceRow('tenant-a', 'INV-X', 1_000, 'paid');
