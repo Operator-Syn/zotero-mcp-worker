@@ -222,6 +222,10 @@ describe('the privacy policy states what the code stores', () => {
     for (const column of ['claimed_at', 'claimed_tenant_id']) {
       expect(claims).toContain(column);
     }
+    // The guards that make a claim once-only: the partial index, and the pending+unclaimed predicate every statement carries.
+    expect(claims).toContain('idx_kofi_donations_unclaimed_email');
+    expect(claims).toContain('WHERE claimed_at IS NULL');
+    expect(read('packages/core/src/kofi-donations.ts')).toContain("outcome = 'pending' AND claimed_at IS NULL");
     // A payment that grants nothing keeps no address: the writer stores email and name only for a qualifying donation.
     expect(read('apps/mcp/src/kofi.ts')).toContain("outcome: 'ignored:type'");
     // The universal sentence is scoped to the rails that record currency and arrival; the operator rail does not.
