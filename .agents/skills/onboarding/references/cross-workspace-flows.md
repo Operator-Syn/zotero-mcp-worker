@@ -6,14 +6,14 @@ The graph is one-way: `apps/mcp`, `apps/auth` and tests import `@zmcp/core`; `pa
 
 ## The seam, as it exists today
 
-| Fact | Where |
-| --- | --- |
-| Shared export surface | `packages/core/src/index.ts`; no build step, so an app's bundle sees a saved core edit immediately. |
-| Worker-to-Worker calls | `apps/mcp/wrangler.jsonc` binds `AUTH` to the `zotero-mcp-auth` service; `apps/mcp/src/connect.ts` calls `validateConnectSession`, `endConnectSession` and deletion RPCs; `apps/mcp/src/principal.ts` validates OAuth tokens through `AUTH`. |
-| Credential split | `apps/auth` holds Google credentials, OAuth grants in `OAUTH_KV`, and the Connect session; it has no Zotero client. `apps/mcp` holds `ZOTERO_KEYRING`, decrypts keys and owns the Zotero client and tools. |
-| Dashboard boundary | `apps/dashboard/AGENTS.md` and `apps/dashboard/src/lib/api.ts`: it calls auth/MCP and copies the constants it renders; it imports no core module and uses no browser storage outside `useMotion.ts`. |
-| Public-copy boundary | `apps/landing/src/content/legal.ts` and `apps/landing/tests/legal.test.tsx` hold the pages to the code/constants they state; the landing Worker has no bindings. |
-| Native sidecars | `apps/render` is the PDF renderer behind `RENDER_URL`; `apps/n8n` is the Ko-fi webhook forwarder/claim-email runner with its own Postgres and Gmail credential. Any change that crosses into either needs its own `AGENTS.md` and host update. |
+| Fact                   | Where                                                                                                                                                                                                                                          |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared export surface  | `packages/core/src/index.ts`; no build step, so an app's bundle sees a saved core edit immediately.                                                                                                                                            |
+| Worker-to-Worker calls | `apps/mcp/wrangler.jsonc` binds `AUTH` to the `zotero-mcp-auth` service; `apps/mcp/src/connect.ts` calls `validateConnectSession`, `endConnectSession` and deletion RPCs; `apps/mcp/src/principal.ts` validates OAuth tokens through `AUTH`.   |
+| Credential split       | `apps/auth` holds Google credentials, OAuth grants in `OAUTH_KV`, and the Connect session; it has no Zotero client. `apps/mcp` holds `ZOTERO_KEYRING`, decrypts keys and owns the Zotero client and tools.                                     |
+| Dashboard boundary     | `apps/dashboard/AGENTS.md` and `apps/dashboard/src/lib/api.ts`: it calls auth/MCP and copies the constants it renders; it imports no core module and uses no browser storage outside `useMotion.ts`.                                           |
+| Public-copy boundary   | `apps/landing/src/content/legal.ts` and `apps/landing/tests/legal.test.tsx` hold the pages to the code/constants they state; the landing Worker has no bindings.                                                                               |
+| Native sidecars        | `apps/render` is the PDF renderer behind `RENDER_URL`; `apps/n8n` is the Ko-fi webhook forwarder/claim-email runner with its own Postgres and Gmail credential. Any change that crosses into either needs its own `AGENTS.md` and host update. |
 
 ## Trace 1 — an MCP request from bearer token to tool execution
 
