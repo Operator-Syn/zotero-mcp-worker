@@ -3,6 +3,7 @@ import {
   AuditRepository,
   BOOST_DURATION_DAYS,
   KOFI_DONATION_SQL,
+  KOFI_EMAIL_CLAIM_LEASE_MS,
   type KofiDonationInput,
   KofiDonationRepository,
   TenantsRepository,
@@ -17,6 +18,7 @@ import migration0012 from '../migrations/0012_audit_credential_rotated.sql?raw';
 import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 import migration0023 from '../migrations/0023_kofi_donations.sql?raw';
 import migration0024 from '../migrations/0024_kofi_donation_claims.sql?raw';
+import migration0026 from '../migrations/0026_kofi_claim_email_state.sql?raw';
 
 /**
  * Issues #278 and #288: the Ko-fi payment record and its claim. The migrations are applied as written, so
@@ -99,6 +101,7 @@ beforeEach(async () => {
     migration0017,
     migration0023,
     migration0024,
+    migration0026,
   ];
   await db.batch(migrations.flatMap((sql) => statements(sql)).map((sql) => db.prepare(sql)));
 });
@@ -119,6 +122,11 @@ describe('KofiDonationRepository.recordIfNew', () => {
       mailAttempts: 0,
       claimedAt: null,
       claimedTenantId: null,
+      emailStatus: 'none',
+      emailAttempts: 0,
+      emailClaimedAt: null,
+      emailSentAt: null,
+      emailUpdatedAt: null,
     });
   });
 
@@ -287,6 +295,118 @@ describe('KofiDonationRepository.claim', () => {
     expect(results.filter((result) => result !== null)).toHaveLength(1);
     expect(await boostOf(tenantId)).toBe(NOW + BOOST_MS);
     expect(await auditOf(tenantId)).toHaveLength(1);
+  });
+});
+
+describe('KofiDonationRepository.claimEmail and settlement', () => {
+  it('grants the first claim, increments the attempt and records the claim instant', async () => {
+    await repo.recordIfNew(input());
+    expect(await repo.claimEmail(TX, NOW)).toEqual({ outcome: 'granted', attempt: 1 });
+    expect(await repo.byTransaction(TX)).toMatchObject({
+      emailStatus: 'sending',
+      emailAttempts: 1,
+      emailClaimedAt: NOW,
+      emailSentAt: null,
+      emailUpdatedAt: NOW,
+    });
+  });
+
+  it('lets two racing claims produce exactly one grant', async () => {
+    await repo.recordIfNew(input());
+    const results = await Promise.all([repo.claimEmail(TX, NOW), repo.claimEmail(TX, NOW), repo.claimEmail(TX, NOW)]);
+    expect(results.filter((result) => result.outcome === 'granted')).toHaveLength(1);
+    expect(results.filter((result) => result.outcome === 'in_progress')).toHaveLength(2);
+    expect((await repo.byTransaction(TX))?.emailAttempts).toBe(1);
+  });
+
+  it('refuses a replay after the email was sent', async () => {
+    await repo.recordIfNew(input());
+    expect(await repo.claimEmail(TX, NOW)).toEqual({ outcome: 'granted', attempt: 1 });
+    expect(await repo.markEmailSent(TX, 1, NOW + 5)).toBe(true);
+    expect(await repo.claimEmail(TX, NOW + 10)).toEqual({ outcome: 'sent', attempt: null });
+    expect(await repo.byTransaction(TX)).toMatchObject({
+      emailStatus: 'sent',
+      emailAttempts: 1,
+      emailSentAt: NOW + 5,
+    });
+  });
+
+  it('lets a failed send be claimed again and increments the attempt', async () => {
+    await repo.recordIfNew(input());
+    expect(await repo.claimEmail(TX, NOW)).toEqual({ outcome: 'granted', attempt: 1 });
+    expect(await repo.markEmailFailed(TX, 1, NOW + 5)).toBe(true);
+    expect(await repo.byTransaction(TX)).toMatchObject({ emailStatus: 'failed', emailAttempts: 1 });
+    expect(await repo.claimEmail(TX, NOW + 10)).toEqual({ outcome: 'granted', attempt: 2 });
+    expect(await repo.byTransaction(TX)).toMatchObject({
+      emailStatus: 'sending',
+      emailAttempts: 2,
+      emailClaimedAt: NOW + 10,
+    });
+  });
+
+  it('reclaims a sending claim only after the lease expires', async () => {
+    await repo.recordIfNew(input());
+    expect(await repo.claimEmail(TX, NOW)).toEqual({ outcome: 'granted', attempt: 1 });
+    expect(await repo.claimEmail(TX, NOW + KOFI_EMAIL_CLAIM_LEASE_MS - 1)).toEqual({
+      outcome: 'in_progress',
+      attempt: null,
+    });
+    expect(await repo.claimEmail(TX, NOW + KOFI_EMAIL_CLAIM_LEASE_MS)).toEqual({ outcome: 'granted', attempt: 2 });
+    expect(await repo.byTransaction(TX)).toMatchObject({
+      emailStatus: 'sending',
+      emailAttempts: 2,
+      emailClaimedAt: NOW + KOFI_EMAIL_CLAIM_LEASE_MS,
+    });
+  });
+
+  it('refuses a claim for an unknown, ignored, no_email or already-claimed payment', async () => {
+    await repo.recordIfNew(input({ kofiTransactionId: 'ign', outcome: 'ignored:type' }));
+    await repo.recordIfNew(input({ kofiTransactionId: 'nomail', outcome: 'no_email' }));
+    await repo.recordIfNew(input({ kofiTransactionId: 'claimed' }));
+    const { accountId, tenantId } = await person();
+    expect(await repo.claim('claimed', tenantId, accountId, NOW)).not.toBeNull();
+
+    for (const target of ['unknown', 'ign', 'nomail', 'claimed']) {
+      expect(await repo.claimEmail(target, NOW), target).toEqual({ outcome: 'not_claimable', attempt: null });
+    }
+    expect(await count()).toBe(3);
+  });
+
+  it('settles only the current attempt, so a stale execution cannot overwrite a newer claim', async () => {
+    await repo.recordIfNew(input());
+    expect(await repo.claimEmail(TX, NOW)).toEqual({ outcome: 'granted', attempt: 1 });
+    expect(await repo.markEmailFailed(TX, 1, NOW + 5)).toBe(true);
+    expect(await repo.claimEmail(TX, NOW + 10)).toEqual({ outcome: 'granted', attempt: 2 });
+
+    expect(await repo.markEmailSent(TX, 1, NOW + 15)).toBe(false);
+    expect(await repo.markEmailFailed(TX, 1, NOW + 15)).toBe(false);
+    expect(await repo.byTransaction(TX)).toMatchObject({ emailStatus: 'sending', emailAttempts: 2 });
+
+    expect(await repo.markEmailSent(TX, 2, NOW + 20)).toBe(true);
+    expect(await repo.markEmailFailed(TX, 2, NOW + 25)).toBe(false);
+    expect(await repo.byTransaction(TX)).toMatchObject({ emailStatus: 'sent', emailAttempts: 2 });
+  });
+
+  it('keeps the state row free of the donor address and the redeem code', async () => {
+    await repo.recordIfNew(input());
+    await repo.claimEmail(TX, NOW);
+    await repo.markEmailSent(TX, 1, NOW + 5);
+    const row = await repo.byTransaction(TX);
+    const state = {
+      emailStatus: row?.emailStatus,
+      emailAttempts: row?.emailAttempts,
+      emailClaimedAt: row?.emailClaimedAt,
+      emailSentAt: row?.emailSentAt,
+      emailUpdatedAt: row?.emailUpdatedAt,
+    };
+    expect(JSON.stringify(state)).not.toContain(ADDRESS);
+    expect(Object.keys(state).sort()).toEqual([
+      'emailAttempts',
+      'emailClaimedAt',
+      'emailSentAt',
+      'emailStatus',
+      'emailUpdatedAt',
+    ]);
   });
 });
 

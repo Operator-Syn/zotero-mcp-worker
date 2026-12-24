@@ -1,6 +1,6 @@
--- Durable, workflow-owned log for every automation on the stack. n8n's own execution storage is
--- not reliable enough to diagnose a live webhook: successful runs are not saved, failed runs expire,
--- and console.error only reaches container logs. Every workflow writes one row per terminal outcome
+-- Durable, workflow-owned log for every automation on the stack. n8n's own execution storage is off
+-- by design (raw deliveries can carry secrets and its retention is not diagnostic), and console.error
+-- only reaches container logs. Every workflow writes one row per terminal outcome
 -- here through a Postgres node ("Log …") on the terminal branch, before the Respond node.
 -- Never store secrets, redeem codes or recipient addresses in detail or error.
 CREATE TABLE IF NOT EXISTS workflow_log (

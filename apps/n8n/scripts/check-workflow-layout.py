@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a workflow directory is missing something it needs to be deployable by someone else.
 
-Four rules, each learned from a real mistake in this repository:
+Seven rules, each learned from a real mistake in this repository:
 
 1. **Every workflow directory has a README.md.** A workflow is a service; a bare `workflow.json`
    with an encrypted credential requirement and no document is not deployable by anyone but its
@@ -17,12 +17,29 @@ Four rules, each learned from a real mistake in this repository:
    prerequisite that a fresh clone cannot infer: they are encrypted with `N8N_ENCRYPTION_KEY` and
    cannot be recovered from the repository.
 
-4. **Every workflow owns its logging.** n8n's execution storage is not durable enough to diagnose
-   a live delivery (successes are not saved, failures expire, `console.error` only reaches container
-   logs), so a workflow must insert at least one row into `workflow_log` from a Postgres "Log …"
+4. **Every workflow owns its logging.** n8n's execution storage is off by design (raw deliveries can
+   carry secrets, failures expire, `console.error` only reaches container logs), so a workflow must
+   insert at least one row into `workflow_log` from a Postgres "Log …"
    node, the stack's `infra/postgres/01-workflow-log.sql` must exist, and every `Respond to Webhook`
    node must be fed by a logging node — the response only goes out after the terminal outcome is
    recorded. A workflow with no log sink fails this check.
+
+5. **n8n's own execution storage stays off, and log parameters stay clean.** The raw Ko-fi delivery
+   carries `verification_token` and the donor's address, and the rendered email carries a live redeem
+   code; n8n execution data must not retain any of them. Every workflow sets
+   `saveDataSuccessExecution`/`saveDataErrorExecution` to `none`, `saveManualExecutions` and
+   `saveExecutionProgress` to false, and no Postgres `workflow_log` node reads `verification_token`,
+   `from_name` or a bare `code` (log `codeStatus`/`codeError` instead). The stack pins the same
+   save settings off in `compose.yaml` via `check-instance-env.py`.
+
+6. **Delivery state lives outside n8n.** A workflow must not use `getWorkflowStaticData` or carry
+   `staticData`: the claim email's state is the Worker's `kofi_donations` row (migration 0026), so
+   a replay or a second worker cannot disagree about whether the mail went.
+
+7. **A Gmail workflow claims and settles through the Worker.** A workflow with a Gmail node must
+   reference `KOFI_010_EMAIL_CLAIM_URL`, `KOFI_010_EMAIL_SENT_URL` and `KOFI_010_EMAIL_FAILED_URL`
+   (and `.env.example` must define every `$env.NAME` the workflow reads), so a retry cannot
+   duplicate or lose the mail.
 
    ./scripts/check-workflow-layout.py
 Exit 0 when every workflow directory is complete, 1 otherwise.
@@ -33,7 +50,20 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflow_files import load_expanded  # noqa: E402
+
 ENV_USAGE = re.compile(r"\$env\b")
+ENV_NAME = re.compile(r"\$env\.([A-Z0-9_]+)")
+# A workflow Log node's query parameters must never read the Ko-fi verification token, the donor
+# name, or the redeem code (codeStatus/codeError are fine: the \b keeps them out).
+SECRET_IN_LOG = re.compile(r"verification_token|\bfrom_name\b|\bcode\b")
+# The claim email's durable state lives on the Worker (issue #310), never in n8n static data.
+EMAIL_STATE_ENV = (
+    "KOFI_010_EMAIL_CLAIM_URL",
+    "KOFI_010_EMAIL_SENT_URL",
+    "KOFI_010_EMAIL_FAILED_URL",
+)
 
 
 def check_dir(path: Path):
@@ -55,11 +85,25 @@ def check_dir(path: Path):
     else:
         readme_text = readme.read_text()
 
-    if ENV_USAGE.search(wf_path.read_text()) and not (path / ".env.example").exists():
+    # The manifest holds @file: markers; read the rendered workflow so rules see the Code-node
+    # bodies and SQL the way n8n receives them.
+    expanded = load_expanded(wf_path)
+    expanded_text = json.dumps(expanded)
+    env_names = sorted(set(ENV_NAME.findall(expanded_text)))
+
+    if ENV_USAGE.search(expanded_text) and not (path / ".env.example").exists():
         problems.append(
             "reads environment variables but has no .env.example — a fresh host cannot discover "
             "the required settings"
         )
+    elif env_names and (path / ".env.example").exists():
+        example_text = (path / ".env.example").read_text()
+        for name in env_names:
+            if not re.search(rf"^{re.escape(name)}=", example_text, re.M):
+                problems.append(
+                    f"reads $env.{name} but .env.example does not define it — a fresh host cannot "
+                    f"discover the setting"
+                )
 
     # Credential declarations must be named somewhere a human reads. What matters is the
     # credential's *name* — the string someone has to type when creating it — not the node's
@@ -113,6 +157,52 @@ def check_dir(path: Path):
                 f"'{node.get('name')}' responds without first writing a workflow_log row — "
                 f"every terminal branch must pass through a Log … node"
             )
+
+    # Rule 5: n8n execution storage must stay off (the raw delivery carries verification_token and
+    # the donor address, and the email carries a live code), and no Log node may read those fields.
+    settings = wf.get("settings") or {}
+    for key in ("saveDataSuccessExecution", "saveDataErrorExecution"):
+        if settings.get(key) != "none":
+            problems.append(
+                f"workflow settings {key} must be 'none' — n8n execution storage would retain the "
+                f"raw webhook body and the redeem code; workflow_log owns diagnostics"
+            )
+    for key in ("saveManualExecutions", "saveExecutionProgress"):
+        if settings.get(key) is not False:
+            problems.append(
+                f"workflow settings {key} must be false — n8n execution storage would retain "
+                f"payloads on manual runs or progress snapshots"
+            )
+    for node in nodes:
+        if node.get("name") not in log_nodes:
+            continue
+        params = json.dumps(node.get("parameters") or {})
+        match = SECRET_IN_LOG.search(params)
+        if match:
+            problems.append(
+                f"Log node '{node.get('name')}' reads the secret field '{match.group(0)}' — "
+                f"workflow_log must never carry the token, donor name or redeem code; log "
+                f"codeStatus/codeError instead"
+            )
+
+    # Rule 6: delivery state lives outside n8n. Static data would survive executions and make the
+    # workflow stateful (and invisible to the Worker's mutex); the claim email's state is the
+    # Worker's kofi_donations row (issue #310).
+    if "getWorkflowStaticData" in expanded_text or wf.get("staticData") not in (None, {}, []):
+        problems.append(
+            "workflow uses n8n static data — delivery state must live outside n8n (the Worker's "
+            "kofi_donations row), so a replay or a second worker cannot disagree about it"
+        )
+
+    # Rule 7: a workflow that sends Gmail must claim and settle the send through the Worker's
+    # durable state, or a Ko-fi replay can duplicate or lose the mail.
+    if any(node.get("type") == "n8n-nodes-base.gmail" for node in nodes):
+        for name in EMAIL_STATE_ENV:
+            if name not in expanded_text:
+                problems.append(
+                    f"sends Gmail but never calls the Worker's email state endpoint ({name}) — "
+                    f"claim before sending and settle after, or a retry can duplicate or lose the mail"
+                )
     return problems
 
 

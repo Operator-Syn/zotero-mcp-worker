@@ -7,8 +7,13 @@ n8n 3.0 moved several limits that are invisible until an execution hits them:
   - Compression decompressed size 2 GiB -> 256 MiB, zip entries 5000 -> 1000
   - unverified community packages on by default -> off
   - manual executions on the main instance -> always on workers
+(n8n runs in regular mode here: its queue worker hook persists webhook execution data even with
+save-on-success none; regular mode honours the policy and hard-deletes when pruning is off)
 
-Pinning those values in compose fixes today. This check keeps them fixed. It resolves the
+Pinning those values in compose fixes today. This check keeps them fixed. It also pins n8n's own
+execution storage off entirely: raw webhook deliveries can carry secrets (the Ko-fi body has a
+verification token and donor address) and the workflow log is the only diagnostic record.
+It resolves the
 compose `environment:` block the way compose would (`${VAR:-default}` from .env, falling back
 to .env.example when no .env exists), so it runs on a machine with no Docker daemon.
 
@@ -38,7 +43,7 @@ def env_file(path: Path) -> dict:
 
 
 def resolved_env():
-    """What the n8n and worker containers receive: compose defaults resolved against .env."""
+    """What the n8n container receives: compose defaults resolved against .env."""
     env = env_file(ROOT / ".env") or env_file(ROOT / ".env.example")
     lines = COMPOSE.read_text().splitlines()
     try:
@@ -88,9 +93,29 @@ REQUIRED = {
         "bool", None,
         "3.0 disables unverified community packages by default; the value must be deliberate.",
     ),
-    "OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS": (
-        "bool", None,
-        "3.0 removes this variable and always routes manual runs to workers; set it explicitly.",
+    "EXECUTIONS_MODE": (
+        "exact", "regular",
+        "queue-mode workers save webhook execution data even when the save policy is none; regular "
+        "mode honours the policy and removes the run.",
+    ),
+    "EXECUTIONS_DATA_PRUNE": (
+        "exact", "false",
+        "with pruning off, deleting a non-saved execution is an immediate hard delete rather than a "
+        "soft-delete marker that stays readable until a prune pass.",
+    ),
+    "EXECUTIONS_DATA_SAVE_ON_SUCCESS": (
+        "exact", "none",
+        "successful execution storage would retain the raw webhook body (verification token, donor "
+        "address) and the redeem code; workflow_log owns diagnostics.",
+    ),
+    "EXECUTIONS_DATA_SAVE_ON_ERROR": (
+        "exact", "none",
+        "failed execution storage would retain the raw webhook body (verification token, donor "
+        "address) and the redeem code for the retention window.",
+    ),
+    "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS": (
+        "exact", "false",
+        "manual UI runs would still save payloads and codes; execution storage stays off.",
     ),
 }
 
@@ -116,6 +141,9 @@ def main():
         elif kind == "bool":
             if value.lower() not in ("true", "false", "1", "0"):
                 problems.append(f"{key}={value!r} is not a boolean — {why}")
+        elif kind == "exact":
+            if value.lower() != str(minimum).lower():
+                problems.append(f"{key}={value!r} must be {minimum!r} — {why}")
     if problems:
         for p in problems:
             print(f"FAIL {p}")

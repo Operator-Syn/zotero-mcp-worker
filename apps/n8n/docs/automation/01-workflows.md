@@ -73,11 +73,11 @@ line. The reference checker expands markers too, which is how `$('Node Name')` t
 
 ## Every workflow owns its logging (SOP)
 
-n8n's own execution storage is not a diagnostic record: successful runs save no node data
-(`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`), failed runs expire after the retention window, and
-`console.error` only reaches container logs that rotate away. So **every workflow writes its own
-terminal log to the stack's Postgres `workflow_log` table**, and every new workflow follows this
-before its first import:
+n8n's own execution storage is off by design, not a diagnostic record: the raw Ko-fi delivery
+carries `verification_token` and the donor's address and the rendered email carries a live redeem
+code, so saving it is a liability, and `console.error` only reaches container logs that rotate away.
+So **every workflow writes its own terminal log to the stack's Postgres `workflow_log` table**, and
+every new workflow follows this before its first import:
 
 - **One shared table, one shared credential.** `infra/postgres/01-workflow-log.sql` creates
   `workflow_log` (applied once per host: `docker compose exec -T postgres psql -U n8n -d n8n <
@@ -98,25 +98,55 @@ before its first import:
   provider message id, attempt counts, error message — in `detail` and `error`.
 - **Shape of a row.** `workflow` = directory name; `stage` = pipeline step in lowercase
   (`parse`, `forward`, `decision`, `email`, …); `level` = `info` | `warn` | `error`; `outcome` = a
-  short machine string (`email_sent`, `email_sent_without_code`, `worker_http_401`, `pending_replay`,
-  `ignored:type`, `malformed_body`); `kofi_transaction_id` and `message_id` are the payment
-  workflow's correlation keys — other workflows leave them null and put their own ids in `detail`.
+  short machine string (`email_sent`, `email_sent_without_code`, `email_sent_state_unmarked`,
+  `email_already_sent`, `email_not_claimable`, `email_in_progress`, `email_claim_failed`,
+  `email_failed`, `worker_http_401`, `malformed_body`, `ignored:type`); `kofi_transaction_id` and
+  `message_id` are the payment workflow's correlation keys — other workflows leave them null and
+  put their own ids in `detail`.
 - **Never log secrets or the donor's address/name.** No redeem code, bearer token, password, API
   key, full recipient email or person name. Log `codeStatus`/`codeError`, `emailPresent: boolean`,
   and error messages instead; a log that leaks a secret becomes a second incident.
 - **A log failure must not break the workflow.** Every `Log …` node sets
   `onError: continueRegularOutput`; a provider node whose failure must be visible (Gmail, HTTP)
-  uses `continueErrorOutput` and routes its error output into a `Log … Failed` node, so the webhook
-  still answers `200` and the row says why. A delivery with **no row** means the execution died
+  uses `continueErrorOutput` and routes its error output to a `Log … Failed` node. Most branches
+  still answer `200`; the claim-email path deliberately answers a retryable `500` when the Worker's
+  claim state is `in_progress` or errors, or when Gmail fails after marking the claim `failed`, so
+  Ko-fi retries can recover the unsent mail. A delivery with **no row** means the execution died
   before a terminal log node — never read silence as success.
+- **Execution storage stays off, and regular mode is what makes it true.** Queue-mode n8n 2.44.5
+  persists webhook execution data despite save-off; the stack runs `EXECUTIONS_MODE=regular` with
+  `EXECUTIONS_DATA_PRUNE=false` (hard delete at completion), `EXECUTIONS_DATA_SAVE_ON_SUCCESS/ERROR=none`,
+  `EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false`, and the workflow's `settings` set
+  `saveDataSuccessExecution`/`saveDataErrorExecution` to `none` and
+  `saveManualExecutions`/`saveExecutionProgress` to false. `check-instance-env.py` pins the mode and
+  flags; `check-workflow-layout.py` fails a workflow whose Log node reads `verification_token`,
+  `from_name`, or a bare `code`. `workflow_log` is the only record: read it in Postgres, not the n8n
+  UI, and never add the raw webhook body to a log row.
 - **`check-workflow-layout.py` enforces it:** a workflow with no Postgres node inserting into
-  `workflow_log`, or a `Respond to Webhook` node not fed by one, fails the gate.
+  `workflow_log`, a `Respond to Webhook` node not fed by one, execution storage not pinned off, a
+  Log node reading a secret field, n8n `staticData`, or a Gmail workflow missing the three
+  `KOFI_010_EMAIL_*` env references/definitions fails the gate.
+
+## The claim email's durable state belongs to the Worker, not n8n
+
+The Ko-fi claim email is the one recovery-sensitive branch. n8n remains stateless: it acts on any
+`outcome === 'pending'` (first delivery or replay), asks `POST /kofi/email/claim` before fetching the
+code and sending, and settles through `/kofi/email/sent` or `/kofi/email/failed`, all authenticated
+by the existing `KOFI_CODE_TOKEN` bearer in `Authorization`. The Worker's `kofi_donations` row
+(migration `0026`) holds `email_status`, `email_attempts`, a 10-minute lease `email_claimed_at` and
+`email_sent_at`, keyed by `kofi_transaction_id`; the claim is one guarded UPDATE and the attempt
+number guards settlement. `sent`/`not_claimable` answer 200, `in_progress`/claim errors answer 500,
+and a Gmail failure marks `failed` and answers 500 so Ko-fi's retry can claim the unsent mail again.
+Gmail has no idempotency key, so the guarantee is at-least-once with a bounded duplicate window
+(a crash after Gmail accepts but before `/kofi/email/sent`, or an unmarked sent state), never
+exactly-once. The state row never holds the code, a token or the donor address. Full node/term
+vocabulary is in the workflow README and `apps/mcp/docs/16-kofi.md`.
 
 ## Workflow configuration belongs to the workflow
 
-The root `.env` configures the **stack**: images, ports, secrets, timezone, worker concurrency. A
+The root `.env` configures the **stack**: images, ports, secrets, timezone. A
 workflow's own settings live next to it and reach the container through Compose's `env_file`,
-declared once as an anchor and shared by both executing services. Name variables
+declared once as an anchor and applied to the n8n service. Name variables
 `<CATEGORY>_<NNN>_<SETTING>`: all injected files share one container namespace. A workflow's own
 `.env` is gitignored and may carry a shared secret such as `KOFI_010_CODE_TOKEN`; only its
 `.env.example` with a placeholder is tracked.
@@ -129,8 +159,10 @@ declared once as an anchor and shared by both executing services. Name variables
 - `check-workflow-refs.py` — every `$('Name')` resolves, connections point at real nodes and real
   outputs, and a workflow has an `id`;
 - `check-workflow-layout.py` — every workflow has a README, an `.env.example` when it reads env,
-  names every credential it declares, carries a Postgres `workflow_log` sink, and sends no
-  `Respond to Webhook` without a log node before it;
+  defines every `$env.NAME`, names every credential it declares, carries a Postgres `workflow_log`
+  sink, sends no `Respond to Webhook` without a log node before it, sets execution storage off, bans
+  `staticData` and Log-node secret fields, and gives a Gmail workflow the three `KOFI_010_EMAIL_*`
+  URLs;
 - `check-js-lint.py` — Biome (the repository root's config and binary) on the Code-node bodies as
   n8n runs them (wrapped, so top-level `return` and `await` parse). The root `biome.json` excludes
   `apps/n8n/workflows`: the raw files do not parse outside n8n's wrapper, and this check is the gate.

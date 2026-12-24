@@ -29,6 +29,7 @@ import migration0022 from '../migrations/0022_donation_codes.sql?raw';
 import migration0023 from '../migrations/0023_kofi_donations.sql?raw';
 import migration0024 from '../migrations/0024_kofi_donation_claims.sql?raw';
 import migration0025 from '../migrations/0025_donation_codes_kofi.sql?raw';
+import migration0026 from '../migrations/0026_kofi_claim_email_state.sql?raw';
 
 /**
  * Issue #154: the donation code. The format and canonicalisation are pure; the repository is tested
@@ -75,6 +76,7 @@ async function resetSchema(): Promise<void> {
     ...statements(migration0023),
     ...statements(migration0024),
     ...statements(migration0025),
+    ...statements(migration0026),
   ];
   await db.batch(schema.map((sql) => db.prepare(sql)));
 }

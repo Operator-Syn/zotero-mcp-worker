@@ -1,6 +1,6 @@
 name: eisora-n8n
 
-# Every workflow's .env, injected into the services that execute workflow code.
+# Every workflow's .env, injected into the service that executes workflow code.
 # Kept as one anchored list: adding a workflow is one line here, not one edit per
 # service. Compose has no glob for env_file, so each path is named explicitly.
 x-workflow-env: &workflow_env
@@ -28,35 +28,19 @@ services:
     networks:
       - backend
 
-  redis:
-    image: redis:${REDIS_VERSION:?Set REDIS_VERSION in .env}
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - backend
-
   n8n:
     image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:?Set N8N_VERSION in .env}
     restart: unless-stopped
     # Pinned resolvers. On a reboot the host's /etc/resolv.conf is not populated until NetBird
     # comes up, and a container created in that window captures "no external nameservers" and stays
     # broken until it is recreated. NetBird's own DNS is not reachable from inside the container
-    # network, so the durable answer is public resolvers; compose service names (postgres, redis,
-    # n8n) still resolve through Docker's embedded resolver.
+    # network, so the durable answer is public resolvers; compose service names (postgres, n8n)
+    # still resolve through Docker's embedded resolver.
     dns:
       - 1.1.1.1
       - 8.8.8.8
     depends_on:
       postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     ports:
       - "127.0.0.1:${N8N_HOST_PORT:-5690}:5678"
@@ -69,22 +53,25 @@ services:
       DB_POSTGRESDB_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
       DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY in .env}
-      EXECUTIONS_MODE: queue
-      QUEUE_BULL_REDIS_HOST: redis
-      QUEUE_BULL_REDIS_PORT: 6379
-      QUEUE_HEALTH_CHECK_ACTIVE: "true"
+      # Regular mode, not queue mode. n8n 2.44.5's queue worker hook saves full webhook execution
+      # data even when save-on-success is none (its discardable-mode list excludes `webhook`), so
+      # a raw Ko-fi delivery and the email code would stay in execution_data. In regular mode the
+      # main process honours none and, with pruning off below, hard-deletes the execution.
+      EXECUTIONS_MODE: regular
       GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-UTC}
       TZ: ${GENERIC_TIMEZONE:-UTC}
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_PERSONALIZATION_ENABLED: "false"
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
-      # A Ko-fi delivery is a few kilobytes and the workflow sends one email; saving every
-      # successful execution's node data would grow the database for no benefit. Keep failures,
-      # prune the rest.
+      # n8n execution storage is a liability here, not a diagnostic record: the raw Ko-fi
+      # delivery carries verification_token and the donor address, and the email carries a live
+      # redeem code. workflow_log owns diagnostics; save no execution payload at all.
       EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
-      EXECUTIONS_DATA_SAVE_ON_ERROR: all
-      EXECUTIONS_DATA_PRUNE: "true"
-      EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_MAX_AGE_HOURS:-168}
+      EXECUTIONS_DATA_SAVE_ON_ERROR: none
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false"
+      # Pruning off is what turns deleteInFlightExecution into an immediate hard delete instead
+      # of a soft-delete marker; nothing is kept for a later prune pass.
+      EXECUTIONS_DATA_PRUNE: "false"
       # n8n advertises this URL in OAuth/webhook metadata; a wrong value breaks the Gmail OAuth
       # callback and the Ko-fi webhook URL.
       N8N_WEBHOOK_URL: ${N8N_PUBLIC_URL:?Set N8N_PUBLIC_URL in .env}
@@ -93,9 +80,6 @@ services:
       # minutes, but the value is pinned above the old default so a future workflow is not aborted
       # mid-task on an upgrade.
       N8N_RUNNERS_TASK_TIMEOUT: ${N8N_RUNNERS_TASK_TIMEOUT:-600}
-      # Deprecated when unset: 3.0 removes the variable and always routes manual executions to
-      # workers in queue mode. Setting it now makes that behaviour explicit today.
-      OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: ${OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS:-true}
       # No community package is installed. Make 3.0's new default explicit instead of inherited.
       N8N_UNVERIFIED_PACKAGES_ENABLED: ${N8N_UNVERIFIED_PACKAGES_ENABLED:-false}
       # No workflow here uses a Compression node; pinned to the 3.0 ceilings so nothing depends on
@@ -122,31 +106,8 @@ services:
     networks:
       - backend
 
-  worker:
-    image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:?Set N8N_VERSION in .env}
-    restart: unless-stopped
-    # Same pinned resolvers as the n8n service: the worker executes the Code nodes that call the
-    # Worker and the Gmail node, so a container with no upstream DNS fails the delivery.
-    dns:
-      - 1.1.1.1
-      - 8.8.8.8
-    command: ["worker", "--concurrency=${QUEUE_WORKER_CONCURRENCY:-4}"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      n8n:
-        condition: service_started
-    env_file: *workflow_env
-    environment:
-      <<: *n8n_environment
-    networks:
-      - backend
-
 volumes:
   postgres_data:
-  redis_data:
   n8n_data:
 
 networks:

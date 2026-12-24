@@ -8,6 +8,7 @@
  *   POST /paypal/webhook  verified PayPal donations; the signature is the credential
  *   POST /kofi/webhook    Ko-fi donations; the body's verification token is the credential
  *   POST /kofi/code       derived redeem code for a Ko-fi payment; `KOFI_CODE_TOKEN` bearer
+ *   POST /kofi/email/*    claim/settle the claim email's durable state; `KOFI_CODE_TOKEN` bearer
  *
  * With `TENANCY_MODE=off` (the default) auth is the deployment's
  * `MCP_AUTH_TOKEN` and the library is the configured default. With
@@ -25,7 +26,18 @@ import { handleConnect } from './connect';
 import { sweepExpiredInvoices } from './donation-expiry';
 import { handleDonationWebhook } from './donations';
 import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
-import { handleKofiCode, handleKofiWebhook, KOFI_CODE_ROUTE, KOFI_WEBHOOK_ROUTE } from './kofi';
+import {
+  handleKofiCode,
+  handleKofiEmailClaim,
+  handleKofiEmailFailed,
+  handleKofiEmailSent,
+  handleKofiWebhook,
+  KOFI_CODE_ROUTE,
+  KOFI_EMAIL_CLAIM_ROUTE,
+  KOFI_EMAIL_FAILED_ROUTE,
+  KOFI_EMAIL_SENT_ROUTE,
+  KOFI_WEBHOOK_ROUTE,
+} from './kofi';
 import { handleMcpPost, methodNotAllowed } from './mcp';
 import { mailNotice } from './notice-mail';
 import { handlePolicyNotice, POLICY_NOTICE_ROUTE } from './notices';
@@ -277,6 +289,18 @@ export default {
     // webhook outside the bearer, tenancy and Origin branches: server-to-server, names no tenant.
     if (url.pathname === KOFI_CODE_ROUTE) {
       return handleKofiCode(request, env);
+    }
+
+    // The claim email's durable state, claimed before Gmail is called and settled after (issue #310).
+    // Same `KOFI_CODE_TOKEN` bearer and server-to-server position as `/kofi/code`.
+    if (url.pathname === KOFI_EMAIL_CLAIM_ROUTE) {
+      return handleKofiEmailClaim(request, env);
+    }
+    if (url.pathname === KOFI_EMAIL_SENT_ROUTE) {
+      return handleKofiEmailSent(request, env);
+    }
+    if (url.pathname === KOFI_EMAIL_FAILED_ROUTE) {
+      return handleKofiEmailFailed(request, env);
     }
 
     // The deploy's own notice to customers: the landing workflow calls this after

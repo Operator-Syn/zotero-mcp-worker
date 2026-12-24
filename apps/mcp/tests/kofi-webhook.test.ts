@@ -109,6 +109,11 @@ interface KofiRow {
   mail_attempts: number;
   claimed_at: number | null;
   claimed_tenant_id: string | null;
+  email_status: string;
+  email_attempts: number;
+  email_claimed_at: number | null;
+  email_sent_at: number | null;
+  email_updated_at: number | null;
 }
 
 async function kofiRows(): Promise<KofiRow[]> {
@@ -284,6 +289,11 @@ describe('the Ko-fi webhook: a recording, not a mint', () => {
         mail_attempts: 0,
         claimed_at: null,
         claimed_tenant_id: null,
+        email_status: 'none',
+        email_attempts: 0,
+        email_claimed_at: null,
+        email_sent_at: null,
+        email_updated_at: null,
       },
     ]);
     expect(JSON.stringify(rows)).not.toContain(sample.code.replaceAll('-', ''));
@@ -386,6 +396,11 @@ describe('the Ko-fi webhook: what is not a donation', () => {
         from_name: null,
         claimed_at: null,
         claimed_tenant_id: null,
+        email_status: 'none',
+        email_attempts: 0,
+        email_claimed_at: null,
+        email_sent_at: null,
+        email_updated_at: null,
       });
       expect(await count('donation_codes')).toBe(0);
       expect(await count('email_log')).toBe(0);
@@ -423,6 +438,11 @@ describe('the Ko-fi webhook: a qualifying donation with an unusable email', () =
           mail_attempts: 0,
           claimed_at: null,
           claimed_tenant_id: null,
+          email_status: 'none',
+          email_attempts: 0,
+          email_claimed_at: null,
+          email_sent_at: null,
+          email_updated_at: null,
         },
       ]);
       expect(await count('donation_codes')).toBe(0);
