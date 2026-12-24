@@ -1,0 +1,335 @@
+{
+  "name": "kofi-010-donation-email",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "kofi",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000001",
+      "name": "Ko-fi Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "e1c0d9a8-2222-4222-8222-0000000000a1"
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/parse-delivery.js"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000002",
+      "name": "Parse Delivery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "malformed-true",
+              "leftValue": "={{ $json.malformed }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000003",
+      "name": "Malformed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'malformed_body' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000004",
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/forward-to-worker.js"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000005",
+      "name": "Forward to Worker",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "worker-ok",
+              "leftValue": "={{ $json.status }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "rightValue": 200
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000006",
+      "name": "Worker Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        880,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'worker_failed' } }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000007",
+      "name": "Respond Retry",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-created",
+              "leftValue": "={{ $json.body.created }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "rightValue": true
+            },
+            {
+              "id": "is-pending",
+              "leftValue": "={{ $json.body.outcome }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "pending"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000008",
+      "name": "Should Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1100,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.delivery.email }}",
+        "subject": "Your Ko-fi donation to Eisora",
+        "message": "=Thank you for supporting Eisora on Ko-fi.\n\nYour donation of ${{ Number($json.delivery.amount).toFixed(2) }} is ready to claim. Sign in at {{ $env.KOFI_010_DASHBOARD_URL }} with the email you used on Ko-fi, and your donor boost is added when the page opens. If you gave with a different address, enter it in the Ko-fi email field on that page.\n\nThe boost doubles your daily allowance and request pace for thirty days from the day it is linked.\n\nEisora",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000009",
+      "name": "Send Claim Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        -40
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_ON_IMPORT",
+          "name": "Eisora Gmail"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { received: true } }}",
+        "options": {}
+      },
+      "id": "b1a0c0f2-1111-4111-8111-00000000000a",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        60
+      ]
+    }
+  ],
+  "connections": {
+    "Ko-fi Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Delivery": {
+      "main": [
+        [
+          {
+            "node": "Malformed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Malformed?": {
+      "main": [
+        [
+          {
+            "node": "Respond 400",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Forward to Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forward to Worker": {
+      "main": [
+        [
+          {
+            "node": "Worker Accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Worker Accepted?": {
+      "main": [
+        [
+          {
+            "node": "Should Email?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Email?": {
+      "main": [
+        [
+          {
+            "node": "Send Claim Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Claim Email": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "id": "eIs0rAK0fI010Wf1"
+}
