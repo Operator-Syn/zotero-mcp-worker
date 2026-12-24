@@ -108,7 +108,7 @@
               "id": "worker-ok",
               "leftValue": "={{ $json.status }}",
               "operator": {
-                "type": "boolean",
+                "type": "number",
                 "operation": "equals"
               },
               "rightValue": 200
