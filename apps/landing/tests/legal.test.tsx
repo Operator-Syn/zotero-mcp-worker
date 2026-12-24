@@ -242,7 +242,7 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('or when you write to us about a Ko-fi payment made without an account');
     // No Ko-fi message is sent: the code mail is gone and the page no longer promises one.
     expect(privacy).not.toContain('A redeem code bought through Ko-fi is sent the same way');
-    expect(read('apps/mcp/src/mail.ts')).not.toContain('donation-code');
+    expect(read('packages/core/src/mail.ts')).not.toContain('donation-code');
     expect(privacy).toContain('handles a donation made through its site.');
     expect(terms).toContain('Ko-fi handles a payment made through its site under its own');
     expect(terms).toContain(
@@ -251,7 +251,7 @@ describe('the privacy policy states what the code stores', () => {
   });
 
   it('says what is sent to the mailer, which is what the request payload carries (#134)', () => {
-    const mail = read('apps/mcp/src/mail.ts');
+    const mail = read('packages/core/src/mail.ts');
     expect(mail).toContain("'https://api.mailjet.com/v3.1/send'");
     // The address goes in as the only recipient, and the sender is the role address Mailjet validated.
     expect(mail).toContain('To: [{ Email: input.to }]');
