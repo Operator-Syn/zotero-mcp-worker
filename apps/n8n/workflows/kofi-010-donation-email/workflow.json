@@ -155,15 +155,6 @@
           },
           "conditions": [
             {
-              "id": "is-created",
-              "leftValue": "={{ $json.body.created }}",
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              },
-              "rightValue": true
-            },
-            {
               "id": "is-pending",
               "leftValue": "={{ $json.body.outcome }}",
               "operator": {
@@ -309,7 +300,7 @@
         "operation": "executeQuery",
         "query": "@file:sql/workflow-log-insert.sql",
         "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'decision', 'info', $json.delivery?.kofiTransactionId ?? null, $json.delivery?.messageId ?? null, ($json.body?.outcome === 'pending' && $json.body?.created !== true) ? 'pending_replay' : ($json.body?.outcome ?? 'unknown'), { workerStatus: $json.status ?? null, created: $json.body?.created ?? null, received: $json.body?.received ?? null, amount: $json.delivery?.amount ?? null, emailPresent: Boolean($json.delivery?.email) }, null ] }}"
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'decision', 'info', $json.delivery?.kofiTransactionId ?? null, $json.delivery?.messageId ?? null, $json.claim === 'sent' ? 'email_already_sent' : ($json.claim === 'not_claimable' ? 'email_not_claimable' : (($json.body?.outcome === 'pending' && $json.body?.created !== true) ? 'pending_replay' : ($json.body?.outcome ?? 'unknown'))), { workerStatus: $json.status ?? null, created: $json.body?.created ?? null, received: $json.body?.received ?? null, amount: $json.delivery?.amount ?? null, emailPresent: Boolean($json.delivery?.email), claim: $json.claim ?? null, emailAttempt: $json.attempt ?? null, claimStatus: $json.claimStatus ?? null, claimError: $json.claimError ?? null }, null ] }}"
         }
       },
       "id": "b1a0c0f2-1111-4111-8111-000000000012",
@@ -317,8 +308,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.7,
       "position": [
-        1320,
-        60
+        1540,
+        260
       ],
       "credentials": {
         "postgres": {
@@ -334,7 +325,7 @@
         "operation": "executeQuery",
         "query": "@file:sql/workflow-log-insert.sql",
         "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', $('Fetch Donation Code').first().json.codeStatus === 'ok' ? 'info' : 'warn', $('Fetch Donation Code').first().json.delivery?.kofiTransactionId ?? null, $('Fetch Donation Code').first().json.delivery?.messageId ?? null, $('Fetch Donation Code').first().json.codeStatus === 'ok' ? 'email_sent' : 'email_sent_without_code', { gmailId: $json.id ?? null, gmailThreadId: $json.threadId ?? null, codeStatus: $('Fetch Donation Code').first().json.codeStatus ?? null, codeError: $('Fetch Donation Code').first().json.codeError ?? null, codeAttempts: $('Fetch Donation Code').first().json.attempts ?? null, amount: $('Fetch Donation Code').first().json.delivery?.amount ?? null }, $('Fetch Donation Code').first().json.codeError ?? null ] }}"
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', ($('Fetch Donation Code').first().json.codeStatus === 'ok' && $json.marked === true) ? 'info' : 'warn', $('Fetch Donation Code').first().json.delivery?.kofiTransactionId ?? null, $('Fetch Donation Code').first().json.delivery?.messageId ?? null, $json.marked !== true ? 'email_sent_state_unmarked' : ($('Fetch Donation Code').first().json.codeStatus === 'ok' ? 'email_sent' : 'email_sent_without_code'), { gmailId: $('Send Claim Email').first().json.id ?? null, gmailThreadId: $('Send Claim Email').first().json.threadId ?? null, codeStatus: $('Fetch Donation Code').first().json.codeStatus ?? null, codeError: $('Fetch Donation Code').first().json.codeError ?? null, codeAttempts: $('Fetch Donation Code').first().json.attempts ?? null, amount: $('Fetch Donation Code').first().json.delivery?.amount ?? null, emailAttempt: $json.attempt ?? null, stateMarked: $json.marked ?? null, markStatus: $json.markStatus ?? null, markError: $json.markError ?? null }, $json.markError ?? $('Fetch Donation Code').first().json.codeError ?? null ] }}"
         }
       },
       "id": "b1a0c0f2-1111-4111-8111-000000000013",
@@ -359,7 +350,7 @@
         "operation": "executeQuery",
         "query": "@file:sql/workflow-log-insert.sql",
         "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', 'error', $('Fetch Donation Code').first().json.delivery?.kofiTransactionId ?? null, $('Fetch Donation Code').first().json.delivery?.messageId ?? null, 'email_failed', { codeStatus: $('Fetch Donation Code').first().json.codeStatus ?? null, codeError: $('Fetch Donation Code').first().json.codeError ?? null, amount: $('Fetch Donation Code').first().json.delivery?.amount ?? null, gmailError: $json.error?.description ?? $json.error?.message ?? $json.message ?? $json.description ?? null }, typeof $json.error === 'string' ? $json.error : ($json.error?.message ?? $json.error?.description ?? $json.message ?? $json.description ?? 'gmail send failed') ] }}"
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', 'error', $('Fetch Donation Code').first().json.delivery?.kofiTransactionId ?? null, $('Fetch Donation Code').first().json.delivery?.messageId ?? null, 'email_failed', { codeStatus: $('Fetch Donation Code').first().json.codeStatus ?? null, codeError: $('Fetch Donation Code').first().json.codeError ?? null, amount: $('Fetch Donation Code').first().json.delivery?.amount ?? null, emailAttempt: $json.attempt ?? null, stateMarked: $json.marked ?? null, markStatus: $json.markStatus ?? null, markError: $json.markError ?? null, gmailError: $json.gmailError ?? null }, $json.gmailError ?? 'gmail send failed' ] }}"
         }
       },
       "id": "b1a0c0f2-1111-4111-8111-000000000014",
@@ -377,6 +368,162 @@
         }
       },
       "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/claim-email-send.js"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000016",
+      "name": "Claim Email Send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1210,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "claim-granted",
+              "leftValue": "={{ $json.claim }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "granted"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000017",
+      "name": "Claim Granted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1320,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "claim-in-progress",
+              "leftValue": "={{ $json.claim }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "in_progress"
+            },
+            {
+              "id": "claim-error",
+              "leftValue": "={{ $json.claim }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "error"
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000018",
+      "name": "Claim Retryable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1430,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "@file:sql/workflow-log-insert.sql",
+        "options": {
+          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', 'error', $json.delivery?.kofiTransactionId ?? null, $json.delivery?.messageId ?? null, $json.claim === 'in_progress' ? 'email_in_progress' : 'email_claim_failed', { claim: $json.claim ?? null, claimStatus: $json.claimStatus ?? null, claimError: $json.claimError ?? null, amount: $json.delivery?.amount ?? null, emailPresent: Boolean($json.delivery?.email) }, $json.claimError ?? ($json.claim === 'in_progress' ? 'email claim in progress' : 'email claim failed') ] }}"
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000019",
+      "name": "Log Email Retry",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1540,
+        160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ON_IMPORT",
+          "name": "Eisora Log DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'email_retry' } }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "b1a0c0f2-1111-4111-8111-00000000001a",
+      "name": "Respond Email Retry",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1650,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/mark-email-sent.js"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-00000000001b",
+      "name": "Mark Email Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1650,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/mark-email-failed.js"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-00000000001c",
+      "name": "Mark Email Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1650,
+        40
+      ]
     }
   ],
   "connections": {
@@ -475,7 +622,7 @@
       "main": [
         [
           {
-            "node": "Fetch Donation Code",
+            "node": "Claim Email Send",
             "type": "main",
             "index": 0
           }
@@ -483,6 +630,64 @@
         [
           {
             "node": "Log Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Email Send": {
+      "main": [
+        [
+          {
+            "node": "Claim Granted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Granted?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Donation Code",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Claim Retryable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Retryable?": {
+      "main": [
+        [
+          {
+            "node": "Log Email Retry",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Email Retry": {
+      "main": [
+        [
+          {
+            "node": "Respond Email Retry",
             "type": "main",
             "index": 0
           }
@@ -526,11 +731,33 @@
       "main": [
         [
           {
-            "node": "Log Email Sent",
+            "node": "Mark Email Sent",
             "type": "main",
             "index": 0
           }
         ],
+        [
+          {
+            "node": "Mark Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Email Sent": {
+      "main": [
+        [
+          {
+            "node": "Log Email Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Email Failed": {
+      "main": [
         [
           {
             "node": "Log Email Failed",
@@ -555,7 +782,7 @@
       "main": [
         [
           {
-            "node": "Respond OK",
+            "node": "Respond Email Retry",
             "type": "main",
             "index": 0
           }
