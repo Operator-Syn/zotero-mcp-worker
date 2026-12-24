@@ -541,8 +541,18 @@ alphabet, any other length, or a value of 2^128 or more is not a code. The forma
 
 **Storage.** Only the SHA-256 of the canonical 26 characters is stored (`donation_codes.code_hash`, migration
 `0022`), so every way of typing one code reaches one row and a copy of the database spends nothing. 128 random
-bits leave nothing to guess, so a fast hash is enough. The plaintext is printed once, to the operator who
-issued it, and is never stored, logged, audited, or echoed in a response.
+bits leave nothing to guess, so a fast hash is enough. The plaintext is never stored, logged, audited, or
+echoed in an operator response.
+
+**A code for a Ko-fi donation.** Migration `0025` adds nullable `donation_codes.kofi_transaction_id` with a
+partial unique index and a foreign key to `kofi_donations` (`ON DELETE SET NULL`). Operator codes keep it NULL
+and behave exactly as before. For a pending, unclaimed Ko-fi payment, `POST /kofi/code` derives the code
+statelessly with HMAC-SHA-256 over `'kofi-code:v1:' || kofi_transaction_id` from `KOFI_CODE_KEY`, takes its
+first 16 bytes in this same 128-bit Crockford format, and stores only its SHA-256 through
+`DonationCodeRepository.issueKofi(codeHash, kofiTransactionId, Date.now())`. The insert is an `INSERT ... SELECT`
+from the payment row (`ON CONFLICT DO NOTHING` on the unique link), so a repeat returns the same code and one
+payment never gets two rows; the plaintext is returned to the internal authenticated caller only and never
+reaches the database or a log.
 
 **Issuing.** `bun scripts/donation-code.ts issue --amount 25.00 [--remote]` validates the amount with
 `donationAmountAccepted` (the same rule the donation routes use), inserts the hash and the amount, reads the
@@ -556,24 +566,34 @@ refuse a suspended tenant: this is the person's own payment arriving.
 
 The spend, the boost and the audit row are one `db.batch()` (`DonationCodeRepository.redeem`):
 
-1. the boost, `UPDATE tenants SET boost_until = MAX(COALESCE(boost_until, now), now) + 30 days` (the same
-   text as the webhook's, `BOOST_EXTENSION` in `packages/core/src/tenants.ts`) `WHERE id = ? AND EXISTS
-   (an unspent code with this hash)`;
+1. the boost, `UPDATE tenants SET boost_until = ?` (the same formula as the webhook's, `BOOST_EXTENSION` in
+   `packages/core/src/tenants.ts`) `WHERE id = ? AND EXISTS` an unspent code with this hash **and**, when the
+   code is linked to a Ko-fi payment, that payment is still `pending` and `claimed_at IS NULL`;
 2. one `donation_received` audit row (`actor_kind` `account`, `actor_id` the account id, `field` `donation`,
-   `event_id` NULL, `amount` the code's) `SELECT`ed from the same unspent code;
+   `event_id` NULL, `amount` the code's) `SELECT`ed from the same unspent, still-claimable code;
 3. the spend, `UPDATE donation_codes SET redeemed_at = ?, redeemed_tenant_id = ? WHERE code_hash = ? AND
-   redeemed_at IS NULL RETURNING amount`.
+   redeemed_at IS NULL` (with the same pending+unclaimed guard for a linked code) `RETURNING amount`;
+4. for a linked code only, the payment's claim: `UPDATE kofi_donations SET claimed_at = ?, claimed_tenant_id = ?
+   WHERE kofi_transaction_id = (the code just spent by this tenant at `now`) AND outcome = 'pending' AND
+   claimed_at IS NULL`. An operator code has no link and matches nothing.
 
 **Why the guard is on the first two statements, and why they come first.** A D1 batch is one transaction, but
 it does not stop when a statement matches no row: a batch of `[spend, boost, audit]` for a spent or unknown code
 would still extend the boost and write an audit row. So the statements that grant carry the condition "this
-code exists and is unspent", and the statement that spends it runs **last**. A batch is a single transaction
-and D1 runs batches one at a time, so all three statements see the same state: a spendable code gets all
-three, and a spent or unknown one gets none. The tempting alternative (spend first, then guard on
-`redeemed_at = now AND redeemed_tenant_id = tenant`) is wrong: that condition is also true for a second request
-from the same tenant in the same millisecond, which would extend the boost twice for one code. Nothing here
-depends on the clock being unique. The route reads `Date.now()` once and uses it for the spend, the boost and
-the audit row.
+code exists and is unspent, and any linked Ko-fi payment is pending and unclaimed", and the spend runs
+**before** the claim but **after** those grants. A batch is a single transaction and D1 runs batches one at a
+time, so all statements see the same state: a spendable code gets all its grants, and a spent, unknown or
+already-claimed one gets none. The tempting alternative (spend first, then guard on `redeemed_at = now AND
+redeemed_tenant_id = tenant`) is wrong: that condition is also true for a second request from the same tenant
+in the same millisecond, which would extend the boost twice for one code. Nothing here depends on the clock
+being unique. The route reads `Date.now()` once and uses it for the spend, the boost, the audit row and, for a
+linked code, the payment's claim.
+
+**One single-use mutex across code and email claim.** Because the code batch marks the linked payment claimed
+only while it is pending+unclaimed, and the email claim batch marks the payment only while pending+unclaimed,
+the two doors cannot both grant. Redeem then email claim → the claim lists nothing and writes no boost or
+audit; email claim first → redeem answers its existing `422` refusal and writes nothing; a racing pair grants
+exactly one; two concurrent redeems grant one. The email-claim side is owned by `docs/16-kofi.md`.
 
 **The answers.** `200`:
 
