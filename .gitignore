@@ -30,3 +30,7 @@ npm-debug.log*
 
 # OS noise
 .DS_Store
+# Python bytecode caches (the onboarding check scripts and apps/n8n/scripts)
+__pycache__/
+*.pyc
+
