@@ -95,6 +95,24 @@ Permissions are not persisted: `zotero_credentials` has no permissions column an
 
 `POST /connect/disconnect` in `apps/mcp` deletes the tenant's credential row, ends the session and clears the shared session cookie with matching path and domain. A second call is still `200`. `tenants.status` has no `revoked` value, and `suspended` is only ever set by an operator (the prepaid grace ladder that used to set it went with the donation model), so revocation is the absence of an active credential; the tenant row stays so a reconnect can attach a new key. The MCP gate's existing `403` no-key refusal is what a client sees next. The `connect_session:<id>` record does not outlive the disconnect: `apps/mcp` asks `endConnectSession` for the id in the cookie, so the old cookie value answers `401` on `/connect/state`. If that call fails the disconnect has already happened and still answers `200`, the cookie is cleared and the record expires on its own.
 
+### Account deletion (issue #324)
+
+The MCP Worker owns the Connect routes; this Worker owns the RPCs that keep sessions, OAuth grants and pending
+refusals out of its database. `revokeAccountGrants(accountId)` uses the provider API's `listUserGrants(String(accountId),
+{ limit, cursor })` (paginated to the end) and `revokeGrant(grant.id, String(accountId))` to revoke every connected
+agent's grant and tokens. `endAccountSessions(accountId)` deletes every `connect_sessions` row for the account and
+every `connect_session:<id>` KV copy, and sets the durable `account_pending:<accountId>` KV marker. `clearAccountPending`
+removes that marker. While the marker is present and D1 is unreachable, `validateConnectSession` treats an ordinary
+session as pending.
+
+A session created by a sign-in during the grace period carries `pending = 1`; a session from before the request
+carries `0`. `validateConnectSession` checks `deletion_scheduled_for`/`deletion_requested_at` (falling back to the
+KV marker when D1 cannot be read) and returns `null` for a `pending = 0` session on a pending account, so a stale
+KV or D1 copy cannot keep a pre-request device signed in. A `pending = 1` session still validates for the MCP
+pending notice, Cancel deletion and sign-out. The Google `/auth/google/callback` and the consent POST both refuse a
+pending account with `access_denied` and the sentence `This account is scheduled for deletion.`; no grant or code is
+issued. See `apps/mcp/docs/18-account-deletion.md` for the route and purge contract.
+
 ## Run it locally
 
 ```bash
