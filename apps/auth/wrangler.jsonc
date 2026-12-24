@@ -6,6 +6,8 @@
  * Required secrets are never stored here:
  *   wrangler secret put GOOGLE_CLIENT_ID
  *   wrangler secret put GOOGLE_CLIENT_SECRET
+ *   wrangler secret put MAILJET_API_KEY
+ *   wrangler secret put MAILJET_SECRET_KEY
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
@@ -42,6 +44,8 @@
   "secrets": {
     // No Zotero key, and no keyring: this Worker never reads, receives,
     // encrypts or decrypts one. The MCP Worker owns all three.
-    "required": ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]
+    // The Mailjet pair is the mailer's: the first sign-in sends the welcome (issue #249),
+    // so this Worker holds its own copy of the same two secrets; secrets are per Worker.
+    "required": ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "MAILJET_API_KEY", "MAILJET_SECRET_KEY"]
   }
 }
