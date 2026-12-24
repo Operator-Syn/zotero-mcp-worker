@@ -26,22 +26,27 @@ The workflow only reads the Worker's answers:
 | `200 { ..., outcome: 'no_email' \| 'ignored:*' }` | no email, answers `200 { received: true }` |
 | anything else (401, 400, 413, 500, network) | answers `500 { error: 'worker_failed' }` so Ko-fi retries |
 
-The email is best-effort: `Send Claim Email` is set to continue on error so a Gmail failure is
-recorded in the execution log and Ko-fi still answers `200` (the donation is recorded; the donor can
-still claim on the dashboard).
+The email is best-effort: `Send Claim Email` is set to continue on the error output so a Gmail failure
+is logged to `workflow_log` (`email_failed`) and Ko-fi still answers `200` (the donation is recorded;
+the donor can still claim on the dashboard).
 
-If the code fetch fails after its one retry, the email is still sent without the code paragraph and
-the failure is logged with `console.error`; a recorded donation never loses its email.
+If the code fetch fails after its one retry, the email is still sent without the code paragraph and a
+`warn` log row records `email_sent_without_code` with the fetch error; a recorded donation never
+loses its email.
 
 ## Prerequisites
 
 | credential | type | used by |
 |---|---|---|
 | `Eisora Gmail` | `gmailOAuth2` | `Send Claim Email` |
+| `Eisora Log DB` | `postgres` | `Log Malformed`, `Log Worker Failure`, `Log Skipped`, `Log Email Sent`, `Log Email Failed` |
 
-Create it in the n8n UI over NetBird — see `docs/operations/01-deployment.md`. The `From:` is
-`operator.synaciel@gmail.com`, the account the credential authenticates, and n8n's Gmail OAuth2
-credential grants read/modify on that mailbox.
+Create `Eisora Gmail` in the n8n UI over NetBird — see `docs/operations/01-deployment.md`. The
+`From:` is `operator.synaciel@gmail.com`, the account the credential authenticates, and n8n's Gmail
+OAuth2 credential grants read/modify on that mailbox. `Eisora Log DB` connects to the stack's own
+PostgreSQL (`host postgres`, port `5432`, database `n8n`, user `n8n`, password `POSTGRES_PASSWORD`
+from the stack `.env`); create it once in the same UI, and apply
+`infra/postgres/01-workflow-log.sql` to create `workflow_log`.
 
 The Worker needs `KOFI_CODE_KEY` (the HMAC key the code is derived with) and `KOFI_CODE_TOKEN` (the
 bearer this workflow presents to `POST /kofi/code`) set before its deploy; see
@@ -59,25 +64,72 @@ placeholder only; the real value lives in the gitignored `.env` beside this READ
 
 ## Nodes
 
-`Ko-fi Webhook` → `Parse Delivery` → `Malformed?` → (true) `Respond 400` / (false) `Forward to
-Worker` → `Worker Accepted?` → (false) `Respond Retry` / (true) `Should Email?` → (false) `Respond
-OK` / (true) `Fetch Donation Code` → `Send Claim Email` → `Respond OK`
+`Ko-fi Webhook` → `Parse Delivery` → `Malformed?` → (true) `Log Malformed` → `Respond 400` /
+(false) `Forward to Worker` → `Worker Accepted?` → (true) `Should Email?` → (false) `Log Skipped` →
+`Respond OK` / (true) `Fetch Donation Code` → `Send Claim Email` → (sent) `Log Email Sent` →
+`Respond OK` / (error) `Log Email Failed` → `Respond OK`; `Worker Accepted?` (false) →
+`Log Worker Failure` → `Respond Retry`
 
 - `Ko-fi Webhook` — POST `/webhook/kofi`, `responseMode: responseNode`. Ko-fi sends
   `application/x-www-form-urlencoded` with one `data` field holding JSON.
 - `Parse Delivery` — decodes `data`, keeps the payload re-encoded as `data=<encoded>` so the Worker
   receives the same fields, and reads the recipient and amount for the email. Malformed bodies
-  answer `400 { error: 'malformed_body' }`, like the Worker.
+  answer `400 { error: 'malformed_body' }`, like the Worker, and carry `malformedReason`
+  (`missing_data`, `invalid_json` or `not_object`) for the log.
 - `Forward to Worker` — posts the form body to `KOFI_010_WORKER_URL` and returns
-  `{ status, body, delivery }`; a non-200 never throws here.
+  `{ status, body, delivery }`; a non-200 never throws here. A transport failure returns `status: 0`
+  with `forwardError`, so the log says why the Worker could not be reached.
 - `Should Email?` — `body.created === true && body.outcome === 'pending'`.
 - `Fetch Donation Code` — `POST`s `{ kofi_transaction_id: delivery.kofiTransactionId }` to
   `KOFI_010_CODE_URL` with `Authorization: Bearer $env.KOFI_010_CODE_TOKEN`, retrying once on a 5xx
-  inside the node. Returns `{ delivery, code }`; a still-failed fetch logs with `console.error` and
-  returns `code: null` so the email still goes out.
+  inside the node. Returns `{ delivery, code, codeStatus, codeError, attempts }`; a still-failed
+  fetch sets `code: null`, `codeStatus: 'unavailable'` and the reason in `codeError` so the email
+  still goes out and the log records why.
 - `Send Claim Email` — Gmail, plain text, `appendAttribution: false`, the amount formatted to two
   decimals, the dashboard URL from `KOFI_010_DASHBOARD_URL`, and the code paragraph when `$json.code`
-  is present.
+  is present. `onError: continueErrorOutput`: a Gmail failure takes the error output to
+  `Log Email Failed`, never stopping the `200` answer.
+- `Log Malformed`, `Log Worker Failure`, `Log Skipped`, `Log Email Sent`, `Log Email Failed` —
+  Postgres nodes running `sql/workflow-log-insert.sql` with the credentials collapsing into an array
+  of nine values (see below). Each has `onError: continueRegularOutput` so a logging hiccup never
+  blocks the webhook answer.
+
+## Logging
+
+n8n execution storage is not a reliable place to diagnose a delivery: successful runs save no node
+data, failed runs expire, and `console.error` only reaches container logs. So every terminal outcome
+writes one row to `workflow_log` (created by `infra/postgres/01-workflow-log.sql`) through a Postgres
+node, and the `Respond …` node only runs after that write.
+
+| stage | when | outcomes | level |
+|---|---|---|---|
+| `parse` | body missing `data`, invalid JSON or not an object | `malformed_body` + `malformedReason` | `warn` |
+| `forward` | Worker unreachable or non-200 | `worker_unreachable`, `worker_http_<status>` | `error` |
+| `decision` | Worker accepted but no email sent (replay, `ignored:*`, `no_email`) | Worker outcome, replay as `pending_replay` | `info` |
+| `email` | after Gmail send | `email_sent`, `email_sent_without_code` | `info` / `warn` |
+| `email` | Gmail error output | `email_failed` | `error` |
+
+Columns: `logged_at`, `workflow`, `execution_id`, `stage`, `level`, `kofi_transaction_id`,
+`message_id`, `outcome`, `detail` (jsonb) and `error`. `detail` carries the diagnostic fields —
+HTTP status and Worker body, `created`, `amount`, `codeStatus`/`codeError`/`attempts`, Gmail message
+id or error message. **Never logged:** the redeem code, any token, the donor's email address or name
+(only `emailPresent: boolean`). The code-fetch failure reason is safe; the code itself never leaves
+its two nodes.
+
+Query it on node1:
+
+```sh
+docker compose exec -T postgres psql -U n8n -d n8n -c \
+  "SELECT logged_at, stage, level, outcome, kofi_transaction_id, detail, error
+     FROM workflow_log ORDER BY logged_at DESC LIMIT 20;"
+docker compose exec -T postgres psql -U n8n -d n8n -c \
+  "SELECT logged_at, stage, outcome, detail, error FROM workflow_log
+    WHERE kofi_transaction_id = '<transaction id>' ORDER BY logged_at;"
+```
+
+A delivery with **no row at all** means the execution died before reaching a terminal branch (for
+example n8n itself failed to start it) — look at the n8n execution/log while it is still retained;
+every branch does reach a log node.
 
 ## The email
 
@@ -95,7 +147,9 @@ data (`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`), so the code is not retained for t
 keeps its data for the execution retention window (`EXECUTIONS_MAX_AGE_HOURS`, 168 hours by default),
 which includes the code in the node input/output. That is accepted so a failed delivery stays
 debuggable; the code is single-use and the donor is the mailbox's owner. Remember the code is a
-bearer secret for the donation.
+bearer secret for the donation. `workflow_log` deliberately does not store the code, the token, or
+the donor's address — only `codeStatus`/`codeError` and `emailPresent` — so it is safe to read long
+after the execution data has expired.
 
 ## Running it
 
@@ -103,4 +157,10 @@ bearer secret for the donation.
 ./scripts/workflows.sh check
 ./scripts/workflows.sh import
 # then publish/activate in the UI; ./scripts/workflows.sh status must read armed
+```
+
+On a fresh host apply the log table before the first delivery:
+
+```sh
+docker compose exec -T postgres psql -U n8n -d n8n < infra/postgres/01-workflow-log.sql
 ```
