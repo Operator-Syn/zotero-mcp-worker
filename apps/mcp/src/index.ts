@@ -6,6 +6,7 @@
  *   GET  /health          liveness; reports the library only to an authenticated caller
  *   POST /mcp             MCP (JSON-RPC 2.0, Streamable HTTP, stateless)
  *   POST /paypal/webhook  verified PayPal donations; the signature is the credential
+ *   POST /kofi/webhook    Ko-fi donations; the body's verification token is the credential
  *
  * With `TENANCY_MODE=off` (the default) auth is the deployment's
  * `MCP_AUTH_TOKEN` and the library is the configured default. With
@@ -23,6 +24,7 @@ import { handleConnect } from './connect';
 import { sweepExpiredInvoices } from './donation-expiry';
 import { handleDonationWebhook } from './donations';
 import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
+import { handleKofiWebhook, KOFI_WEBHOOK_ROUTE } from './kofi';
 import { handleMcpPost, methodNotAllowed } from './mcp';
 import { mailNotice } from './notice-mail';
 import { handlePolicyNotice, POLICY_NOTICE_ROUTE } from './notices';
@@ -260,6 +262,13 @@ export default {
     // bearer and tenancy branches like `/connect` does.
     if (url.pathname === '/paypal/webhook') {
       return handleDonationWebhook(request, env);
+    }
+
+    // Ko-fi's payment webhook. Its credential is the verification token Ko-fi carries in the
+    // body, compared in constant time in `handleKofiWebhook`, so it sits outside the bearer,
+    // tenancy and Origin branches too: it is server-to-server and names no tenant.
+    if (url.pathname === KOFI_WEBHOOK_ROUTE) {
+      return handleKofiWebhook(request, env);
     }
 
     // The deploy's own notice to customers: the landing workflow calls this after

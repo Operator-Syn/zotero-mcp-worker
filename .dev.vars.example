@@ -55,3 +55,10 @@ PAYPAL_API_BASE=https://api-m.sandbox.paypal.com
 PAYPAL_CLIENT_ID=replace-with-the-paypal-app-client-id
 PAYPAL_CLIENT_SECRET=replace-with-the-paypal-app-client-secret
 PAYPAL_WEBHOOK_ID=replace-with-the-webhook-id-registered-for-paypal-webhook
+
+# --- Ko-fi donations ----------------------------------------------------------
+# POST /kofi/webhook trusts one thing: the verification token Ko-fi shows on its webhook settings page
+# (https://ko-fi.com/manage/webhooks) and repeats in every delivery. Ko-fi signs nothing, so anyone who
+# learns it can forge a donation: treat it like a password. Set it for production with:
+#   npx wrangler secret put KOFI_WEBHOOK_TOKEN
+# KOFI_WEBHOOK_TOKEN=replace-with-the-ko-fi-verification-token

@@ -16,6 +16,7 @@
  *   wrangler secret put MAILJET_API_KEY
  *   wrangler secret put MAILJET_SECRET_KEY
  *   wrangler secret put POLICY_NOTICE_TOKEN (shared with the landing deploy)
+ *   wrangler secret put KOFI_WEBHOOK_TOKEN (the verification token on Ko-fi's webhook page)
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
@@ -145,7 +146,8 @@
       "PAYPAL_WEBHOOK_ID",
       "MAILJET_API_KEY",
       "MAILJET_SECRET_KEY",
-      "POLICY_NOTICE_TOKEN"
+      "POLICY_NOTICE_TOKEN",
+      "KOFI_WEBHOOK_TOKEN"
     ]
   }
 }
