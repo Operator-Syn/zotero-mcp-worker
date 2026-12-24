@@ -1,9 +1,13 @@
-import { BOOST_DURATION_DAYS, DonationInvoiceRepository, effectiveLimits, TenantsRepository } from '@zmcp/core';
+import {
+  BOOST_DURATION_DAYS,
+  DonationInvoiceRepository,
+  effectiveLimits,
+  MAILJET_SEND_URL,
+  sendMail,
+  TenantsRepository,
+} from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
-import { receiptMailKey } from '../src/donations';
-import worker from '../src/index';
-import { sendMail } from '../src/mail';
 import {
   CARD_WIDTH_PX,
   desk,
@@ -16,16 +20,18 @@ import {
   paperOld,
   redPen,
   serif,
-} from '../src/mail-templates/palette';
-import { RECEIPT_REPLY_ADDRESS, receipt } from '../src/mail-templates/receipt';
-import { escapeHtml } from '../src/mail-templates/shared';
+} from '../../../packages/core/src/mail-templates/palette';
+import { RECEIPT_REPLY_ADDRESS, receipt } from '../../../packages/core/src/mail-templates/receipt';
+import { escapeHtml } from '../../../packages/core/src/mail-templates/shared';
+import { receiptMailKey } from '../src/donations';
+import worker from '../src/index';
 import { letterInstant } from '../src/notice-mail';
 import { forgetAccessToken } from '../src/paypal';
 import { db, resetSchema, seed, TEST_ENV, tenantA } from './helpers/isolation';
 
 /**
  * Issue #137: the receipt a donor gets when a verified, fully paid `PAID` delivery has granted the boost.
- * One `fetch` stub answers PayPal's token and verification endpoints and routes `api.mailjet.com` to a
+ * One `fetch` stub answers PayPal's token and verification endpoints and routes the Mailjet address to a
  * Mailjet mock, so a test counts the sends exactly. The clock is fixed, so the boost's end is a number the
  * test can state; the figures printed are compared with `effectiveLimits` and the core constants, never
  * with a literal.
@@ -69,7 +75,7 @@ function stubFetch(answer: () => Response | Promise<Response> = () => new Respon
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
-      if (url.hostname === 'api.mailjet.com') return mailjet(url.href, init);
+      if (url.hostname === new URL(MAILJET_SEND_URL).hostname) return mailjet(url.href, init);
       if (url.pathname === '/v1/oauth2/token')
         return Response.json({ access_token: 'test-access-token', expires_in: 3600 });
       if (url.pathname === '/v1/notifications/verify-webhook-signature') {
