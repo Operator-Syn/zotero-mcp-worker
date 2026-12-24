@@ -19,12 +19,10 @@ export const DONATION_BOOST_DAYS = 30;
 /**
  * The owner's Ko-fi page, which the donation panel opens in a new tab when a donor picks Ko-fi (issue #309).
  *
- * PROVISIONAL: the real page address is not recorded anywhere in this repository (Ko-fi answers a script with 403), so
- * this value awaits the owner's confirmation and must be checked before it ships. It is the only place the address is
- * written, and it is opened exactly as written: Ko-fi's hosted page chooses the amount and no prefill parameter is
- * documented, so nothing is ever appended to it.
+ * It is the only place the address is written, and it is opened exactly as written: Ko-fi's hosted page chooses the
+ * amount and no prefill parameter is documented, so nothing is ever appended to it.
  */
-export const KOFI_PAGE_URL = 'https://ko-fi.com/eisora';
+export const KOFI_PAGE_URL = 'https://ko-fi.com/operatorsynaciel';
 
 /**
  * The days of boost a number of donations buy, counted from the payment (rolling, not the calendar month).
