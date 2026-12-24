@@ -48,9 +48,25 @@ webhook event is `400` and changes no state. Everything PayPal may legitimately
 deliver — a partial payment, an unknown tenant, a refund, an event this endpoint
 does not handle — is `200`, because a `4xx` costs three days of retries.
 
-`PAYPAL_API_BASE` is a plain var (`https://api-m.paypal.com`); the client id,
-client secret and webhook id are Worker secrets. They are required bindings:
-without them every delivery fails verification rather than being trusted.
+`PAYPAL_API_BASE` is a plain var and its committed value is the **live** base
+(`https://api-m.paypal.com`); the client id, client secret and webhook id are
+Worker secrets from the live REST app, and the webhook is the one registered
+for `https://zotero-mcp.syn-forge.com/paypal/webhook` on that same app, with
+`INVOICING.INVOICE.PAID` and `INVOICING.INVOICE.REFUNDED` subscribed. They are
+required bindings: without them every delivery fails verification rather than
+being trusted.
+
+**Live and sandbox do not mix, and the order is the safety property (issue
+#189).** The sandbox base refuses live credentials and the live base refuses
+sandbox ones, as a `502` from the OAuth call; the webhook id is per app and
+per environment, so a delivery verified against the wrong one is refused. So
+the three secrets and the registered webhook are set for the live app first,
+and only then is `PAYPAL_API_BASE` flipped. A local `wrangler dev` run that
+wants the sandbox puts `PAYPAL_API_BASE=https://api-m.sandbox.paypal.com`
+(with sandbox credentials) in `.dev.vars`, which overrides the committed var;
+`.dev.vars.example` carries the line. `apps/mcp/tests/deployment.test.ts`
+fails if the committed var stops being the live base or the file names the
+sandbox host again.
 
 ## What grants
 

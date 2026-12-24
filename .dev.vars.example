@@ -47,8 +47,11 @@ RENDER_TOKEN=replace-with-the-renderers-x-render-token
 
 # --- Donations --------------------------------------------------------------
 # POST /paypal/webhook verifies every delivery by postback. PAYPAL_API_BASE is
-# a plain var in wrangler.jsonc; the other three are secrets. Use the sandbox
-# base locally: https://api-m.sandbox.paypal.com
+# a plain var in wrangler.jsonc, and the committed value is the LIVE base
+# (issue #189). A local run overrides it here so `wrangler dev` talks to the
+# sandbox instead of creating real invoices: keep this line in `.dev.vars`, set
+# to the sandbox base, with sandbox credentials.
+PAYPAL_API_BASE=https://api-m.sandbox.paypal.com
 PAYPAL_CLIENT_ID=replace-with-the-paypal-app-client-id
 PAYPAL_CLIENT_SECRET=replace-with-the-paypal-app-client-secret
 PAYPAL_WEBHOOK_ID=replace-with-the-webhook-id-registered-for-paypal-webhook
