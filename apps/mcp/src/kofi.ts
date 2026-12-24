@@ -26,6 +26,7 @@ import {
   deriveKofiDonationCode,
   donationAmountAccepted,
   isMailAddress,
+  KOFI_DONATION_MIN_AMOUNT,
   KofiDonationRepository,
   type KofiOutcome,
 } from '@zmcp/core';
@@ -134,9 +135,9 @@ interface Delivery {
 
 /**
  * What a verified delivery is worth, and the outcome it starts in. The order is the order a person would
- * ask: is it a donation, in the one currency, for an amount a donation may be, and is there an address to
- * deliver the code to. Personal data is kept only for a payment that gets that far: an ignored payment keeps no
- * address and no name.
+ * ask: is it a donation, in the one currency, for an amount at or above Ko-fi's own floor, and is there an
+ * address to deliver the code to. Personal data is kept only for a payment that gets that far: an ignored
+ * payment keeps no address and no name.
  */
 function classify(fields: Record<string, unknown>, kofiTransactionId: string, messageId: string): Delivery {
   const type = typeof fields.type === 'string' ? fields.type.slice(0, 40) : 'unknown';
@@ -146,7 +147,9 @@ function classify(fields: Record<string, unknown>, kofiTransactionId: string, me
 
   if (fields.type !== 'Donation') return { ...base, outcome: 'ignored:type' };
   if (fields.currency !== DONATION_CURRENCY) return { ...base, outcome: 'ignored:currency' };
-  if (donationAmountAccepted(fields.amount) === null) return { ...base, outcome: 'ignored:amount' };
+  if (donationAmountAccepted(fields.amount, KOFI_DONATION_MIN_AMOUNT) === null) {
+    return { ...base, outcome: 'ignored:amount' };
+  }
 
   const fromName = typeof fields.from_name === 'string' ? fields.from_name.slice(0, MAX_NAME_LENGTH) : null;
   if (!isMailAddress(fields.email)) return { ...base, fromName, outcome: 'no_email' };

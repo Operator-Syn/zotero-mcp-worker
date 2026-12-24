@@ -3,14 +3,18 @@ import {
   DONATION_CURRENCY,
   DONATION_INVOICE_SQL,
   DONATION_INVOICE_TTL_MS,
+  DONATION_MAX_AMOUNT,
+  DONATION_MIN_AMOUNT,
   DonationInvoiceRepository,
   DonationRepository,
   DonationStatementRepository,
+  donationAmountAccepted,
   donationIdempotencyKeyAccepted,
   donationInvoice,
   invoiceAmount,
   invoiceTenantId,
   isFullyPaid,
+  KOFI_DONATION_MIN_AMOUNT,
   TENANT_REFERENCE_PREFIX,
   TenantsRepository,
 } from '@zmcp/core';
@@ -962,5 +966,25 @@ describe('DonationStatementRepository (#171)', () => {
       .first<{ redeemed_at: number | null; redeemed_tenant_id: string | null }>();
     expect(stored).toEqual({ redeemed_at: 2_000, redeemed_tenant_id: null });
     await expect(repo().listForTenant(TENANT, null, 10)).resolves.toEqual({ rows: [], hasMore: false });
+  });
+});
+
+describe('donationAmountAccepted', () => {
+  it("keeps PayPal's default floor of 1.25 and ceiling 500.00", () => {
+    expect([DONATION_MIN_AMOUNT, DONATION_MAX_AMOUNT]).toEqual(['1.25', '500.00']);
+    expect(donationAmountAccepted('1.25')).toBe('1.25');
+    expect(donationAmountAccepted('1.24')).toBeNull();
+    expect(donationAmountAccepted('500.00')).toBe('500.00');
+    expect(donationAmountAccepted('500.01')).toBeNull();
+  });
+
+  it("applies Ko-fi's own floor of 1.00 while sharing the ceiling", () => {
+    expect(KOFI_DONATION_MIN_AMOUNT).toBe('1.00');
+    expect(donationAmountAccepted('1.00', KOFI_DONATION_MIN_AMOUNT)).toBe('1.00');
+    expect(donationAmountAccepted('1.24', KOFI_DONATION_MIN_AMOUNT)).toBe('1.24');
+    expect(donationAmountAccepted('0.99', KOFI_DONATION_MIN_AMOUNT)).toBeNull();
+    expect(donationAmountAccepted('500.00', KOFI_DONATION_MIN_AMOUNT)).toBe('500.00');
+    expect(donationAmountAccepted('500.01', KOFI_DONATION_MIN_AMOUNT)).toBeNull();
+    expect(donationAmountAccepted('0.00', KOFI_DONATION_MIN_AMOUNT)).toBeNull();
   });
 });

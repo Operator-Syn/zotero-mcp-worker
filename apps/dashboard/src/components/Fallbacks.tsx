@@ -16,8 +16,14 @@ export function NotFound() {
   );
 }
 
-/** A render that failed. It says so, and offers the one useful move. */
-export function ErrorView({ error }: { readonly error: unknown }) {
+/** A render that failed. It says so, and offers the one useful move: a fresh document. */
+export function ErrorView({
+  error,
+  reload = () => window.location.reload(),
+}: {
+  readonly error: unknown;
+  readonly reload?: () => void;
+}) {
   const message = error instanceof Error ? error.message : 'Unknown error';
   return (
     <main className="mx-auto max-w-3xl px-5 py-24">
@@ -25,9 +31,9 @@ export function ErrorView({ error }: { readonly error: unknown }) {
         <p className="font-pen text-[5rem] leading-[0.85] text-red-pen">that did not print</p>
         <h1 className="mt-4 font-serif text-3xl font-bold">Something broke while setting this page.</h1>
         <p className="mt-3 break-words font-code text-sm text-ink-soft">{message}</p>
-        <Link to="/" className="pen-button mt-8">
+        <button type="button" onClick={reload} className="pen-button mt-8">
           Try again
-        </Link>
+        </button>
       </Sheet>
     </main>
   );

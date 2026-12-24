@@ -15,12 +15,15 @@ script to import, never retyped.
 
 ## Consent comes first
 
-**A message that is not a direct answer to something the customer did may not be sent until the
-consent decision (issue #136) is recorded.** This page owns that prerequisite. `key-added`, `key-removed`, `token-created`,
-`token-revoked` and `receipt` are `service` messages: pasting or disconnecting a Zotero key, and making or revoking an access token,
-is the customer's own action and the mail answers it (a receipt answers the donor's own payment), which is why issue #136 lists the connect-key slice as one that "may ship first". It is therefore not held by the
-decision. Any template that is not `service` is, and the mailer itself cannot know which is which, so the
-rule is stated here and a reviewer of the route that adds such a template checks it.
+**The class decides the gate, and issue #136 records the decision.** `packages/core/docs/09-email-classes.md`
+owns the classes and the rules. `welcome`, `key-added`, `key-removed`, `token-created`, `token-revoked`,
+`receipt`, `allowance-spent`, `boost-ending` and `policy-updated` are `service`: they answer the customer's own
+action or a fact about their own account, so they need no consent record and carry no footer or removal link.
+A template that is not `service` is `marketing` (non-transactional): the mailer reads the per-address decision
+after claiming the log row, refuses with the named `consent` failure when the record is missing or withdrawn,
+logs the failed attempt, and never calls the provider. A granted marketing message gets the mailer's footer
+and a removal link built from the token the mailer mints; only the token's SHA-256 is stored. A
+transactional message still arrives after someone leaves the list.
 
 ## The rules
 
@@ -35,9 +38,10 @@ rule is stated here and a reviewer of the route that adds such a template checks
   attempt is how a duplicate arrives, and a customer cannot un-receive an email. Sending again after a
   genuine failure is a deliberate act with a new key, decided by a person.
 - **A mail failure is never the caller's error.** `sendMail` resolves to a result in every case and
-  never throws or rejects: a missing secret, an unknown template, a bad address, a refusal, a 5xx, a
-  timeout and a dead network are each `{status: 'failed', reason, error}` plus a `console.error`. A
-  sign-in, a webhook or a tool call must not become a 500 because mail was down.
+  never throws or rejects: a missing secret, an unknown template, a bad address, a missing or withdrawn
+  consent record, a provider refusal, a 5xx, a timeout and a dead network are each
+  `{status: 'failed', reason, error}` plus a `console.error`. A sign-in, a webhook or a tool call must not
+  become a 500 because mail was down.
 - **The recipient is never taken from a request body.** The caller reads the address from
   `accounts.email` or a table, for a tenant it has already resolved; a caller that cannot name a tenant
   cannot send. The mailer refuses anything that is not a syntactically valid address before any fetch.
@@ -88,10 +92,14 @@ read). No code Mailjet does not send is invented. The deadline is `REQUEST_TIMEO
 
 ## Message classes
 
-Each template declares a class. `service` is the only one: a message the recipient's own action
-caused (connecting a key, paying a donation), which is why it carries no unsubscribe link. A message the customer did not cause
-(an announcement, a reminder) is not `service`, needs its own class with its own rules, and does not
-get added by giving a template the `service` label.
+Each template declares a class, and `MailClass` is `service | marketing`. `service` is transactional: a
+message the recipient's own action caused (connecting a key, making a token, paying a donation), or a fact
+about their own account (allowance spent, boost ending, policy change); it carries no footer and no removal
+link. `marketing` is non-transactional: it needs a granted per-address consent record, gets the footer and
+removal link appended by the mailer, and is refused when the record is missing or withdrawn. No template is
+registered as `marketing` today; adding one cannot skip the class's rules. Giving a template the `service`
+label never makes an announcement or reminder transactional. `09-email-classes.md` owns the copy rules, the
+security-subject rule and the quiet-hours rule.
 
 ## The call sites
 

@@ -486,9 +486,26 @@ its `redeemed_at` remains the truth of the spend, so it belongs to no tenant's h
   shortens nothing), `0` for `pending` and `cancelled`.
 - **Who may read.** Any signed-in account, suspended or not: money is not a reason to hide the record.
   Signed out is `401`; an account with no tenant, or a tenant with no rows, is `200` with an empty list.
+  A tenant that has never paid sees the empty state and the way to the Support Eisora button, never an
+  explanation of a feature they have not used.
 - **What it never carries.** No payer, funding source, address, fee, code identity or code hash, and no
   total. Summing money would have to name a currency, and a running figure reads as a balance when a
   donation buys time.
+- **What disconnect leaves (issue #172).** Disconnecting deletes the Zotero key, the cached copies, the
+  tenant's access tokens and its download links, and never `donation_invoices`, `donation_events` or
+  `tenants.boost_until`. The statement keeps reading the same rows through the same session after the
+  key is gone: a payment is not a cache to clean up, and a deleted receipt is a support ticket. The
+  boost stays because it is the tenant's own purchase, not a credential. `tests/connect.test.ts`
+  "disconnecting leaves the money record and the boost intact" owns both halves.
+- **It is not a second copy of the library.** The statement is money and days only: no library title,
+  item count or search history enters it. The route selects only the invoice and code columns
+  (`invoice_id`, `amount`, `currency`, `status`, `created_at`, `paid_at`, `redeemed_at`) and never joins
+  Zotero or reads the library. The same test asserts the row's keys are the closed money set and the
+  answer carries no library-shaped word.
+- **What a restore does.** `donation_invoices`, `donation_events`, `donation_codes` and
+  `tenants.boost_until` are in the D1 dump and come back exactly as dumped; a restore never recomputes a
+  boost from a payment row, so it never recreates a boost that was never granted. Rows written after
+  the dump are gone. `packages/core/docs/13-backups.md` owns the full rule.
 
 ### Two tables, one statement: `DonationStatementRepository` (#171)
 
@@ -552,11 +569,14 @@ first 16 bytes in this same 128-bit Crockford format, and stores only its SHA-25
 `DonationCodeRepository.issueKofi(codeHash, kofiTransactionId, Date.now())`. The insert is an `INSERT ... SELECT`
 from the payment row (`ON CONFLICT DO NOTHING` on the unique link), so a repeat returns the same code and one
 payment never gets two rows; the plaintext is returned to the internal authenticated caller only and never
-reaches the database or a log.
+reaches the database or a log. The Ko-fi webhook classifies a payment with
+`donationAmountAccepted(amount, KOFI_DONATION_MIN_AMOUNT)`, so its floor is `1.00` while `POST /connect/donate`
+and the operator script keep PayPal's `DONATION_MIN_AMOUNT` (`1.25`); the `500.00` ceiling is shared.
 
 **Issuing.** `bun scripts/donation-code.ts issue --amount 25.00 [--remote]` validates the amount with
-`donationAmountAccepted` (the same rule the donation routes use), inserts the hash and the amount, reads the
-row back, and only then prints the code on stdout. It is local unless `--remote` is given and says which
+`donationAmountAccepted` under its default floor `DONATION_MIN_AMOUNT` (`1.25`, the same rule
+`POST /connect/donate` uses; the Ko-fi webhook passes its own `KOFI_DONATION_MIN_AMOUNT`, `1.00`), inserts
+the hash and the amount, reads the row back, and only then prints the code on stdout. It is local unless `--remote` is given and says which
 database it touched. A database without migration `0022` refuses the insert and no code is printed.
 
 **Spending.** The body is `{ "code": "..." }` and only `code` is read; the tenant comes from the session

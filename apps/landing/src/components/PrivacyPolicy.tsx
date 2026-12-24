@@ -33,7 +33,12 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           paid, a notice when the day&apos;s allowance is spent or a boost is ending, and a notice when this policy or
           the terms change. Messages about your account go through Mailjet, which receives your email address to deliver
           them and nothing else. We keep a record of each message we send: which message, which address, what Mailjet
-          answered and when, so the same message can never be sent twice.
+          answered and when, so the same message can never be sent twice. If you agree to receive news or updates from
+          Eisora, we keep that decision against your email address and the kind of message, with when you made it and
+          the exact words you were shown at the time. We do not send those messages without that record, and you can
+          stop them from a link in any of them without signing in. Each such message carries a removal link, and we keep
+          a one-way hash of it, with the address and the kind of message it can end, so the link cannot be read back
+          from our database.
         </Item>
         <Item title="Your Zotero key">
           You paste in a Zotero API key so the service can reach your library, and we keep it encrypted with
@@ -220,11 +225,12 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           during those days shows the pending notice, where Cancel deletion stops the process. If you do not cancel,
           after {ACCOUNT_DELETION_DAYS} days a scheduled sweep deletes your stored Zotero key, your connections and
           their access tokens, permissions, usage counts, notices, download links, sessions, or the record of the
-          messages we sent you, and your account record, along with the copies of files kept under your connections.
-          Donation records, invoices, redeem-code records and the log of changes to your connection are kept, but
-          anonymised: your email, display name and account and connection identifiers are removed or replaced by one
-          random placeholder beginning deleted-user-, the log&apos;s actor is marked as the system, and the amounts,
-          dates and statuses stay. Unspent redeem codes keep their capacity.
+          messages we sent you, the record of your email choices and the removal links for them, and your account
+          record, along with the copies of files kept under your connections. Donation records, invoices, redeem-code
+          records and the log of changes to your connection are kept, but anonymised: your email, display name and
+          account and connection identifiers are removed or replaced by one random placeholder beginning deleted-user-,
+          the log&apos;s actor is marked as the system, and the amounts, dates and statuses stay. Unspent redeem codes
+          keep their capacity.
         </Item>
         <Item title="Backups">
           A copy of the database is taken every day and kept in our private storage for {BACKUP_DAYS} days, and

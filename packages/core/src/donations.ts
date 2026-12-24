@@ -357,6 +357,12 @@ export function donationInvoice(input: {
  * higher floor.
  */
 export const DONATION_MIN_AMOUNT = '1.25';
+/**
+ * Ko-fi's own floor: its page allows a $1.00 gift, so the Ko-fi webhook accepts an
+ * amount from `KOFI_DONATION_MIN_AMOUNT` up to the shared `DONATION_MAX_AMOUNT`,
+ * while PayPal's route and operator code minting keep `DONATION_MIN_AMOUNT`.
+ */
+export const KOFI_DONATION_MIN_AMOUNT = '1.00';
 export const DONATION_MAX_AMOUNT = '500.00';
 
 /**
@@ -381,18 +387,21 @@ export function donationIdempotencyKeyAccepted(key: unknown): string | null {
 export const DONATION_INVOICE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
- * The amount a signed-in donation may use, or null when it is not one.
+ * The amount a donation may use, or null when it is not one.
  *
  * The invoice's own rule first (a plain decimal, at most two fractional digits,
- * positive), then the floor and ceiling of `DONATION_MIN_AMOUNT` and
- * `DONATION_MAX_AMOUNT`, compared in millionths so `'1.24'` is under the floor
- * for the reason arithmetic gives, not because a float rounded. Null rather
- * than an exception: the caller answers HTTP, and the refusal shape is its own.
+ * positive), then the floor and ceiling of `minimum` (default
+ * `DONATION_MIN_AMOUNT`) and `DONATION_MAX_AMOUNT`, compared in millionths so
+ * `'1.24'` is under the default floor for the reason arithmetic gives, not
+ * because a float rounded. A rail with its own floor passes it, e.g.
+ * `KOFI_DONATION_MIN_AMOUNT` for the Ko-fi webhook; the ceiling is shared. Null
+ * rather than an exception: the caller answers HTTP, and the refusal shape is
+ * its own.
  */
-export function donationAmountAccepted(amount: unknown): string | null {
+export function donationAmountAccepted(amount: unknown, minimum: string = DONATION_MIN_AMOUNT): string | null {
   if (typeof amount !== 'string' || AMOUNT_SHAPE.exec(amount) === null) return null;
   const minor = moneyMinor({ value: amount });
-  const floor = moneyMinor({ value: DONATION_MIN_AMOUNT });
+  const floor = moneyMinor({ value: minimum });
   const ceiling = moneyMinor({ value: DONATION_MAX_AMOUNT });
   if (minor === null || floor === null || ceiling === null) return null;
   return minor >= floor && minor <= ceiling ? amount : null;
