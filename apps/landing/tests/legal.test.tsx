@@ -201,6 +201,34 @@ describe('the privacy policy states what the code stores', () => {
     expect(privacy).toContain('the account that spent it when a donation was spent as a redeem code');
   });
 
+  it('says what a Ko-fi payment keeps, as the schema does (#278)', () => {
+    const kofi = read('packages/core/migrations/0023_kofi_donations.sql');
+    for (const column of [
+      'kofi_transaction_id',
+      'message_id',
+      'amount',
+      'currency',
+      'email',
+      'from_name',
+      'received_at',
+      'outcome',
+    ]) {
+      expect(kofi).toContain(column);
+    }
+    // A payment that grants nothing keeps no address: the writer stores email and name only for a qualifying donation.
+    expect(read('apps/mcp/src/kofi.ts')).toContain("outcome: 'ignored:type'");
+    expect(privacy).toContain("A donation made through Ko-fi keeps the payment's own reference, its amount and");
+    expect(privacy).toContain(
+      "currency, when it arrived and what we did with it, with the supporter's display name and, if they chose",
+    );
+    expect(privacy).toContain('their email address, so the code can be sent');
+    expect(privacy).toContain(
+      'A redeem code bought through Ko-fi is sent the same way, to the address the supporter shared with Ko-fi.',
+    );
+    expect(privacy).toContain('handles a donation made through its site.');
+    expect(terms).toContain('Ko-fi handles a payment made through its site under its own');
+  });
+
   it('says what is sent to the mailer, which is what the request payload carries (#134)', () => {
     const mail = read('apps/mcp/src/mail.ts');
     expect(mail).toContain("'https://api.mailjet.com/v3.1/send'");
