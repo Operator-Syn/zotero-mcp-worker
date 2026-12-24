@@ -1,3 +1,4 @@
+import { CONTACT_EMAILS } from '~/content/legal';
 import { PRODUCT_NAME } from '~/content/site';
 import { MotionToggle } from './MotionToggle';
 import { ArrowMark, BurstMark, SquiggleMark, TickMark } from './marks';
@@ -83,7 +84,14 @@ export function Colophon() {
         <p className="text-[0.85rem] leading-relaxed text-ink-soft">
           {PRODUCT_NAME} is not affiliated with Zotero. Every library, reference and item in the demos is made up.
         </p>
-        <nav aria-label="Legal" className="flex gap-5 text-[0.85rem] text-ink-soft">
+        <nav aria-label="Legal" className="flex flex-wrap gap-5 text-[0.85rem] text-ink-soft">
+          <a
+            href={`mailto:${CONTACT_EMAILS[0]}`}
+            className="underline"
+            aria-label={`Email support at ${CONTACT_EMAILS[0]}`}
+          >
+            Email support: {CONTACT_EMAILS[0]}
+          </a>
           <a href="/privacy" className="underline">
             Privacy
           </a>
