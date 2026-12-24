@@ -29,6 +29,7 @@ import migration0023 from '../../../../packages/core/migrations/0023_kofi_donati
 import migration0024 from '../../../../packages/core/migrations/0024_kofi_donation_claims.sql?raw';
 import migration0025 from '../../../../packages/core/migrations/0025_donation_codes_kofi.sql?raw';
 import migration0026 from '../../../../packages/core/migrations/0026_kofi_claim_email_state.sql?raw';
+import migration0027 from '../../../../packages/core/migrations/0027_email_consent.sql?raw';
 import migration0028 from '../../../../packages/core/migrations/0028_account_deletion.sql?raw';
 import worker from '../../src/index';
 
@@ -153,6 +154,8 @@ function statements(sql: string): string[] {
 export async function resetSchema(): Promise<void> {
   await db().batch([
     db().prepare('DROP TABLE IF EXISTS email_log'),
+    db().prepare('DROP TABLE IF EXISTS email_unsubscribe_tokens'),
+    db().prepare('DROP TABLE IF EXISTS email_consent'),
     db().prepare('DROP TABLE IF EXISTS connect_sessions'),
     db().prepare('DROP TABLE IF EXISTS connect_states'),
     db().prepare('DROP TABLE IF EXISTS donation_codes'),
@@ -197,6 +200,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0024),
     ...statements(migration0025),
     ...statements(migration0026),
+    ...statements(migration0027),
     ...statements(migration0028),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
