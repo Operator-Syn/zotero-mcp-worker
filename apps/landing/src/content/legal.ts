@@ -40,6 +40,31 @@ export const FILE_COPY_DAYS = 7;
 export const FILE_EXPIRY_ENFORCED = true;
 
 /**
+ * How long a daily database backup stays in the private R2 bucket `eisora-d1-backups`. `.github/workflows/backup.yml`
+ * runs `scripts/backup-d1.mjs` every day at 16:17 UTC and uploads one dump under `d1/zotero-mcp-tenants/`. The owner's
+ * decision of 2026-12-24, the period `packages/core/docs/13-backups.md` proposed.
+ */
+export const BACKUP_DAYS = 180;
+
+/**
+ * Whether the bucket deletes dumps after `BACKUP_DAYS`. Nothing in the code does: it needs an object lifecycle rule on
+ * the bucket, set in Cloudflare. While this is `false` the pages promise a deletion that does not happen, so the deploy
+ * gate refuses. Set to `true` on 2026-12-24, when the rule `expire-old-dumps` (prefix `d1/`, expire objects after 180
+ * days) was added to `eisora-d1-backups` and read back with `wrangler r2 bucket lifecycle list eisora-d1-backups`. The
+ * bucket holds only the three files each run uploads under `d1/` (`scripts/backup-d1.mjs`). If the rule is ever removed,
+ * set this back to `false`.
+ */
+export const BACKUP_EXPIRY_ENFORCED = true;
+
+/**
+ * How far back D1 Time Travel keeps restore points for the production database. Cloudflare's plan window is 7 days on
+ * Workers Free and 30 days on Workers Paid (https://developers.cloudflare.com/d1/reference/time-travel/). Observed
+ * 2026-12-24 UTC: the account holds no Workers Paid subscription, and `wrangler d1 time-travel info zotero-mcp-tenants
+ * --timestamp` returned bookmarks back to the database's creation (2026-12-20T08:10Z) and refused every earlier time.
+ */
+export const TIME_TRAVEL_DAYS = 7;
+
+/**
  * The law the terms are governed by. The owner's decision of 2026-12-20. The privacy page names the Philippine Data
  * Privacy Act of 2012 for the same reason.
  */
@@ -75,20 +100,27 @@ interface Facts {
   readonly operator: string;
   readonly contacts: readonly string[];
   readonly expiryEnforced: boolean;
+  readonly backupExpiryEnforced: boolean;
 }
 
 /** Which facts are still open, by constant name, for a given set of values. Pure, so a test can hand it any set. */
-export function openFacts({ operator, contacts, expiryEnforced }: Facts): string[] {
+export function openFacts({ operator, contacts, expiryEnforced, backupExpiryEnforced }: Facts): string[] {
   const open: string[] = [];
   if (operator === UNSET || operator.trim() === '') open.push('OPERATOR_NAME');
   if (contacts.length === 0 || contacts.some((address) => address === UNSET || address.trim() === '')) {
     open.push('CONTACT_EMAILS');
   }
   if (!expiryEnforced) open.push('FILE_EXPIRY_ENFORCED');
+  if (!backupExpiryEnforced) open.push('BACKUP_EXPIRY_ENFORCED');
   return open;
 }
 
 /** The fields still open in this file. Empty means the pages can go out on this count. */
 export function unsetFields(): string[] {
-  return openFacts({ operator: OPERATOR_NAME, contacts: CONTACT_EMAILS, expiryEnforced: FILE_EXPIRY_ENFORCED });
+  return openFacts({
+    operator: OPERATOR_NAME,
+    contacts: CONTACT_EMAILS,
+    expiryEnforced: FILE_EXPIRY_ENFORCED,
+    backupExpiryEnforced: BACKUP_EXPIRY_ENFORCED,
+  });
 }
