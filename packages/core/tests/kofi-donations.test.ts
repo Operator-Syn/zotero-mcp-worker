@@ -1,18 +1,36 @@
 import { env } from 'cloudflare:test';
-import { KOFI_DONATION_SQL, type KofiDonationInput, KofiDonationRepository, kofiOutcomeRetryable } from '@zmcp/core';
+import {
+  AuditRepository,
+  BOOST_DURATION_DAYS,
+  KOFI_DONATION_SQL,
+  type KofiDonationInput,
+  KofiDonationRepository,
+  TenantsRepository,
+} from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
+import migration0001 from '../migrations/0001_tenants.sql?raw';
+import migration0003 from '../migrations/0003_tenant_boost.sql?raw';
+import migration0004 from '../migrations/0004_accounts.sql?raw';
+import migration0007 from '../migrations/0007_audit_events.sql?raw';
+import migration0008 from '../migrations/0008_donations.sql?raw';
+import migration0012 from '../migrations/0012_audit_credential_rotated.sql?raw';
+import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 import migration0023 from '../migrations/0023_kofi_donations.sql?raw';
+import migration0024 from '../migrations/0024_kofi_donation_claims.sql?raw';
 
 /**
- * Issue #278: the Ko-fi payment record. The migration is applied as written, so the primary key and the
- * CHECK these tests lean on are the deployment's. D1 survives across tests here, so every test starts from
- * no table.
+ * Issues #278 and #288: the Ko-fi payment record and its claim. The migrations are applied as written, so
+ * the primary key, the CHECK and the `claimed_at IS NULL` mutex these tests lean on are the deployment's.
+ * D1 survives across tests here, so every test starts from no schema.
  */
 
 const db = env.DB;
 const repo = new KofiDonationRepository(db);
 const NOW = 1_700_000_000_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const BOOST_MS = BOOST_DURATION_DAYS * DAY_MS;
 const TX = '1234abcd-1234-abcd-1234-abcd1234abcd';
+const ADDRESS = 'donor@example.com';
 
 function statements(sql: string): string[] {
   return sql
@@ -31,7 +49,7 @@ function input(overrides: Partial<KofiDonationInput> = {}): KofiDonationInput {
     type: 'Donation',
     amount: '5.00',
     currency: 'USD',
-    email: 'donor@example.com',
+    email: ADDRESS,
     fromName: 'Jo Donor',
     receivedAt: NOW,
     outcome: 'pending',
@@ -43,9 +61,46 @@ async function count(): Promise<number> {
   return (await db.prepare('SELECT COUNT(*) AS n FROM kofi_donations').first<{ n: number }>())?.n ?? -1;
 }
 
+async function person(name = 'donor'): Promise<{ accountId: number; tenantId: string }> {
+  const tenants = new TenantsRepository(db);
+  const account = await tenants.createAccount({ authIssuer: 'https://accounts.google.com', authSubject: name });
+  const tenantId = `acct_${account.id}`;
+  await tenants.createTenant({ id: tenantId, accountId: account.id });
+  return { accountId: account.id, tenantId };
+}
+
+async function boostOf(tenantId: string): Promise<number | null> {
+  return (await new TenantsRepository(db).getTenant(tenantId))?.boostUntil ?? null;
+}
+
+async function auditOf(tenantId: string) {
+  return new AuditRepository(db).listForTenant(tenantId);
+}
+
 beforeEach(async () => {
-  await db.prepare('DROP TABLE IF EXISTS kofi_donations').run();
-  await db.batch(statements(migration0023).map((sql) => db.prepare(sql)));
+  await db.batch([
+    db.prepare('DROP TABLE IF EXISTS kofi_donations'),
+    db.prepare('DROP TABLE IF EXISTS audit_events'),
+    db.prepare('DROP TABLE IF EXISTS donation_events'),
+    db.prepare('DROP TABLE IF EXISTS usage_rate'),
+    db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
+    db.prepare('DROP TABLE IF EXISTS usage_daily'),
+    db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
+    db.prepare('DROP TABLE IF EXISTS tenants'),
+    db.prepare('DROP TABLE IF EXISTS accounts'),
+  ]);
+  const migrations = [
+    migration0001,
+    migration0004,
+    migration0003,
+    migration0007,
+    migration0008,
+    migration0012,
+    migration0017,
+    migration0023,
+    migration0024,
+  ];
+  await db.batch(migrations.flatMap((sql) => statements(sql)).map((sql) => db.prepare(sql)));
 });
 
 describe('KofiDonationRepository.recordIfNew', () => {
@@ -57,11 +112,13 @@ describe('KofiDonationRepository.recordIfNew', () => {
       type: 'Donation',
       amount: '5.00',
       currency: 'USD',
-      email: 'donor@example.com',
+      email: ADDRESS,
       fromName: 'Jo Donor',
       receivedAt: NOW,
       outcome: 'pending',
       mailAttempts: 0,
+      claimedAt: null,
+      claimedTenantId: null,
     });
   });
 
@@ -73,7 +130,7 @@ describe('KofiDonationRepository.recordIfNew', () => {
     expect(await count()).toBe(1);
     const row = await repo.byTransaction(TX);
     expect(row?.messageId).toBe('message-1');
-    expect(row?.email).toBe('donor@example.com');
+    expect(row?.email).toBe(ADDRESS);
     expect(row?.receivedAt).toBe(NOW);
   });
 
@@ -111,58 +168,125 @@ describe('KofiDonationRepository.recordIfNew', () => {
   });
 });
 
-describe('outcomes and retryability', () => {
-  it('names exactly pending and mail_failed as retryable', () => {
-    expect(kofiOutcomeRetryable('pending')).toBe(true);
-    expect(kofiOutcomeRetryable('mail_failed')).toBe(true);
-    for (const outcome of ['code_sent', 'no_email', 'ignored:type', 'ignored:currency', 'ignored:amount', '']) {
-      expect(kofiOutcomeRetryable(outcome), outcome).toBe(false);
-    }
+describe('KofiDonationRepository.claimableForEmail', () => {
+  it('matches the address case-insensitively, only pending and unclaimed rows, oldest first', async () => {
+    await repo.recordIfNew(input({ kofiTransactionId: 'later', email: 'Donor@Example.COM', receivedAt: NOW + 20 }));
+    await repo.recordIfNew(input({ kofiTransactionId: 'earlier', email: ADDRESS, receivedAt: NOW + 10 }));
+    await repo.recordIfNew(input({ kofiTransactionId: 'ignored', email: ADDRESS, outcome: 'ignored:type' }));
+    await repo.recordIfNew(input({ kofiTransactionId: 'no-mail', email: ADDRESS, outcome: 'no_email' }));
+    await repo.recordIfNew(input({ kofiTransactionId: 'other', email: 'other@example.com' }));
+    // A claimed row is no longer offered.
+    const { tenantId } = await person('claimant');
+    await repo.recordIfNew(input({ kofiTransactionId: 'claimed', email: ADDRESS, receivedAt: NOW + 5 }));
+    expect(await repo.claim('claimed', tenantId, 1, NOW + 30)).not.toBeNull();
+
+    const rows = await repo.claimableForEmail('DONOR@example.com');
+    expect(rows.map((row) => row.kofiTransactionId)).toEqual(['earlier', 'later']);
+    expect(rows[0]).toMatchObject({ amount: '5.00', currency: 'USD', email: ADDRESS, receivedAt: NOW + 10 });
   });
 
-  it('moves pending to mail_failed, back to mail_failed, and on to code_sent', async () => {
-    await repo.recordIfNew(input());
-    expect(await repo.settle(TX, 'mail_failed')).toBe(true);
-    expect((await repo.byTransaction(TX))?.outcome).toBe('mail_failed');
-    expect(await repo.settle(TX, 'mail_failed')).toBe(true);
-    expect(await repo.settle(TX, 'code_sent')).toBe(true);
-    expect((await repo.byTransaction(TX))?.outcome).toBe('code_sent');
+  it('orders rows with the same instant by transaction id', async () => {
+    await repo.recordIfNew(input({ kofiTransactionId: 'b', receivedAt: NOW }));
+    await repo.recordIfNew(input({ kofiTransactionId: 'a', receivedAt: NOW }));
+    expect((await repo.claimableForEmail(ADDRESS)).map((row) => row.kofiTransactionId)).toEqual(['a', 'b']);
   });
 
-  it('never rewrites a final outcome', async () => {
-    await repo.recordIfNew(input());
-    await repo.settle(TX, 'code_sent');
-    expect(await repo.settle(TX, 'mail_failed')).toBe(false);
-    expect((await repo.byTransaction(TX))?.outcome).toBe('code_sent');
-
-    await repo.recordIfNew(input({ kofiTransactionId: 'ign', outcome: 'ignored:amount' }));
-    expect(await repo.settle('ign', 'code_sent')).toBe(false);
-    expect((await repo.byTransaction('ign'))?.outcome).toBe('ignored:amount');
-    expect(await repo.settle('unknown', 'code_sent')).toBe(false);
+  it('answers an empty list for an unknown address and for a null-address row', async () => {
+    await repo.recordIfNew(input({ email: null, outcome: 'no_email' }));
+    expect(await repo.claimableForEmail('nobody@example.com')).toEqual([]);
+    expect(await repo.claimableForEmail('')).toEqual([]);
   });
 });
 
-describe('the attempt counter', () => {
-  it('counts 1, 2, 3 across retries and stores it', async () => {
+describe('KofiDonationRepository.claim', () => {
+  it('claims a pending payment once: boost, one audit row and claimed columns', async () => {
+    const { accountId, tenantId } = await person();
     await repo.recordIfNew(input());
-    expect(await repo.beginAttempt(TX)).toBe(1);
-    await repo.settle(TX, 'mail_failed');
-    expect(await repo.beginAttempt(TX)).toBe(2);
-    await repo.settle(TX, 'mail_failed');
-    expect(await repo.beginAttempt(TX)).toBe(3);
-    expect((await repo.byTransaction(TX))?.mailAttempts).toBe(3);
+
+    const claimed = await repo.claim(TX, tenantId, accountId, NOW);
+    expect(claimed).toEqual({ amount: '5.00', boostUntil: NOW + BOOST_MS });
+    expect(await boostOf(tenantId)).toBe(NOW + BOOST_MS);
+
+    expect(await repo.byTransaction(TX)).toMatchObject({
+      outcome: 'pending',
+      claimedAt: NOW,
+      claimedTenantId: tenantId,
+    });
+    expect(await auditOf(tenantId)).toEqual([
+      {
+        tenantId,
+        actorKind: 'account',
+        actorId: String(accountId),
+        action: 'donation_received',
+        field: 'donation',
+        eventId: null,
+        amount: '5.00',
+        at: NOW,
+      },
+    ]);
   });
 
-  it('answers null, and counts nothing, once the outcome is final or the payment unknown', async () => {
+  it('stacks on a live boost: MAX(existing, now) + the duration, and starts from now when lapsed', async () => {
+    const { accountId, tenantId } = await person('a');
+    const live = NOW + 10 * DAY_MS;
+    await db.prepare('UPDATE tenants SET boost_until = ? WHERE id = ?').bind(live, tenantId).run();
     await repo.recordIfNew(input());
-    expect(await repo.beginAttempt(TX)).toBe(1);
-    await repo.settle(TX, 'code_sent');
-    expect(await repo.beginAttempt(TX)).toBeNull();
-    expect((await repo.byTransaction(TX))?.mailAttempts).toBe(1);
+    expect(await repo.claim(TX, tenantId, accountId, NOW)).toEqual({
+      amount: '5.00',
+      boostUntil: live + BOOST_MS,
+    });
 
+    const second = await person('b');
+    await db.prepare('UPDATE tenants SET boost_until = ? WHERE id = ?').bind(1_000, second.tenantId).run();
+    await repo.recordIfNew(input({ kofiTransactionId: 'lapsed', email: 'other@example.com' }));
+    expect(await repo.claim('lapsed', second.tenantId, second.accountId, NOW)).toEqual({
+      amount: '5.00',
+      boostUntil: NOW + BOOST_MS,
+    });
+  });
+
+  it('returns null on a second claim and changes nothing', async () => {
+    const { accountId, tenantId } = await person();
+    await repo.recordIfNew(input());
+    const first = await repo.claim(TX, tenantId, accountId, NOW);
+    const later = NOW + 3 * DAY_MS;
+    expect(await repo.claim(TX, tenantId, accountId, later)).toBeNull();
+    expect(await boostOf(tenantId)).toBe(first?.boostUntil);
+    expect(await repo.byTransaction(TX)).toMatchObject({ claimedAt: NOW, claimedTenantId: tenantId });
+    expect(await auditOf(tenantId)).toHaveLength(1);
+  });
+
+  it('writes no boost and no audit for an unknown, ignored, no_email or already-claimed row', async () => {
+    const { accountId, tenantId } = await person();
     await repo.recordIfNew(input({ kofiTransactionId: 'ign', outcome: 'ignored:type' }));
-    expect(await repo.beginAttempt('ign')).toBeNull();
-    expect(await repo.beginAttempt('unknown')).toBeNull();
+    await repo.recordIfNew(input({ kofiTransactionId: 'nomail', outcome: 'no_email', email: 'x@example.com' }));
+
+    expect(await repo.claim('unknown', tenantId, accountId, NOW)).toBeNull();
+    expect(await repo.claim('ign', tenantId, accountId, NOW)).toBeNull();
+    expect(await repo.claim('nomail', tenantId, accountId, NOW)).toBeNull();
+    expect(await boostOf(tenantId)).toBeNull();
+    expect(await auditOf(tenantId)).toEqual([]);
+    expect((await repo.byTransaction('ign'))?.claimedAt).toBeNull();
+    expect((await repo.byTransaction('nomail'))?.claimedAt).toBeNull();
+
+    await repo.recordIfNew(input({ kofiTransactionId: 'claimed', email: 'c@example.com' }));
+    const other = await person('other');
+    expect(await repo.claim('claimed', tenantId, accountId, NOW)).not.toBeNull();
+    expect(await repo.claim('claimed', other.tenantId, other.accountId, NOW + 1)).toBeNull();
+    expect(await boostOf(other.tenantId)).toBeNull();
+    expect(await auditOf(other.tenantId)).toEqual([]);
+  });
+
+  it('lets two racing claims produce exactly one boost and one audit row', async () => {
+    const { accountId, tenantId } = await person();
+    await repo.recordIfNew(input());
+    const results = await Promise.all([
+      repo.claim(TX, tenantId, accountId, NOW),
+      repo.claim(TX, tenantId, accountId, NOW),
+    ]);
+    expect(results.filter((result) => result !== null)).toHaveLength(1);
+    expect(await boostOf(tenantId)).toBe(NOW + BOOST_MS);
+    expect(await auditOf(tenantId)).toHaveLength(1);
   });
 });
 
