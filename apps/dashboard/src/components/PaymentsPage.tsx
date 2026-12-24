@@ -57,19 +57,41 @@ function plural(count: number, noun: string): string {
   return `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`;
 }
 
-/** Newest first, the order the server sends: `createdAt`, then the invoice id, both descending. */
+/** The instant a row shows and is ordered by: an invoice's `createdAt`, a code's `redeemedAt`. */
+function statementInstant(payment: Payment): number {
+  return payment.rail === 'code' ? payment.redeemedAt : payment.createdAt;
+}
+
+/** The server puts PayPal before code at one instant, so a merged refetch keeps that order. */
+function railRank(payment: Payment): number {
+  return payment.rail === 'PayPal' ? 1 : 0;
+}
+
+/** Newest first, the order the server sends: instant, then rail, then invoice id, all descending. */
 function newestFirst(a: Payment, b: Payment): number {
-  return b.createdAt - a.createdAt || (a.invoiceId < b.invoiceId ? 1 : a.invoiceId > b.invoiceId ? -1 : 0);
+  const instant = statementInstant(b) - statementInstant(a);
+  if (instant !== 0) return instant;
+  const rail = railRank(b) - railRank(a);
+  if (rail !== 0) return rail;
+  if (a.rail === 'PayPal' && b.rail === 'PayPal') {
+    return a.invoiceId < b.invoiceId ? 1 : a.invoiceId > b.invoiceId ? -1 : 0;
+  }
+  return 0;
+}
+
+/** A row's identity in the merged list: an invoice by its id, a code by its whole public row (it carries no id). */
+function rowIdentity(payment: Payment): string {
+  return payment.rail === 'PayPal' ? `PayPal:${payment.invoiceId}` : `code:${JSON.stringify(payment)}`;
 }
 
 /**
- * The rows of two answers as one list. A row in `fresh` replaces the same invoice in `known` (a changed row updates in
+ * The rows of two answers as one list. A row in `fresh` replaces the same row in `known` (a changed invoice updates in
  * place); a row only `known` has stays (a page the reader paged to is not forgotten); a new row lands in its place.
  */
 function mergeRows(known: readonly Payment[], fresh: readonly Payment[]): readonly Payment[] {
   const byId = new Map<string, Payment>();
-  for (const row of known) byId.set(row.invoiceId, row);
-  for (const row of fresh) byId.set(row.invoiceId, row);
+  for (const row of known) byId.set(rowIdentity(row), row);
+  for (const row of fresh) byId.set(rowIdentity(row), row);
   return [...byId.values()].sort(newestFirst);
 }
 
@@ -92,9 +114,11 @@ function olderCursor(
  * The statement (issue #169): what the person paid, when, and what it bought.
  *
  * It is a page of its own at `/connect/payments`, not a drawer: the cabinet's drawer count is fixed by its Sculta source
- * and a sixth would have no home. The rows are the server's, in the server's order; the date is formatted here, and the
+ * and a sixth would have no home. The rows are the server's, in the server's order, and one list carries both rails: a
+ * PayPal invoice and a redeemed code, each named by the rail beside its date. The date is formatted here, and the
  * amount, the currency, the status and the days are shown as sent. Nothing is added up: a donation buys time, so there is
- * no balance to show, and a sum of money would have to name its currency.
+ * no balance to show, and a sum of money would have to name its currency. A code row never shows the code, its hash or
+ * its id, and only a PayPal row can carry a receipt.
  *
  * It keeps itself current (issue #183), because the payment happens in PayPal's tab and nothing there comes back here:
  * the first page is asked for again every five seconds while any row is `pending`, and when the window regains focus. The
@@ -265,29 +289,35 @@ function Statement({
         Newest first. Each donation buys the days beside it; the days are the whole of what a payment is worth here.
       </p>
       <ul className="mt-5 divide-y divide-ink/20 border-y border-ink/20">
-        {view.payments.map((payment) => (
-          <li key={payment.invoiceId} className="py-4">
-            <p className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-              <time className="text-[1.05rem] font-bold" dateTime={paymentDate(payment.createdAt)}>
-                {paymentDateLabel(payment.createdAt)}
-              </time>
-              <span className="text-[1.05rem]">
-                {chargedAmount(payment.amount)} {payment.currency}
-              </span>
-            </p>
-            <p className="mt-1 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[0.95rem] text-ink-soft">
-              <span>{paymentStatusSentence(payment.status)}</span>
-              <span>{plural(payment.days, 'day')}</span>
-            </p>
-            {hasReceipt(payment.status) && (
-              <p className="mt-1 text-[0.95rem]">
-                <a href={receiptPath(payment.invoiceId)} className={LINK}>
-                  Receipt
-                </a>
+        {view.payments.map((payment, index) => {
+          const instant = statementInstant(payment);
+          return (
+            <li key={payment.rail === 'PayPal' ? payment.invoiceId : `code-${index}-${instant}`} className="py-4">
+              <p className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+                <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <time className="text-[1.05rem] font-bold" dateTime={paymentDate(instant)}>
+                    {paymentDateLabel(instant)}
+                  </time>
+                  <span className="text-[0.9rem] text-ink-soft">{payment.rail === 'PayPal' ? 'PayPal' : 'Code'}</span>
+                </span>
+                <span className="text-[1.05rem]">
+                  {chargedAmount(payment.amount)} {payment.currency}
+                </span>
               </p>
-            )}
-          </li>
-        ))}
+              <p className="mt-1 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[0.95rem] text-ink-soft">
+                <span>{paymentStatusSentence(payment.status)}</span>
+                <span>{plural(payment.days, 'day')}</span>
+              </p>
+              {payment.rail === 'PayPal' && hasReceipt(payment.status) && (
+                <p className="mt-1 text-[0.95rem]">
+                  <a href={receiptPath(payment.invoiceId)} className={LINK}>
+                    Receipt
+                  </a>
+                </p>
+              )}
+            </li>
+          );
+        })}
       </ul>
       {view.nextCursor !== null && (
         <div className="mt-5">

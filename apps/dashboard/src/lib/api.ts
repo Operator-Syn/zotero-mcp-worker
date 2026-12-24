@@ -189,22 +189,33 @@ export type KofiClaimResult =
   | { readonly kind: 'failed'; readonly message: string };
 
 /**
- * One row of the statement, exactly as `GET /connect/payments` answers it. `status` is the server's word and is kept as
- * a string on purpose: the page maps the ones it knows and says something neutral about the rest. `amount` is the exact
- * decimal string the invoice carried; `createdAt` and `paidAt` are epoch milliseconds (`paidAt` null until it cleared);
- * `days` is what the row bought, from the server's constant.
+ * One row of the statement, exactly as `GET /connect/payments` answers it. The rail says how the money arrived:
+ * a `PayPal` row is an invoice (`invoiceId`, `createdAt`, `paidAt`), while a `code` row is a redeemed donation code
+ * (`redeemedAt` and no code identity of any kind). `status` is the server's word and is kept as a string on purpose:
+ * the page maps the ones it knows and says something neutral about the rest. `amount` is the exact decimal string the
+ * row carries; `days` is what the row bought, from the server's constant.
  */
-export interface Payment {
-  readonly invoiceId: string;
-  readonly amount: string;
-  readonly currency: string;
-  readonly status: string;
-  readonly createdAt: number;
-  readonly paidAt: number | null;
-  readonly days: number;
-}
+export type Payment =
+  | {
+      readonly rail: 'PayPal';
+      readonly invoiceId: string;
+      readonly amount: string;
+      readonly currency: string;
+      readonly status: string;
+      readonly createdAt: number;
+      readonly paidAt: number | null;
+      readonly days: number;
+    }
+  | {
+      readonly rail: 'code';
+      readonly amount: string;
+      readonly currency: string;
+      readonly status: string;
+      readonly redeemedAt: number;
+      readonly days: number;
+    };
 
-/** `nextCursor` is the `createdAt` to ask for the next page with, or null when this was the last. */
+/** `nextCursor` is the statement instant to ask for the next page with, or null when this was the last. */
 export type PaymentsResult =
   | {
       readonly kind: 'listed';
@@ -216,8 +227,16 @@ export type PaymentsResult =
   | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
 
-/** One transaction, as `GET /connect/payments/{invoiceId}` answers it: a row of the statement, and nothing more. */
-export type Receipt = Payment;
+/** One transaction, as `GET /connect/payments/{invoiceId}` answers it: a PayPal row of the statement, and nothing more. */
+export interface Receipt {
+  readonly invoiceId: string;
+  readonly amount: string;
+  readonly currency: string;
+  readonly status: string;
+  readonly createdAt: number;
+  readonly paidAt: number | null;
+  readonly days: number;
+}
 
 export type ReceiptResult =
   | { readonly kind: 'found'; readonly receipt: Receipt }
@@ -373,6 +392,25 @@ function parseUsage(body: unknown): Usage | null {
 }
 
 function parsePayment(raw: unknown): Payment | null {
+  if (!isRecord(raw)) return null;
+  const { rail, amount, currency, status, days } = raw;
+  if (typeof amount !== 'string' || typeof currency !== 'string' || typeof status !== 'string' || !isCount(days))
+    return null;
+  if (rail === 'code') {
+    const { redeemedAt } = raw;
+    if (!isCount(redeemedAt)) return null;
+    return { rail: 'code', amount, currency, status, redeemedAt, days };
+  }
+  if (rail === 'PayPal') {
+    const { invoiceId, createdAt, paidAt } = raw;
+    if (typeof invoiceId !== 'string' || !isCount(createdAt)) return null;
+    if (paidAt !== null && !isCount(paidAt)) return null;
+    return { rail: 'PayPal', invoiceId, amount, currency, status, createdAt, paidAt, days };
+  }
+  return null;
+}
+
+function parseReceipt(raw: unknown): Receipt | null {
   if (!isRecord(raw)) return null;
   const { invoiceId, amount, currency, status, createdAt, paidAt, days } = raw;
   if (typeof invoiceId !== 'string' || typeof amount !== 'string' || typeof currency !== 'string') return null;
@@ -674,7 +712,7 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
       if (reply.status === 404) return { kind: 'gone', message: serverMessage(reply) };
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
-      const receipt = parsePayment(reply.body);
+      const receipt = parseReceipt(reply.body);
       return receipt === null ? { kind: 'failed', message: UNREADABLE } : { kind: 'found', receipt };
     },
 

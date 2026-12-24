@@ -425,24 +425,34 @@ PayPal by its author.
 
 Tests: `apps/mcp/tests/reconcile-donations.test.ts`, against the real migrations and a stubbed PayPal.
 
-## Reading the history: `GET /connect/payments` (#168)
+## Reading the history: `GET /connect/payments` (#168, #171)
 
-The customer's own list of donations, for the statement page. Same session as every Connect
-route: the tenant is the one `AUTH.validateConnectSession` names, and a `tenant` in the query is
-never read. It selects only what the row holds (invoice id, amount, currency, status, `created_at`,
-`paid_at`) and shapes it:
+The customer's own list of donations, for the statement page, with PayPal invoices and redeemed donation codes
+merged into one list. Same session as every Connect route: the tenant is the one `AUTH.validateConnectSession`
+names, and a `tenant` in the query is never read. A PayPal row selects invoice id, amount, currency, status,
+`created_at` and `paid_at`; a code row selects from `donation_codes` on `redeemed_tenant_id` with
+`redeemed_at IS NOT NULL`. Each row carries its rail:
 
 ```json
 {
   "account": { "email": "reader@example.com" },
   "payments": [
     {
+      "rail": "PayPal",
       "invoiceId": "INV2-...",
       "amount": "10.00",
       "currency": "USD",
       "status": "paid",
       "createdAt": 1766300000000,
       "paidAt": 1766300060000,
+      "days": 30
+    },
+    {
+      "rail": "code",
+      "amount": "25.00",
+      "currency": "USD",
+      "status": "redeemed",
+      "redeemedAt": 1766200000000,
       "days": 30
     }
   ],
@@ -456,20 +466,40 @@ answer's only field that names the person rather than their money, and the rows 
 funding source, address, fee or total: `tests/connect.test.ts` holds both halves of that, a row with
 none of it and an answer that may say whose statement it is.
 
-````
+A code row is a payment that arrived with no account on it and was spent while signed in (#154). It shows
+the instant it was redeemed and the days it added, never the code, its hash or its id: the repository maps
+only the amount, the currency (`DONATION_CURRENCY`) and `redeemed_at`, and the id exists only inside the
+database's ordering. An unredeemed code has no `redeemed_tenant_id` and is absent from every statement; a
+redeemed code whose tenant row was deleted has `redeemed_tenant_id` set NULL by the schema (`0022`), while
+its `redeemed_at` remains the truth of the spend, so it belongs to no tenant's history either.
 
-- **Order and paging.** Newest first. `limit` defaults to 25 and is capped at 100; `before` is an
-  exclusive `createdAt`. `nextCursor` is the last row's `createdAt` as a string when an older row
-  exists, otherwise `null`; the route reads one row past the page to know. `createdAt` and `paidAt`
-  are epoch milliseconds, numbers. A cursor on `createdAt` alone cannot split two rows of one
-  tenant created in the same millisecond; an invoice is a PayPal round trip, so that does not arise.
-- **`days`.** `BOOST_DURATION_DAYS` for `paid` and for `reversed` (it was paid, and a reversal
+- **Order and paging.** Newest first by one stable sort key, the statement instant: an invoice's
+  `created_at` or a code's `redeemed_at`. `limit` defaults to 25 and is capped at 100; `before` is an
+  exclusive instant. `nextCursor` is the last row read's instant as a string when an older row exists,
+  otherwise `null`. Rows sharing one instant are one indivisible group: when a page would end inside a
+  group, the whole group is kept (so a page can exceed `limit` only for a tie), and the next page starts
+  strictly older, which keeps the single-key cursor coherent across both tables. At one instant PayPal
+  comes before code; within PayPal the invoice id descending is the tiebreak. A cursor on the instant
+  alone cannot split two rows of one tenant at the boundary because no boundary ever splits a group; an
+  invoice is a PayPal round trip, so a same-instant tie is rare and only the group rule matters.
+- **`days`.** `BOOST_DURATION_DAYS` for `paid`, `reversed` and `redeemed` (each bought days; a reversal
   shortens nothing), `0` for `pending` and `cancelled`.
 - **Who may read.** Any signed-in account, suspended or not: money is not a reason to hide the record.
-  Signed out is `401`; an account with no tenant, or a tenant with no invoices, is `200` with an empty
-  list.
-- **What it never carries.** No payer, funding source, address or fee, and no total. Summing money would
-  have to name a currency, and a running figure reads as a balance when a donation buys time.
+  Signed out is `401`; an account with no tenant, or a tenant with no rows, is `200` with an empty list.
+- **What it never carries.** No payer, funding source, address, fee, code identity or code hash, and no
+  total. Summing money would have to name a currency, and a running figure reads as a balance when a
+  donation buys time.
+
+### Two tables, one statement: `DonationStatementRepository` (#171)
+
+`packages/core/src/donations.ts` owns the merged query: `DonationStatementRepository.listForTenant` unions
+`donation_invoices` (rail `PayPal`) and redeemed `donation_codes` rows (rail `code`) and maps each row to
+the statement shape above. `DONATION_STATEMENT_SQL.page` selects both rails newest first by `instant` and
+returns one row past `limit`; when that extra row shares the boundary instant, `atInstant` fetches the
+whole group and `olderExists` decides whether a cursor is needed. The internal `tie` column (an invoice
+id or the code's database id) is used only in `ORDER BY` and never leaves the mapping. `tests/connect.test.ts`
+covers the route and its page boundary; `packages/core/tests/donations.test.ts` covers the repository,
+including an unredeemed code, another tenant's code and a code whose tenant was deleted.
 
 ### One transaction: `GET /connect/payments/{invoiceId}` (#170)
 
@@ -487,7 +517,7 @@ a malformed one are one `404`, never `403`. The answer is a row of the list and 
   "paidAt": 1766300060000,
   "days": 30
 }
-````
+```
 
 There is no boost end. `boost_until` is the account's, and after a second donation it is not a fact about
 this transaction; the receipt says the days this one added. A `pending` or `cancelled` row is answered
