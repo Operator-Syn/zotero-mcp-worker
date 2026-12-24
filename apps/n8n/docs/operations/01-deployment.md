@@ -1,0 +1,95 @@
+# Deployment
+
+Runs on node1 beside the other compose stacks, from a checkout of this repository. The stack lives
+in `apps/n8n`; nothing here is deployed by CI, and the image tag in `.env` is the version.
+
+## 1. The stack
+
+```sh
+# On node1 (the renderer's host checkout pattern: ~/work/<repo>)
+git clone https://github.com/Operator-Syn/zotero-mcp-worker.git ~/work/zotero-mcp-worker
+cd ~/work/zotero-mcp-worker/apps/n8n
+cp .env.example .env && chmod 600 .env     # set POSTGRES_PASSWORD and N8N_ENCRYPTION_KEY
+docker compose pull
+docker compose up -d
+docker compose ps                          # postgres and redis healthy, n8n healthy, worker up
+```
+
+Ports: only `127.0.0.1:5690` is published. `ss -ltn | grep 5690` must show loopback, never
+`0.0.0.0`.
+
+`N8N_PUBLIC_URL` in `.env` is `https://eisora-n8n.yashindo.syn-forge.com`. n8n advertises it in
+webhook and OAuth metadata, so a wrong value breaks both the Ko-fi webhook and the Gmail OAuth
+callback.
+
+## 2. DNS and the reverse proxy
+
+The `*.yashindo.syn-forge.com` wildcard A record already points at node1, so
+`eisora-n8n.yashindo.syn-forge.com` needs no DNS change. Install `infra/nginx/eisora-n8n.conf` as
+`/etc/nginx/conf.d/eisora-n8n.conf`, run `nginx -t`, and `systemctl reload nginx`.
+
+The block publishes **only** `POST /webhook/kofi`, rate-limited per source. The editor, the REST
+API and the OAuth callback are NetBird-only; from a public address they answer 403.
+
+## 3. The Gmail credential
+
+One credential, type `Gmail OAuth2`, named **`Eisora Gmail`** (the workflow references it by name;
+import remaps the id). It authenticates **`operator.synaciel@gmail.com`** and sends as that
+address. Created in the n8n UI over NetBird:
+
+1. In the Google Cloud project that is already published and verified, create an OAuth 2.0 Client
+   ID of type "Web application" for n8n (do not reuse the sign-in client), with the redirect URI
+   `https://eisora-n8n.yashindo.syn-forge.com/rest/oauth2-credential/callback`.
+2. In n8n: Credentials → New → Gmail OAuth2 API → name it `Eisora Gmail`, paste the client id and
+   secret, sign in as `operator.synaciel@gmail.com`.
+3. The consent screen is already published and verified, so the refresh token does not carry the
+   7-day Testing expiry.
+
+The `From:` is that Gmail account and the message is sent through Gmail's own API, so DMARC aligns
+to `gmail.com` — no SPF/DKIM change on `eisora.syn-forge.com` is involved and the Mailjet rail is
+untouched. **The account choice has a blast radius to accept:** n8n's Gmail OAuth2 credential
+grants read/modify access to that mailbox, so the `n8n_data` volume together with
+`N8N_ENCRYPTION_KEY` is worth a mailbox login. Back the volume up accordingly.
+
+## 4. The workflow and the Ko-fi webhook
+
+```sh
+./scripts/workflows.sh check
+./scripts/workflows.sh import
+```
+
+Then in the n8n UI (over NetBird), open `kofi-010-donation-email`, confirm the `Send Claim Email`
+node still names `Eisora Gmail`, and publish/activate it. `./scripts/workflows.sh status` must
+read `armed`.
+
+Finally set Ko-fi's webhook URL (`https://ko-fi.com/manage/webhooks`) to:
+
+```text
+https://eisora-n8n.yashindo.syn-forge.com/webhook/kofi
+```
+
+Ko-fi allows one webhook URL per page, so this replaces the Worker URL directly. The verification
+token stays in the Worker's `KOFI_WEBHOOK_TOKEN` secret: the workflow forwards Ko-fi's body
+unchanged and the Worker is the one that checks it.
+
+## 5. Checking a delivery
+
+- Ko-fi's webhook page has a "Send Test" button; the Worker answers `400` for its test body and the
+  workflow answers `500` (nothing recorded, nothing emailed) — that is expected.
+- A real tip: the n8n execution log shows the delivery, the Worker's `{received, outcome, created}`
+  and the email node. The Worker's `200` is `{received: true, outcome: 'pending', created: true}` for
+  a new qualifying donation; a replay answers `created: false` and sends no email.
+- `SELECT kofi_transaction_id, outcome, claimed_at FROM kofi_donations ORDER BY received_at DESC;`
+  on the remote D1 shows the row. The donor opens `https://dash.eisora.syn-forge.com/connect/payments`.
+
+## Updates and rollback
+
+`N8N_VERSION` in `.env` is the version. To update: change the tag, `git pull`, `docker compose pull`,
+`docker compose up -d`. To roll back: set the previous tag and pull again; n8n migrates its database
+forward on boot, so a downgrade across a schema change is not promised — take a dump first.
+
+## Backups
+
+`docker compose exec postgres pg_dump -U n8n n8n` covers n8n's workflows, credentials and
+executions. The credentials are encrypted with `N8N_ENCRYPTION_KEY`; a dump without that key in
+`.env` cannot restore them.
