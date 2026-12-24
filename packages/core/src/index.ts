@@ -9,6 +9,7 @@
  * key's reachable set.
  */
 
+export * from './account-deletion';
 export * from './accounts';
 export * from './admissions';
 export * from './audit';
