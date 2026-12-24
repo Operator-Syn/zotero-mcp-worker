@@ -73,11 +73,11 @@ line. The reference checker expands markers too, which is how `$('Node Name')` t
 
 ## Every workflow owns its logging (SOP)
 
-n8n's own execution storage is not a diagnostic record: successful runs save no node data
-(`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`), failed runs expire after the retention window, and
-`console.error` only reaches container logs that rotate away. So **every workflow writes its own
-terminal log to the stack's Postgres `workflow_log` table**, and every new workflow follows this
-before its first import:
+n8n's own execution storage is off by design, not a diagnostic record: the raw Ko-fi delivery
+carries `verification_token` and the donor's address and the rendered email carries a live redeem
+code, so saving it is a liability, and `console.error` only reaches container logs that rotate away.
+So **every workflow writes its own terminal log to the stack's Postgres `workflow_log` table**, and
+every new workflow follows this before its first import:
 
 - **One shared table, one shared credential.** `infra/postgres/01-workflow-log.sql` creates
   `workflow_log` (applied once per host: `docker compose exec -T postgres psql -U n8n -d n8n <
@@ -109,8 +109,16 @@ before its first import:
   uses `continueErrorOutput` and routes its error output into a `Log … Failed` node, so the webhook
   still answers `200` and the row says why. A delivery with **no row** means the execution died
   before a terminal log node — never read silence as success.
+- **Execution storage stays off.** The stack sets `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`,
+  `EXECUTIONS_DATA_SAVE_ON_ERROR=none` and `EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false` in
+  `compose.yaml`; the workflow's `settings` also sets `saveDataSuccessExecution`/`saveDataErrorExecution`
+  to `none` and `saveManualExecutions`/`saveExecutionProgress` to false; and
+  `check-workflow-layout.py` fails a workflow missing those settings or whose Log node reads
+  `verification_token`, `from_name`, or a bare `code`. `workflow_log` is the only record: read it in
+  Postgres, not the n8n UI, and never add the raw webhook body to a log row.
 - **`check-workflow-layout.py` enforces it:** a workflow with no Postgres node inserting into
-  `workflow_log`, or a `Respond to Webhook` node not fed by one, fails the gate.
+  `workflow_log`, a `Respond to Webhook` node not fed by one, execution storage not pinned off, or a
+  Log node reading a secret field fails the gate.
 
 ## Workflow configuration belongs to the workflow
 
