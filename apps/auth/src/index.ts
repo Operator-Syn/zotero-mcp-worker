@@ -28,13 +28,19 @@ import {
   type ConsentDescription,
   OAuthAuthorizationServer,
 } from '@cloudflare/workers-oauth-provider';
-import { AccountsRepository } from '@zmcp/core';
+import { AccountDeletionRepository, AccountsRepository } from '@zmcp/core';
 import { encodeBase64url } from './base64url';
 import { handleConnect } from './connect';
 import { consentContentSecurityPolicy, renderConsentPage } from './consent';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
 import { MCP_RESOURCE } from './resource';
-import { connectSessionAccountId, endConnectSession, type SessionStores } from './session';
+import {
+  clearAccountPending,
+  connectSessionAccountId,
+  endAccountSessions,
+  endConnectSession,
+  type SessionStores,
+} from './session';
 import { signValue, verifyValue } from './state';
 import { sendWelcome } from './welcome';
 
@@ -148,6 +154,38 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
     await endConnectSession(this.sessionStores, sessionId);
   }
 
+  /**
+   * RPC for the MCP Worker's account deletion request and purge (issue #324): list the account's OAuth grants and
+   * revoke each through the provider, so no connected agent keeps a bearer. Pages until the provider's cursor is
+   * exhausted; a failure throws and the caller leaves the account due for the next sweep.
+   */
+  async revokeAccountGrants(accountId: number): Promise<number> {
+    const api = this.oauth.getOAuthApi(this.env);
+    const userId = String(accountId);
+    let revoked = 0;
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await api.listUserGrants(userId, { limit: 100, ...(cursor === undefined ? {} : { cursor }) });
+      for (const grant of page.items) {
+        await api.revokeGrant(grant.id, userId);
+        revoked += 1;
+      }
+      if (page.cursor === undefined) break;
+      cursor = page.cursor;
+    }
+    return revoked;
+  }
+
+  /** RPC for the MCP Worker: end every Connect session for the account in D1 and KV, leaving the pending marker. */
+  async endAccountSessions(accountId: number): Promise<void> {
+    await endAccountSessions(this.sessionStores, accountId);
+  }
+
+  /** RPC for the MCP Worker: clear the pending KV marker after a cancel or a finished purge. */
+  async clearAccountPending(accountId: number): Promise<void> {
+    await clearAccountPending(this.sessionStores, accountId);
+  }
+
   /** KV first, D1 when KV refuses; a Connect session lives in both (issue #79). */
   private get sessionStores(): SessionStores {
     return { kv: this.env.OAUTH_KV, db: this.env.DB };
@@ -238,6 +276,11 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
       authSubject: identity.subject,
       email: identity.email,
     });
+    // A pending-deletion account may sign in, but cannot start or complete a new OAuth grant inside the grace
+    // period (issue #324). The refusal is the ordinary access_denied redirect back to the client.
+    if (account.deletionRequestedAt !== null) {
+      return denyRedirect(authRequest, 'This account is scheduled for deletion.');
+    }
     // The first sign-in of an account sends the welcome; a returning one answers `duplicate` (issue #249).
     await sendWelcome(this.env, account, account.email ?? identity.email);
 
@@ -318,6 +361,9 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
     } catch (error) {
       return authorizationErrorResponse(error);
     }
+
+    const state = await new AccountDeletionRepository(this.env.DB).state(pending.accountId);
+    if (state !== null) return denyRedirect(authRequest, 'This account is scheduled for deletion.');
 
     if (form.get('decision') !== 'approve') return denyRedirect(authRequest, 'The user declined.');
 

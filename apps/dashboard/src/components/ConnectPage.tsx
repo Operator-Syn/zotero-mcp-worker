@@ -1,8 +1,9 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { FILE_COPY_DAYS, LANDING_URL, PRODUCT_NAME, ZOTERO_KEYS_URL } from '~/content/site';
 import type { Account, ConnectApi, StateResult, WriteScopeWarning } from '~/lib/api';
 import { describeGrants, libraryAccess, libraryKind, libraryName } from '~/lib/permissions';
 import { AccessTokens } from './AccessTokens';
+import { AccountDeletion, deletionDateLabel } from './AccountDeletion';
 import { Cabinet } from './Cabinet';
 import { Colophon } from './Colophon';
 import { DonateFab } from './DonateFab';
@@ -30,6 +31,11 @@ type DisconnectStatus =
   | { readonly status: 'working' }
   | { readonly status: 'failed'; readonly message: string };
 
+type CancelStatus =
+  | { readonly status: 'idle' }
+  | { readonly status: 'working' }
+  | { readonly status: 'failed'; readonly message: string };
+
 /** The page is in exactly one of these. Nothing else is shown, and nothing is shown that the server did not say. */
 type View =
   | { readonly phase: 'checking' }
@@ -37,11 +43,19 @@ type View =
   | { readonly phase: 'signed-out'; readonly message: string | null }
   | { readonly phase: 'no-key'; readonly form: FormStatus; readonly email: string | null }
   | { readonly phase: 'suspended'; readonly reason: string; readonly email: string | null }
+  | {
+      readonly phase: 'pending';
+      readonly email: string | null;
+      readonly requestedAt: string;
+      readonly scheduledFor: string;
+      readonly cancel: CancelStatus;
+    }
   | { readonly phase: 'connected'; readonly account: Account; readonly disconnect: DisconnectStatus };
 
 const IDLE_FORM: FormStatus = { status: 'idle' };
 const IDLE_DISCONNECT: DisconnectStatus = { status: 'idle' };
 const IDLE_SIGN_OUT: SignOutStatus = { status: 'idle' };
+const IDLE_CANCEL: CancelStatus = { status: 'idle' };
 
 const SIGNED_OUT_NOTICE = 'You are signed out.';
 /** Only said to a person who had a key stored: telling anyone else it is "still stored" would be a claim about nothing. */
@@ -59,6 +73,14 @@ function viewFor(result: StateResult): View {
       return { phase: 'connected', account: result.account, disconnect: IDLE_DISCONNECT };
     case 'suspended':
       return { phase: 'suspended', reason: result.reason, email: result.email };
+    case 'pending':
+      return {
+        phase: 'pending',
+        email: result.email,
+        requestedAt: result.requestedAt,
+        scheduledFor: result.scheduledFor,
+        cancel: IDLE_CANCEL,
+      };
     case 'failed':
       return { phase: 'unavailable', message: result.message };
   }
@@ -184,13 +206,44 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
     setView({ phase: 'signed-out', message: null });
   }
 
+  /** A deletion request succeeded; the server ended every session, so the page is signed out with the date. */
+  function deletionScheduled(message: string) {
+    setSignOut(IDLE_SIGN_OUT);
+    setNotice(message);
+    setView({ phase: 'signed-out', message: null });
+  }
+
+  async function cancelDeletion() {
+    if (view.phase !== 'pending') return;
+    setView({ ...view, cancel: { status: 'working' } });
+    const result = await api.cancelDeletion();
+    switch (result.kind) {
+      case 'failed':
+        setView((previous) =>
+          previous.phase === 'pending'
+            ? { ...previous, cancel: { status: 'failed', message: result.message } }
+            : previous,
+        );
+        return;
+      case 'signed-out':
+        setView({ phase: 'signed-out', message: result.message });
+        return;
+      case 'cancelled':
+        setNotice('Your account deletion was cancelled.');
+        setView(viewFor(await api.state()));
+        return;
+      case 'scheduled':
+        return;
+    }
+  }
+
   // Whose account this page is showing, on every phase that has one. The signed-out
   // phase deliberately has none: nobody is signed in, so there is nothing to name.
   // Every phase that has an account names it. Signed-out does not, because nobody is.
   const signedInAs =
     view.phase === 'connected'
       ? view.account.email
-      : view.phase === 'suspended' || view.phase === 'no-key'
+      : view.phase === 'suspended' || view.phase === 'no-key' || view.phase === 'pending'
         ? view.email
         : null;
 
@@ -211,6 +264,15 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
             {view.phase === 'signed-out' && <SignedOut message={view.message} signInHref={signInHref} />}
             {view.phase === 'no-key' && <NoKey form={view.form} onSubmit={submitKey} />}
             {view.phase === 'suspended' && <Suspended reason={view.reason} />}
+            {view.phase === 'pending' && (
+              <PendingDeletion
+                scheduledFor={view.scheduledFor}
+                cancel={view.cancel}
+                signOut={signOut}
+                onCancel={cancelDeletion}
+                onSignOut={signOutNow}
+              />
+            )}
             {view.phase === 'connected' && (
               <Connected
                 account={view.account}
@@ -220,6 +282,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
                 onAsk={() => setDisconnect({ status: 'confirming' })}
                 onCancel={() => setDisconnect(IDLE_DISCONNECT)}
                 onConfirm={disconnect}
+                onDeletionScheduled={deletionScheduled}
                 onSignedOut={(message) => setView({ phase: 'signed-out', message })}
                 signOut={signOut}
                 onSignOut={signOutNow}
@@ -228,9 +291,16 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
             {/* Connected renders its own, in the row beside Disconnect; the phases with no
                 disconnect control keep it here, alone, where a row of one is just a line. */}
             {(view.phase === 'no-key' || view.phase === 'suspended') && (
-              <div className="mt-8">
-                <SignOut status={signOut} onSignOut={signOutNow} />
-              </div>
+              <>
+                <div className="mt-8">
+                  <SignOut status={signOut} onSignOut={signOutNow} />
+                </div>
+                <AccountDeletion
+                  api={api}
+                  onScheduled={deletionScheduled}
+                  onSignedOut={(message) => setView({ phase: 'signed-out', message })}
+                />
+              </>
             )}
           </div>
         </Sheet>
@@ -244,7 +314,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
   );
 }
 
-function Heading({ children }: { readonly children: string }) {
+function Heading({ children }: { readonly children: ReactNode }) {
   return (
     <>
       <h1 className="font-serif text-[clamp(1.9rem,4.4vw,2.9rem)] font-bold leading-[1.05] tracking-tight">
@@ -463,6 +533,8 @@ interface ConnectedProps {
   readonly onConfirm: () => void;
   /** The session ended inside a panel: the page goes to its signed-out state and says what the server said. */
   readonly onSignedOut: (message: string) => void;
+  /** A deletion request succeeded: every session ended and the page becomes signed out with the date. */
+  readonly onDeletionScheduled: (message: string) => void;
   /** Leaving the session, held here so it shares a row with disconnecting instead of a line of its own. */
   readonly signOut: SignOutStatus;
   readonly onSignOut: () => void;
@@ -476,6 +548,7 @@ function Connected({
   onAsk,
   onCancel,
   onConfirm,
+  onDeletionScheduled,
   onSignedOut,
   signOut,
   onSignOut,
@@ -602,7 +675,65 @@ function Connected({
           <SignOut status={signOut} onSignOut={onSignOut} />
         </div>
       </div>
+
+      <AccountDeletion api={api} onScheduled={onDeletionScheduled} onSignedOut={onSignedOut} />
     </>
+  );
+}
+
+/** The pending-deletion notice: the date, what stays anonymised, Cancel deletion, and Sign out. */
+interface PendingDeletionProps {
+  readonly scheduledFor: string;
+  readonly cancel: CancelStatus;
+  readonly signOut: SignOutStatus;
+  readonly onCancel: () => void;
+  readonly onSignOut: () => void;
+}
+
+function PendingDeletion({ scheduledFor, cancel, signOut, onCancel, onSignOut }: PendingDeletionProps) {
+  const working = cancel.status === 'working';
+  const date = deletionDateLabel(scheduledFor);
+  return (
+    <section aria-labelledby="pending-deletion-title" className="delete-account-pending">
+      <Heading>
+        <span id="pending-deletion-title">Your account is scheduled for deletion</span>
+      </Heading>
+      <p role="status" className="mt-6 max-w-xl text-[1.1rem] text-ink-soft">
+        Your account and personal data will be deleted on <time dateTime={scheduledFor}>{date}</time>. You are signed
+        out on every device and browser, and connected assistants and MCP agents no longer have access.
+      </p>
+      <ul className="mt-4 max-w-xl list-disc space-y-2 pl-5 text-[1rem] leading-relaxed text-ink-soft">
+        <li>
+          Deleting removes your account, your stored Zotero key, access tokens, usage counts, copies of files and
+          records that identify you.
+        </li>
+        <li>
+          Donation records and a log of actions stay under an anonymous placeholder, with your email and name removed.
+        </li>
+        <li>
+          Signing in with Google during the 7 days brings you back here. Choose Cancel deletion to keep your account;
+          old sessions and connected agents stay revoked.
+        </li>
+      </ul>
+      <div className="mt-8 flex flex-wrap items-end gap-x-8 gap-y-3 border-t-2 border-dashed border-ink/30 pt-5">
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={working}
+          className="delete-account-cancel pen-button pen-button-small"
+        >
+          {working ? 'Cancelling…' : 'Cancel deletion'}
+        </button>
+        <div className="ml-auto">
+          <SignOut status={signOut} onSignOut={onSignOut} />
+        </div>
+      </div>
+      {cancel.status === 'failed' && (
+        <p role="alert" className="mt-4 text-[1rem] text-red-pen">
+          {cancel.message}
+        </p>
+      )}
+    </section>
   );
 }
 

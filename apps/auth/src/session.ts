@@ -65,6 +65,8 @@ const KV_MIN_TTL_SECONDS = 60;
 
 const SESSION_PREFIX = 'connect_session:';
 const STATE_PREFIX = 'connect_state:';
+/** KV marker for an account in its deletion grace period; the D1 account row is the durable truth. */
+const PENDING_PREFIX = 'account_pending:';
 const SESSION_ID = /^[A-Za-z0-9_-]{16,128}$/;
 const STATE_ID = /^[A-Za-z0-9_-]{16,128}$/;
 const encoder = new TextEncoder();
@@ -95,6 +97,8 @@ interface ConnectSessionRecord {
   expiresAt: number;
   /** Unix seconds of the sign-in. Never changes: the cap is measured from here. Absent on a record written before sliding. */
   signedInAt?: number;
+  /** True only for a session created while the account is in its deletion grace period (issue #324). */
+  pending?: true;
 }
 
 /**
@@ -250,10 +254,15 @@ export function connectNonce(request: Request): string | null {
  * The D1 row is the durable copy and KV the fast one; either alone is enough to sign someone in, so a refusal from one
  * is logged and the other carries the session. Only when both refuse is there no session to hand out.
  */
-export async function createConnectSession(stores: SessionStores, accountId: number): Promise<string> {
+export async function createConnectSession(stores: SessionStores, accountId: number, pending = false): Promise<string> {
   const id = encodeBase64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = Math.floor(Date.now() / 1000);
-  const record: ConnectSessionRecord = { accountId, expiresAt: now + CONNECT_SESSION_IDLE_SECONDS, signedInAt: now };
+  const record: ConnectSessionRecord = {
+    accountId,
+    expiresAt: now + CONNECT_SESSION_IDLE_SECONDS,
+    signedInAt: now,
+    ...(pending ? { pending: true as const } : {}),
+  };
   const hash = await idHash(id);
 
   const inD1 = await writeSessionToD1(stores.db, hash, record, true);
@@ -288,10 +297,15 @@ export async function connectSessionAccountId(stores: SessionStores, sessionId: 
   }
   if (record.expiresAt <= now) return null;
 
+  // A pending account accepts only a session opened after the request. The D1 account row is the truth; the KV marker
+  // answers when D1 cannot, so a stale pre-request copy cannot validate in either healthy case (issue #324).
+  if ((await accountIsPending(stores, record.accountId)) && !record.pending) return null;
+
   if (rebuilt) {
     // A KV copy that expired or was never written comes back, so the next request is the fast path again.
     const copy: ConnectSessionRecord = { accountId: record.accountId, expiresAt: record.expiresAt };
     if (record.signedInAt !== null) copy.signedInAt = record.signedInAt;
+    if (record.pending) copy.pending = true;
     await writeSessionToKv(stores.kv, sessionId, copy, now, true);
   }
   await renewConnectSession(stores, sessionId, hash, record, now);
@@ -303,6 +317,8 @@ interface LiveSession {
   expiresAt: number;
   /** Absent on a record written before sliding, which therefore cannot renew and has no D1 row. */
   signedInAt: number | null;
+  /** True only for a session created during the account's deletion grace period. */
+  pending: boolean;
 }
 
 function parseSessionRecord(raw: string): LiveSession | null {
@@ -321,17 +337,22 @@ function parseSessionRecord(raw: string): LiveSession | null {
   if (typeof record.expiresAt !== 'number' || !Number.isFinite(record.expiresAt)) return null;
   const signedInAt =
     typeof record.signedInAt === 'number' && Number.isFinite(record.signedInAt) ? record.signedInAt : null;
-  return { accountId: record.accountId, expiresAt: record.expiresAt, signedInAt };
+  return {
+    accountId: record.accountId,
+    expiresAt: record.expiresAt,
+    signedInAt,
+    pending: record.pending === true,
+  };
 }
 
 /** The D1 row for a session, or null when there is none or it has ended. D1 not answering is `SessionStoreUnavailable`. */
 async function readSessionFromD1(db: D1Database, hash: string, now: number): Promise<LiveSession | null> {
-  let row: { account_id: number; signed_in_at: number; expires_at: number } | null;
+  let row: { account_id: number; signed_in_at: number; expires_at: number; pending: number } | null;
   try {
     row = await db
-      .prepare('SELECT account_id, signed_in_at, expires_at FROM connect_sessions WHERE id_hash = ?')
+      .prepare('SELECT account_id, signed_in_at, expires_at, pending FROM connect_sessions WHERE id_hash = ?')
       .bind(hash)
-      .first<{ account_id: number; signed_in_at: number; expires_at: number }>();
+      .first<{ account_id: number; signed_in_at: number; expires_at: number; pending: number }>();
   } catch (dbError) {
     throw new SessionStoreUnavailable('KV had no session and D1 could not be asked', { cause: dbError });
   }
@@ -345,7 +366,31 @@ async function readSessionFromD1(db: D1Database, hash: string, now: number): Pro
       .catch(() => undefined);
     return null;
   }
-  return { accountId: row.account_id, expiresAt: row.expires_at, signedInAt: row.signed_in_at };
+  return {
+    accountId: row.account_id,
+    expiresAt: row.expires_at,
+    signedInAt: row.signed_in_at,
+    pending: row.pending === 1,
+  };
+}
+
+/** Whether the account is inside its deletion grace period. D1 is authoritative; the KV marker answers if D1 fails. */
+async function accountIsPending(stores: SessionStores, accountId: number): Promise<boolean> {
+  try {
+    const row = await stores.db
+      .prepare('SELECT deletion_requested_at FROM accounts WHERE id = ?')
+      .bind(accountId)
+      .first<{ deletion_requested_at: number | null }>();
+    return row !== null && row.deletion_requested_at !== null;
+  } catch (dbError) {
+    console.error('connect: could not read the account deletion state from D1, checking the KV marker', dbError);
+    try {
+      return (await stores.kv.get(`${PENDING_PREFIX}${accountId}`)) !== null;
+    } catch (kvError) {
+      console.error('connect: could not read the deletion marker from KV either', kvError);
+      return false;
+    }
+  }
 }
 
 /**
@@ -361,10 +406,10 @@ async function writeSessionToD1(
   try {
     const upsert = db
       .prepare(
-        `INSERT INTO connect_sessions (id_hash, account_id, signed_in_at, expires_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (id_hash) DO UPDATE SET expires_at = excluded.expires_at`,
+        `INSERT INTO connect_sessions (id_hash, account_id, signed_in_at, expires_at, pending) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (id_hash) DO UPDATE SET expires_at = excluded.expires_at, pending = excluded.pending`,
       )
-      .bind(hash, record.accountId, record.signedInAt ?? record.expiresAt, record.expiresAt);
+      .bind(hash, record.accountId, record.signedInAt ?? record.expiresAt, record.expiresAt, record.pending ? 1 : 0);
     if (sweep) {
       const now = Math.floor(Date.now() / 1000);
       await db.batch([db.prepare('DELETE FROM connect_sessions WHERE expires_at <= ?').bind(now), upsert]);
@@ -421,6 +466,7 @@ async function renewConnectSession(
   const renewed = Math.min(now + CONNECT_SESSION_IDLE_SECONDS, live.signedInAt + CONNECT_SESSION_MAX_SECONDS);
   if (renewed - live.expiresAt < CONNECT_SESSION_RENEW_STEP_SECONDS) return;
   const record: ConnectSessionRecord = { accountId: live.accountId, expiresAt: renewed, signedInAt: live.signedInAt };
+  if (live.pending) record.pending = true;
   const inD1 = await writeSessionToD1(stores.db, hash, record, false);
   await writeSessionToKv(stores.kv, sessionId, record, now, inD1);
 }
@@ -444,6 +490,53 @@ export async function endConnectSession(stores: SessionStores, sessionId: string
     throw new SessionStoreUnavailable('The session could not be deleted from every store', {
       cause: failed[0]?.reason,
     });
+  }
+}
+
+/**
+ * End every browser session for one account on every device: delete all its `connect_sessions` rows and every
+ * matching `connect_session:<id>` KV record, then leave the account's pending KV marker. A failure from either store
+ * throws `SessionStoreUnavailable`, so the caller knows the revocation did not finish and can retry (issue #324).
+ *
+ * KV is listed and each record is read to match its account, because the key is the opaque session id and not the
+ * account. The pending check in `connectSessionAccountId` is what refuses a pre-request session even if a stale copy
+ * outlived this delete.
+ */
+export async function endAccountSessions(stores: SessionStores, accountId: number): Promise<void> {
+  try {
+    await stores.db.prepare('DELETE FROM connect_sessions WHERE account_id = ?').bind(accountId).run();
+  } catch (dbError) {
+    throw new SessionStoreUnavailable('Could not delete the account sessions from D1', { cause: dbError });
+  }
+
+  try {
+    const names: string[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const listed = await stores.kv.list({ prefix: SESSION_PREFIX, cursor });
+      for (const key of listed.keys) names.push(key.name);
+      if (listed.list_complete) break;
+      cursor = listed.cursor;
+      if (cursor === undefined) break;
+    }
+    for (const name of names) {
+      const raw = await stores.kv.get(name);
+      if (raw === null) continue;
+      const record = parseSessionRecord(raw);
+      if (record !== null && record.accountId === accountId) await stores.kv.delete(name);
+    }
+    await stores.kv.put(`${PENDING_PREFIX}${accountId}`, '1');
+  } catch (kvError) {
+    throw new SessionStoreUnavailable('Could not end the account sessions in KV', { cause: kvError });
+  }
+}
+
+/** Remove the pending KV marker after a cancel or a completed purge. */
+export async function clearAccountPending(stores: SessionStores, accountId: number): Promise<void> {
+  try {
+    await stores.kv.delete(`${PENDING_PREFIX}${accountId}`);
+  } catch (kvError) {
+    throw new SessionStoreUnavailable('Could not clear the account deletion marker', { cause: kvError });
   }
 }
 

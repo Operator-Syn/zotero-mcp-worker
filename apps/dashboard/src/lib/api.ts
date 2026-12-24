@@ -59,6 +59,13 @@ export type StateResult =
   | { readonly kind: 'signed-out' }
   | { readonly kind: 'no-key'; readonly email: string | null }
   | { readonly kind: 'connected'; readonly account: Account }
+  /** The account is inside its 7-day deletion grace period; only the pending notice, cancel and sign-out are shown. */
+  | {
+      readonly kind: 'pending';
+      readonly email: string | null;
+      readonly requestedAt: string;
+      readonly scheduledFor: string;
+    }
   /** The operator paused this account. `reason` is the server's own sentence; `suspendedAt` is an ISO instant or null. */
   | {
       readonly kind: 'suspended';
@@ -66,6 +73,12 @@ export type StateResult =
       readonly suspendedAt: string | null;
       readonly email: string | null;
     }
+  | { readonly kind: 'failed'; readonly message: string };
+
+export type DeleteAccountResult =
+  | { readonly kind: 'scheduled'; readonly requestedAt: string; readonly scheduledFor: string }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'signed-out'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string };
 
 export type SubmitResult =
@@ -246,6 +259,10 @@ export interface ConnectApi {
   disconnect(): Promise<DisconnectResult>;
   /** Ends the session on the server and clears the cookie. The stored key is not touched. */
   signOut(): Promise<SignOutResult>;
+  /** Schedules the account's deletion and ends every session and connected agent's access. */
+  requestDeletion(): Promise<DeleteAccountResult>;
+  /** Cancels a pending deletion from the signed-in pending session. */
+  cancelDeletion(): Promise<DeleteAccountResult>;
   /** The access tokens of the signed-in person. Never the tokens themselves: those were shown once, when made. */
   listTokens(): Promise<TokenListResult>;
   /** Makes one. The token is in the answer and nowhere else, and this client keeps no copy. */
@@ -453,7 +470,18 @@ function signedInEmail(body: unknown): string | null {
 }
 
 function parseState(body: unknown): StateResult {
-  if (!isRecord(body) || typeof body.connected !== 'boolean') return { kind: 'failed', message: UNREADABLE };
+  if (!isRecord(body)) return { kind: 'failed', message: UNREADABLE };
+  if (body.pendingDeletion === true) {
+    const { requestedAt, scheduledFor } = body;
+    if (typeof requestedAt !== 'string' || Number.isNaN(Date.parse(requestedAt))) {
+      return { kind: 'failed', message: UNREADABLE };
+    }
+    if (typeof scheduledFor !== 'string' || Number.isNaN(Date.parse(scheduledFor))) {
+      return { kind: 'failed', message: UNREADABLE };
+    }
+    return { kind: 'pending', email: signedInEmail(body), requestedAt, scheduledFor };
+  }
+  if (typeof body.connected !== 'boolean') return { kind: 'failed', message: UNREADABLE };
   if (body.suspended === true) {
     if (typeof body.reason !== 'string') return { kind: 'failed', message: UNREADABLE };
     return {
@@ -484,7 +512,7 @@ function parseState(body: unknown): StateResult {
 export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): ConnectApi {
   const send = fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
-  async function call(path: string, method: 'GET' | 'POST', body?: unknown): Promise<Reply> {
+  async function call(path: string, method: 'GET' | 'POST' | 'DELETE', body?: unknown): Promise<Reply> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     try {
@@ -685,6 +713,42 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (reply.status === 401) return { kind: 'signed-out' };
       if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
       return { kind: 'signed-out' };
+    },
+
+    async requestDeletion() {
+      const reply = await call('/connect/account/deletion', 'POST');
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message: 'The request did not complete, so it is not known whether deletion was scheduled. Reload to check.',
+        };
+      }
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      const body = reply.body;
+      if (!isRecord(body) || body.pendingDeletion !== true) return { kind: 'failed', message: UNREADABLE };
+      if (typeof body.requestedAt !== 'string' || Number.isNaN(Date.parse(body.requestedAt))) {
+        return { kind: 'failed', message: UNREADABLE };
+      }
+      if (typeof body.scheduledFor !== 'string' || Number.isNaN(Date.parse(body.scheduledFor))) {
+        return { kind: 'failed', message: UNREADABLE };
+      }
+      return { kind: 'scheduled', requestedAt: body.requestedAt, scheduledFor: body.scheduledFor };
+    },
+
+    async cancelDeletion() {
+      const reply = await call('/connect/account/deletion', 'DELETE');
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message:
+            'The request did not complete, so it is not known whether the deletion was cancelled. Reload to check.',
+        };
+      }
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+      if (!isRecord(reply.body) || reply.body.pendingDeletion !== false) return { kind: 'failed', message: UNREADABLE };
+      return { kind: 'cancelled' };
     },
   };
 }

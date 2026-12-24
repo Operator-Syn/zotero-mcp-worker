@@ -8,6 +8,7 @@ import { PrivacyPolicy } from '~/components/PrivacyPolicy';
 import { Colophon } from '~/components/Submit';
 import { TermsOfService } from '~/components/TermsOfService';
 import {
+  ACCOUNT_DELETION_DAYS,
   BACKUP_DAYS,
   CONTACT_EMAILS,
   COOKIES,
@@ -368,6 +369,31 @@ describe('the privacy policy states what the code stores', () => {
   it("is run by the owner: the renderer it names is on the owner's own host", () => {
     expect(read('apps/mcp/wrangler.jsonc')).toContain('https://pdf-render.yashindo.syn-forge.com');
     expect(privacy).toContain('page-rendering service we run');
+  });
+
+  it('says how account deletion works, as the deletion code and migration do (#324)', () => {
+    const repository = read('packages/core/src/account-deletion.ts');
+    const migration = read('packages/core/migrations/0028_account_deletion.sql');
+    expect(repository).toContain('ACCOUNT_DELETION_GRACE_DAYS = 7');
+    expect(ACCOUNT_DELETION_DAYS).toBe(7);
+    for (const column of ['deletion_requested_at', 'deletion_scheduled_for']) expect(migration).toContain(column);
+    expect(migration).toContain('connect_sessions');
+    expect(migration).toContain('pending');
+    // The placeholder is one random deleted-user-<hex> value per account; both pages name its prefix.
+    expect(repository).toContain('deleted-user-');
+    expect(privacy).toContain(`a ${ACCOUNT_DELETION_DAYS}-day grace period`);
+    expect(privacy).toContain('Cancel deletion');
+    expect(privacy).toContain('placeholder beginning deleted-user-');
+    expect(privacy).toContain('Unspent redeem codes keep their capacity.');
+    expect(terms).toContain(`schedules deletion for ${ACCOUNT_DELETION_DAYS} days later`);
+    expect(terms).toContain('Cancel deletion');
+    expect(terms).toContain('deleted-user- placeholder');
+    // The request refuses every other Connect route while pending, and the cron runs the purge.
+    expect(read('apps/mcp/src/connect.ts')).toContain("'/connect/account/deletion'");
+    expect(read('apps/mcp/src/index.ts')).toContain('purgeDueAccountDeletions');
+    expect(read('apps/mcp/src/account-deletion.ts')).toContain('deleteTenantCopies');
+    // The audit log rows survive the tenant delete, which is why migration 0028 rebuilds the table without its FK.
+    expect(read('packages/core/migrations/0028_account_deletion.sql')).toMatch(/CREATE TABLE audit_events_new/);
   });
 });
 

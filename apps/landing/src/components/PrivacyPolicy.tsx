@@ -1,4 +1,4 @@
-import { BACKUP_DAYS, FILE_COPY_DAYS, TIME_TRAVEL_DAYS } from '~/content/legal';
+import { ACCOUNT_DELETION_DAYS, BACKUP_DAYS, FILE_COPY_DAYS, TIME_TRAVEL_DAYS } from '~/content/legal';
 import { PRODUCT_NAME } from '~/content/site';
 import { CookieList, Item, Key, LegalPage, type LegalSectionSpec, WhoWeAre } from './LegalPage';
 
@@ -219,10 +219,18 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           Copies of files are deleted {FILE_COPY_DAYS} days after they were made, including after you disconnect.
         </Item>
         <Item title="Your account record">
-          Disconnecting does not remove your Google identifier, your email or your usage counts. Nor does it remove the
-          log of changes to your connection, the records of donations, invoices and redeem codes, or the record of the
-          messages we sent you, or the record of your email choices and the removal links for them. To have them
-          deleted, write to either address above and we will delete them.
+          Disconnecting does not remove your Google identifier, your email or your usage counts. You can delete your
+          account from the Connect page. The request signs you out of every browser and revokes every assistant&apos;s
+          access at once, and gives the account a {ACCOUNT_DELETION_DAYS}-day grace period. Signing in with Google
+          during those days shows the pending notice, where Cancel deletion stops the process. If you do not cancel,
+          after {ACCOUNT_DELETION_DAYS} days a scheduled sweep deletes your stored Zotero key, your connections and
+          their access tokens, permissions, usage counts, notices, download links, sessions, or the record of the
+          messages we sent you, the record of your email choices and the removal links for them, and your account
+          record, along with the copies of files kept under your connections. Donation records, invoices, redeem-code
+          records and the log of changes to your connection are kept, but anonymised: your email, display name and
+          account and connection identifiers are removed or replaced by one random placeholder beginning deleted-user-,
+          the log&apos;s actor is marked as the system, and the amounts, dates and statuses stay. Unspent redeem codes
+          keep their capacity.
         </Item>
         <Item title="Backups">
           A copy of the database is taken every day and kept in our private storage for {BACKUP_DAYS} days, and
@@ -240,8 +248,8 @@ const SECTIONS: readonly LegalSectionSpec[] = [
     body: (
       <p>
         Under the Data Privacy Act of 2012 of the Philippines you may ask what we hold about you, ask us to correct it,
-        and ask us to delete it. Write to either address above. You may also complain to the National Privacy
-        Commission.
+        and ask us to delete it. You can delete your account on the Connect page, or write to either address above. You
+        may also complain to the National Privacy Commission.
       </p>
     ),
   },

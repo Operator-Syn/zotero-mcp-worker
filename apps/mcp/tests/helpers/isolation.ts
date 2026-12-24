@@ -9,6 +9,7 @@ import migration0005 from '../../../../packages/core/migrations/0005_credential_
 import migration0006 from '../../../../packages/core/migrations/0006_usage_rate.sql?raw';
 import migration0007 from '../../../../packages/core/migrations/0007_audit_events.sql?raw';
 import migration0008 from '../../../../packages/core/migrations/0008_donations.sql?raw';
+import migration0009 from '../../../../packages/core/migrations/0009_connect_sessions.sql?raw';
 import migration0010 from '../../../../packages/core/migrations/0010_access_tokens.sql?raw';
 // Two files share the 0011 prefix: a concurrent merge applied both to remote D1, and renaming
 // either would make wrangler replay it against a table that already exists.
@@ -22,11 +23,14 @@ import migration0017 from '../../../../packages/core/migrations/0017_audit_suspe
 import migration0018 from '../../../../packages/core/migrations/0018_donation_invoices_currency_and_state.sql?raw';
 import migration0019 from '../../../../packages/core/migrations/0019_donation_invoice_expiry.sql?raw';
 import migration0020 from '../../../../packages/core/migrations/0020_donation_idempotency_key.sql?raw';
+import migration0021 from '../../../../packages/core/migrations/0021_email_log.sql?raw';
 import migration0022 from '../../../../packages/core/migrations/0022_donation_codes.sql?raw';
 import migration0023 from '../../../../packages/core/migrations/0023_kofi_donations.sql?raw';
 import migration0024 from '../../../../packages/core/migrations/0024_kofi_donation_claims.sql?raw';
 import migration0025 from '../../../../packages/core/migrations/0025_donation_codes_kofi.sql?raw';
 import migration0026 from '../../../../packages/core/migrations/0026_kofi_claim_email_state.sql?raw';
+import migration0027 from '../../../../packages/core/migrations/0027_email_consent.sql?raw';
+import migration0028 from '../../../../packages/core/migrations/0028_account_deletion.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -149,6 +153,11 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 export async function resetSchema(): Promise<void> {
   await db().batch([
+    db().prepare('DROP TABLE IF EXISTS email_log'),
+    db().prepare('DROP TABLE IF EXISTS email_unsubscribe_tokens'),
+    db().prepare('DROP TABLE IF EXISTS email_consent'),
+    db().prepare('DROP TABLE IF EXISTS connect_sessions'),
+    db().prepare('DROP TABLE IF EXISTS connect_states'),
     db().prepare('DROP TABLE IF EXISTS donation_codes'),
     db().prepare('DROP TABLE IF EXISTS kofi_donations'),
     db().prepare('DROP TABLE IF EXISTS usage_notices'),
@@ -181,14 +190,18 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0014),
     ...statements(migration0016),
     ...statements(migration0017),
+    ...statements(migration0009),
     ...statements(migration0018),
     ...statements(migration0019),
     ...statements(migration0020),
+    ...statements(migration0021),
     ...statements(migration0022),
     ...statements(migration0023),
     ...statements(migration0024),
     ...statements(migration0025),
     ...statements(migration0026),
+    ...statements(migration0027),
+    ...statements(migration0028),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }

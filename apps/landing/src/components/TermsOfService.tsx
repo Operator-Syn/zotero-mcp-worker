@@ -1,4 +1,4 @@
-import { GOVERNING_LAW } from '~/content/legal';
+import { ACCOUNT_DELETION_DAYS, GOVERNING_LAW } from '~/content/legal';
 import { PRODUCT_NAME } from '~/content/site';
 import { Key, LegalPage, type LegalSectionSpec, WhoWeAre } from './LegalPage';
 
@@ -46,6 +46,16 @@ const SECTIONS: readonly LegalSectionSpec[] = [
         <p>
           Keep your sign-in, and your assistant&apos;s access to it, private. What is done with them is done in your
           name.
+        </p>
+        <p>
+          You can delete your account from the Connect page. The request signs you out of every browser and revokes
+          every assistant&apos;s access at once, and schedules deletion for {ACCOUNT_DELETION_DAYS} days later. During
+          that grace period, signing in with Google shows the pending notice and lets you choose Cancel deletion. If you
+          do not cancel, your stored Zotero key, your connections, access tokens, usage counts, download links, sessions
+          and account record are deleted when the scheduled sweep runs, along with the copies of files kept under your
+          connections. Donation and redeem-code records and the log of changes are kept anonymised under a deleted-user-
+          placeholder, without your email, display name or identifiers, and backups hold the earlier record until they
+          expire.
         </p>
       </>
     ),

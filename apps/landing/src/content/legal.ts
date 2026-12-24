@@ -13,14 +13,21 @@ export const UNSET = '[not set]';
  */
 export const OPERATOR_NAME: string = 'Operator Synaciel';
 
-/** Where a person writes about their data or these terms. Also the only route to having an account deleted. */
+/** Where a person writes about their data or these terms. Self-service account deletion is on the Connect page. */
 export const CONTACT_EMAILS: readonly string[] = ['operator.synaciel@gmail.com', 'feilhann@evergarde.syn-forge.com'];
 
 /**
  * The day the text last changed, ISO. Shown on both pages. `tests/legal.test.tsx` fails when a legal source file has a
- * commit dated after it, so a change to the text that leaves this behind does not pass.
+ * commit dated after it, so a change to the text that leaves this behind does not pass. Kept at 2026-12-25 for the
+ * account-deletion copy, the same day the previous code-only policy copy landed.
  */
 export const LAST_UPDATED = '2026-12-25';
+
+/**
+ * The grace period for self-service account deletion, from `ACCOUNT_DELETION_GRACE_DAYS` in
+ * `packages/core/src/account-deletion.ts`. `tests/legal.test.tsx` compares the two.
+ */
+export const ACCOUNT_DELETION_DAYS = 7;
 
 /**
  * How long a copy of a PDF or a rendered page image stays in the server's own storage (`PDF_BUCKET` in

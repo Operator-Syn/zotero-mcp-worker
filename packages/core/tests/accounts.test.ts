@@ -3,6 +3,12 @@ import { AccountsRepository } from '@zmcp/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import migration0001 from '../migrations/0001_tenants.sql?raw';
 import migration0004 from '../migrations/0004_accounts.sql?raw';
+import migration0007 from '../migrations/0007_audit_events.sql?raw';
+import migration0008 from '../migrations/0008_donations.sql?raw';
+import migration0009 from '../migrations/0009_connect_sessions.sql?raw';
+import migration0012 from '../migrations/0012_audit_credential_rotated.sql?raw';
+import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
+import migration0028 from '../migrations/0028_account_deletion.sql?raw';
 
 /**
  * The sign-in accessor against the real schema. 0001 is applied first because
@@ -26,6 +32,10 @@ function statements(sql: string): string[] {
 
 async function dropSchema(): Promise<void> {
   await db.batch([
+    db.prepare('DROP TABLE IF EXISTS connect_states'),
+    db.prepare('DROP TABLE IF EXISTS donation_events'),
+    db.prepare('DROP TABLE IF EXISTS connect_sessions'),
+    db.prepare('DROP TABLE IF EXISTS audit_events'),
     db.prepare('DROP TABLE IF EXISTS usage_daily'),
     db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
     db.prepare('DROP TABLE IF EXISTS tenants'),
@@ -36,6 +46,12 @@ async function dropSchema(): Promise<void> {
 async function applySchema(): Promise<void> {
   await db.batch(statements(migration0001).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0004).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0007).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0008).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0012).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0017).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0009).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0028).map((statement) => db.prepare(statement)));
 }
 
 function repository(): AccountsRepository {

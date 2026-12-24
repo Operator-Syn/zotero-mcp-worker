@@ -22,6 +22,7 @@ import {
   type OAuthResourceTokenValidation,
 } from '@cloudflare/workers-oauth-provider';
 import { boostNotice, FileLinksRepository, UNSUBSCRIBE_PATH, usageDay, usageNotice } from '@zmcp/core';
+import { purgeDueAccountDeletions } from './account-deletion';
 import { handleConnect } from './connect';
 import { sweepExpiredInvoices } from './donation-expiry';
 import { handleDonationWebhook } from './donations';
@@ -417,10 +418,11 @@ export default {
   },
 
   /**
-   * The Worker's one Cron Trigger (every fifteen minutes, declared in `wrangler.jsonc`), doing the two sweeps that
+   * The Worker's one Cron Trigger (every fifteen minutes, declared in `wrangler.jsonc`), doing the three sweeps that
    * cannot run on a request: cancel the donation invoices that outlived their 24 hours and mark them `cancelled` (#182),
-   * and drop the file links that have ended (#212). Both are idempotent, both run on the clock rather than on traffic,
-   * and a failure in either is logged and the pass goes on — a cron that threw would keep the next sweep from happening.
+   * drop the file links that have ended (#212), and purge accounts whose 7-day deletion grace period is over (#324).
+   * Each is idempotent, runs on the clock rather than on traffic, and a failure is logged and the pass goes on — a
+   * cron that threw would keep the next sweep from happening.
    */
   async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     await sweepExpiredInvoices(env);
@@ -429,6 +431,11 @@ export default {
       if (dropped > 0) console.log(`file link sweep: ${dropped} ended links dropped`);
     } catch (error) {
       console.error('file link sweep: failed, the rows stay for the next pass', error);
+    }
+    try {
+      await purgeDueAccountDeletions(env, Date.now());
+    } catch (error) {
+      console.error('account deletion sweep: failed, the due accounts stay for the next pass', error);
     }
   },
 } satisfies ExportedHandler<Env>;

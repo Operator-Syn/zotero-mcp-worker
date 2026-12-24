@@ -683,6 +683,37 @@
     color: rgb(112 86 24);
     rotate: -3deg;
   }
+  /*
+   * Account deletion (issue #324): the Delete account control, its confirmation step and the pending notice with
+   * Cancel. Ordinary elements, so the universal reduced-motion reset reaches them; the explicit block below repeats
+   * the drawer's rule in the same place. Every duration is the page's motion scale (tick/fast/base) and the one
+   * spring is the existing token, nothing looping and nothing over 560ms.
+   */
+  .delete-account-control {
+    transition:
+      color var(--dur-tick) ease,
+      text-underline-offset var(--dur-tick) ease;
+  }
+  .delete-account-control:hover:not(:disabled) {
+    color: var(--color-ink);
+    text-underline-offset: 0.45rem;
+  }
+  .delete-account-confirm {
+    animation: var(--animate-rise);
+  }
+  .delete-account-pending {
+    animation: var(--animate-rise);
+  }
+  .delete-account-cancel {
+    transition:
+      background-color var(--dur-tick) ease,
+      color var(--dur-tick) ease,
+      scale var(--dur-base) var(--ease-spring);
+  }
+  .delete-account-cancel:active:not(:disabled) {
+    scale: 0.94;
+    transition-duration: var(--dur-tick);
+  }
   /* A rubber stamp striking the page. */
   .stamp {
     display: inline-block;
@@ -855,6 +886,25 @@ input:-webkit-autofill:active {
   }
 }
 html[data-motion="off"] .drawer::details-content {
+  transition-duration: 0.01ms;
+}
+
+/* Account deletion motion (issue #324): held still for a visitor who asked for less, in the system request and in
+   the footer's MotionToggle off state, as the drawers' own rule above does. */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="on"]) .delete-account-control,
+  html:not([data-motion="on"]) .delete-account-confirm,
+  html:not([data-motion="on"]) .delete-account-pending,
+  html:not([data-motion="on"]) .delete-account-cancel {
+    animation-duration: 0.01ms;
+    transition-duration: 0.01ms;
+  }
+}
+html[data-motion="off"] .delete-account-control,
+html[data-motion="off"] .delete-account-confirm,
+html[data-motion="off"] .delete-account-pending,
+html[data-motion="off"] .delete-account-cancel {
+  animation-duration: 0.01ms;
   transition-duration: 0.01ms;
 }
 

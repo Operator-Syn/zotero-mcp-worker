@@ -14,6 +14,10 @@ import type { Account } from './tenants';
 export interface AccountRecord extends Account {
   email: string | null;
   updatedAt: string | null;
+  /** Epoch milliseconds when self-service deletion was requested, or null. */
+  deletionRequestedAt: number | null;
+  /** Epoch milliseconds when the purge is due, or null. */
+  deletionScheduledFor: number | null;
 }
 
 export interface UpsertAccountInput {
@@ -30,7 +34,7 @@ export const ACCOUNT_SQL = {
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (auth_issuer, auth_subject) DO UPDATE
     SET email = excluded.email, updated_at = excluded.updated_at
-    RETURNING id, auth_issuer, auth_subject, email, created_at, updated_at
+    RETURNING id, auth_issuer, auth_subject, email, created_at, updated_at, deletion_requested_at, deletion_scheduled_for
   `,
 } as const;
 
@@ -41,6 +45,8 @@ interface AccountRecordRow {
   email: string | null;
   created_at: string;
   updated_at: string | null;
+  deletion_requested_at: number | null;
+  deletion_scheduled_for: number | null;
 }
 
 function toAccountRecord(row: AccountRecordRow): AccountRecord {
@@ -51,6 +57,8 @@ function toAccountRecord(row: AccountRecordRow): AccountRecord {
     email: row.email,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    deletionRequestedAt: row.deletion_requested_at,
+    deletionScheduledFor: row.deletion_scheduled_for,
   };
 }
 

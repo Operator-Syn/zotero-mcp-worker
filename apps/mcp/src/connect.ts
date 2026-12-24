@@ -19,6 +19,7 @@
 
 import {
   ACCESS_TOKEN_LIMIT,
+  AccountDeletionRepository,
   type AuditAction,
   AuditRepository,
   allowedDashboardOrigin,
@@ -51,6 +52,7 @@ import {
   usageToday,
   withDashboardCors,
 } from '@zmcp/core';
+import { revokeConnectedAccess } from './account-deletion';
 import { accessToken, createInvoice, PayPalError, readInvoice, recipientViewUrl, sendInvoice } from './paypal';
 import { admitIfNeeded, parseKeyring, sha256Hex } from './principal';
 import { deleteTenantCopies, tenantNamespace } from './retention';
@@ -58,6 +60,10 @@ import { deleteTenantCopies, tenantNamespace } from './retention';
 const ZOTERO_API = 'https://api.zotero.org';
 const ZOTERO_API_VERSION = '3';
 const CONNECT_SESSION_COOKIE = 'connect_session';
+/** The one sentence every refused pending-deletion route answers with (issue #324). */
+export const PENDING_DELETION_REFUSAL =
+  'This account is scheduled for deletion. Sign in on the Connect page and cancel the deletion first.';
+
 /** Zotero keys are short alphanumeric strings; anything else is not submitted. */
 const KEY_SHAPE = /^[A-Za-z0-9]{1,128}$/;
 
@@ -83,6 +89,12 @@ interface ConnectAuthBinding {
   validateConnectSession(sessionId: string): Promise<{ accountId: number } | null>;
   /** Deletes the session's record; an unknown id is a quiet no-op. */
   endConnectSession(sessionId: string): Promise<void>;
+  /** Revokes every OAuth grant for the account (issue #324). */
+  revokeAccountGrants(accountId: number): Promise<number>;
+  /** Ends every Connect session for the account and leaves the pending KV marker. */
+  endAccountSessions(accountId: number): Promise<void>;
+  /** Removes the pending KV marker after a cancel or a purge. */
+  clearAccountPending(accountId: number): Promise<void>;
 }
 
 export interface ZoteroPermissions {
@@ -159,6 +171,13 @@ function sessionId(request: Request): string | null {
     return value === '' ? null : value;
   }
   return null;
+}
+
+/** The 403 every Connect route except state, sign-out, cancel and the request itself answers while a deletion is pending. */
+async function pendingDeletionRefusal(env: Env, accountId: number): Promise<Response | null> {
+  const state = await new AccountDeletionRepository(env.DB).state(accountId);
+  if (state === null) return null;
+  return json({ error: PENDING_DELETION_REFUSAL }, 403);
 }
 
 /** The authorization Worker could not say whether a session is live. That is not a sign-out: the answer is `503`. */
@@ -531,6 +550,8 @@ async function handleKey(request: Request, env: Env): Promise<Response> {
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   let body: unknown;
   try {
@@ -632,6 +653,21 @@ async function handleState(request: Request, env: Env): Promise<Response> {
   // from the request; only the session decides whose address this is.
   const signedIn = await env.DB.prepare(SIGNED_IN_EMAIL).bind(accountId).first<{ email: string | null }>();
   const account = { email: signedIn?.email ?? null };
+
+  // Pending deletion is its own signed-in shape (issue #324): the dashboard shows the notice and the cancel button,
+  // never the connected controls. Read before suspension and before any key reaches the keyring.
+  const deletion = await new AccountDeletionRepository(env.DB).state(accountId);
+  if (deletion !== null) {
+    return json({
+      account,
+      connected: false,
+      pendingDeletion: true,
+      requestedAt: new Date(deletion.requestedAt).toISOString(),
+      scheduledFor: new Date(deletion.scheduledFor).toISOString(),
+      permissions: null,
+      libraries: [],
+    });
+  }
 
   // The one route that names a suspension, and only to the session's own
   // account. It returns before the credential is read or decrypted: a suspended
@@ -746,6 +782,8 @@ async function handleUsage(request: Request, env: Env): Promise<Response> {
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   const tenant = await tenantForAccount(env.DB, accountId);
   if (tenant === null) return json({ error: 'No Zotero key is connected, so there is no usage to show.' }, 404);
@@ -802,6 +840,8 @@ async function handlePayments(request: Request, env: Env): Promise<Response> {
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   const query = new URL(request.url).searchParams;
   const beforeText = query.get('before');
@@ -882,6 +922,8 @@ async function handlePayment(request: Request, env: Env, invoiceId: string): Pro
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   const notFound = () => json({ error: 'There is no payment with that id on this account.' }, 404);
   if (!INVOICE_ID.test(invoiceId)) return notFound();
@@ -961,6 +1003,8 @@ async function handleTokenList(request: Request, env: Env): Promise<Response> {
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   const tenant = await tenantForAccount(env.DB, accountId);
   if (tenant === null) return json({ connected: false, tokens: [], limit: ACCESS_TOKEN_LIMIT });
@@ -980,6 +1024,8 @@ async function handleTokenCreate(request: Request, env: Env): Promise<Response> 
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   const tenant = await tenantForAccount(env.DB, accountId);
 
@@ -1030,6 +1076,8 @@ async function handleTokenRevoke(request: Request, env: Env): Promise<Response> 
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   const tenant = await tenantForAccount(env.DB, accountId);
   if (tenant === null) return json({ error: 'No such token.' }, 404);
@@ -1222,6 +1270,8 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   let body: unknown;
   try {
@@ -1436,6 +1486,8 @@ async function handleDonateRedeem(request: Request, env: Env): Promise<Response>
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   let body: unknown;
   try {
@@ -1460,6 +1512,8 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
 
   const accountId = await connectedAccount(request, env);
   if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+  const pending = await pendingDeletionRefusal(env, accountId);
+  if (pending !== null) return pending;
 
   const tenant = await tenantForAccount(env.DB, accountId);
   if (tenant !== null) {
@@ -1516,6 +1570,64 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
 }
 
 /**
+ * `POST /connect/account/deletion` requests the 7-day deletion (issue #324); `DELETE` cancels it.
+ *
+ * The request writes the pending instants first, so a retry after a partial revocation finds the same schedule and
+ * can finish the job. It then revokes every OAuth grant and ends every Connect session through `AUTH` and deletes
+ * every `tenant_tokens` row for the account's tenants; the Zotero key, tenant, usage and payment rows are left until
+ * the cron purge is due. The cookie is cleared because the session it carried was just ended.
+ *
+ * Cancel clears both columns and the pending KV marker. Old sessions, grants and tokens stay dead; the signed-in
+ * pending session stays usable and the dashboard can reload the normal state.
+ */
+async function handleAccountDeletion(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST' && request.method !== 'DELETE') return methodNotAllowed('POST, DELETE');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  const repository = new AccountDeletionRepository(env.DB);
+  if (request.method === 'POST') {
+    let state: { requestedAt: number; scheduledFor: number };
+    try {
+      state = await repository.request(accountId, Date.now());
+    } catch (error) {
+      console.error('account deletion: could not record the request', error);
+      return json({ error: 'Could not schedule the deletion. Try again.' }, 500);
+    }
+
+    try {
+      await revokeConnectedAccess(env, accountId);
+      await repository.deleteTenantTokens(accountId);
+    } catch (error) {
+      console.error('account deletion: the request is recorded but revocation did not finish', error);
+      return json(
+        {
+          error: 'The deletion is scheduled, but access could not be fully revoked just now. Sign in again and retry.',
+        },
+        502,
+      );
+    }
+
+    const response = json({
+      pendingDeletion: true,
+      requestedAt: new Date(state.requestedAt).toISOString(),
+      scheduledFor: new Date(state.scheduledFor).toISOString(),
+    });
+    response.headers.set('set-cookie', clearedSessionCookie(request));
+    return response;
+  }
+
+  await repository.cancel(accountId);
+  try {
+    await (env.AUTH as unknown as ConnectAuthBinding).clearAccountPending(accountId);
+  } catch (error) {
+    console.error('account deletion: could not clear the pending marker on cancel', error);
+  }
+  return json({ pendingDeletion: false });
+}
+
+/**
  * Sign out: end the session on the authorization Worker, then clear the cookie. It is idempotent, so a request with no
  * cookie, or one whose session is already gone, is the same `200` and asks `AUTH` nothing it need not. The key stays
  * stored; leaving is not disconnecting. If the session could not be ended the cookie is kept, and the answer says so:
@@ -1546,12 +1658,13 @@ async function handleSignOut(request: Request, env: Env): Promise<Response> {
  */
 const RECEIPT_PATH = /^\/connect\/payments\/([^/]+)$/;
 
-const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
+const ROUTE_METHODS: Readonly<Record<string, string>> = {
   '/connect/key': 'POST',
   '/connect/state': 'GET',
   '/connect/usage': 'GET',
   '/connect/disconnect': 'POST',
   '/connect/signout': 'POST',
+  '/connect/account/deletion': 'POST, DELETE',
   '/connect/tokens': 'GET',
   '/connect/tokens/create': 'POST',
   '/connect/tokens/revoke': 'POST',
@@ -1573,6 +1686,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleDisconnect(request, env);
     case '/connect/signout':
       return handleSignOut(request, env);
+    case '/connect/account/deletion':
+      return handleAccountDeletion(request, env);
     case '/connect/tokens':
       return handleTokenList(request, env);
     case '/connect/tokens/create':
