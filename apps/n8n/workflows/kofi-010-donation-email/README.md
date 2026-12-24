@@ -66,9 +66,9 @@ placeholder only; the real value lives in the gitignored `.env` beside this READ
 
 `Ko-fi Webhook` → `Parse Delivery` → `Malformed?` → (true) `Log Malformed` → `Respond 400` /
 (false) `Forward to Worker` → `Worker Accepted?` → (true) `Should Email?` → (false) `Log Skipped` →
-`Respond OK` / (true) `Fetch Donation Code` → `Send Claim Email` → (sent) `Log Email Sent` →
-`Respond OK` / (error) `Log Email Failed` → `Respond OK`; `Worker Accepted?` (false) →
-`Log Worker Failure` → `Respond Retry`
+`Respond OK` / (true) `Fetch Donation Code` → `Render Claim Email` → `Send Claim Email` → (sent)
+`Log Email Sent` → `Respond OK` / (error) `Log Email Failed` → `Respond OK`; `Worker Accepted?`
+(false) → `Log Worker Failure` → `Respond Retry`
 
 - `Ko-fi Webhook` — POST `/webhook/kofi`, `responseMode: responseNode`. Ko-fi sends
   `application/x-www-form-urlencoded` with one `data` field holding JSON.
@@ -85,10 +85,16 @@ placeholder only; the real value lives in the gitignored `.env` beside this READ
   inside the node. Returns `{ delivery, code, codeStatus, codeError, attempts }`; a still-failed
   fetch sets `code: null`, `codeStatus: 'unavailable'` and the reason in `codeError` so the email
   still goes out and the log records why.
-- `Send Claim Email` — Gmail, plain text, `appendAttribution: false`, the amount formatted to two
-  decimals, the dashboard URL from `KOFI_010_DASHBOARD_URL`, and the code paragraph when `$json.code`
-  is present. `onError: continueErrorOutput`: a Gmail failure takes the error output to
-  `Log Email Failed`, never stopping the `200` answer.
+- `Render Claim Email` — Code node (`code/render-claim-email.js`). Builds `emailSubject` and
+  `emailHtml` in the same branded inline-styled shell as `packages/core/src/mail-templates/shared.ts`
+  and `palette.ts` (desk, paper card, manila band, red pen rule, serif body, monospace slip),
+  escapes every dynamic value, formats the amount to two decimals, and returns the input fields plus
+  `emailSubject`/`emailHtml`. The redeem code appears only in the HTML body slip, never in the
+  subject, logs or console.
+- `Send Claim Email` — Gmail, HTML (`emailType: html`) with `appendAttribution: false`, sending
+  `{{ $json.emailSubject }}` and `{{ $json.emailHtml }}` to `$json.delivery.email`.
+  `onError: continueErrorOutput`: a Gmail failure takes the error output to `Log Email Failed`,
+  never stopping the `200` answer.
 - `Log Malformed`, `Log Worker Failure`, `Log Skipped`, `Log Email Sent`, `Log Email Failed` —
   Postgres nodes running `sql/workflow-log-insert.sql` with the credentials collapsing into an array
   of nine values (see below). Each has `onError: continueRegularOutput` so a logging hiccup never
@@ -133,12 +139,15 @@ every branch does reach a log node.
 
 ## The email
 
-Subject: "Your Ko-fi donation to Eisora". Body: the amount in USD; when the code was fetched, the
-formatted code and the instruction to enter it at the dashboard payments page
-(`KOFI_010_DASHBOARD_URL`), with the email-claim path as the fallback sentence for a donor who gave
-with a different address or lost the code; when the fetch failed, the existing email-claim sentence
-alone. It ends with the boost doubling the daily allowance and request pace for thirty days from the
-day it is linked.
+Subject: "Your Ko-fi donation to Eisora". Body: a branded HTML card matching every Eisora template
+— desk background, centered 560px paper card, manila `Eisora` band, red pen rule, serif body — with
+inline styles only (no `<style>` block, no CSS variables). It states the amount in USD; when the
+code was fetched, the instruction to enter the code on the payments page at `KOFI_010_DASHBOARD_URL`
+and the code itself on a monospace slip of older paper at the bottom, with the email-claim path as
+the fallback sentence for a donor who gave with a different address or lost the code; when the fetch
+failed, the email-claim sentences alone and no slip. It ends with the boost doubling the daily
+allowance and request pace for thirty days from the day it is linked. The subject is unchanged from
+the plain-text version.
 
 ## Accepted risk
 
