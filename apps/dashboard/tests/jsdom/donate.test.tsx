@@ -140,6 +140,7 @@ afterEach(() => {
 async function pressed(amount: string, answer: () => Response | Promise<Response>) {
   const { api, sent } = stub({ 'POST /connect/donate': answer });
   render(<DonateControl api={api} />);
+  await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
   await userEvent.type(screen.getByLabelText('Amount in US dollars'), amount);
   await userEvent.click(screen.getByRole('button', { name: 'Donate' }));
   return { sent, api };
@@ -318,15 +319,16 @@ async function press(): Promise<void> {
   await userEvent.click(screen.getByRole('button', { name: /^(?:Donate|Open PayPal again)$/ }));
 }
 
-function mounted(answer: () => Response) {
+async function mounted(answer: () => Response) {
   const { api, sent } = stub({ 'POST /connect/donate': answer });
   render(<DonateControl api={api} />);
+  await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
   return { sent };
 }
 
 describe('the key that names the intent', () => {
   it('is sent beside the amount, as the 36-character lowercase UUID the route accepts', async () => {
-    const { sent } = mounted(() => Response.json(PENDING));
+    const { sent } = await mounted(() => Response.json(PENDING));
     await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
     await press();
 
@@ -349,7 +351,7 @@ describe('the key that names the intent', () => {
 
   it('is the same key when the same press is retried, because that is one intent', async () => {
     let calls = 0;
-    const { sent } = mounted(() => {
+    const { sent } = await mounted(() => {
       calls += 1;
       return Response.json({ ...PENDING, reused: calls > 1 });
     });
@@ -367,7 +369,7 @@ describe('the key that names the intent', () => {
 
   it('is a new key for a new press once the invoice has been settled, so a second gift is never suppressed', async () => {
     let calls = 0;
-    const { sent } = mounted(() => {
+    const { sent } = await mounted(() => {
       calls += 1;
       return calls === 1
         ? Response.json({ invoiceId: 'INV2-1', amount: '25', status: 'cancelled', reused: true })
@@ -388,7 +390,9 @@ describe('the key that names the intent', () => {
 
   it('keeps the key across a 429, which says the invoice is still being made under it', async () => {
     const RETRY = 'An invoice for this gift is still being made. Try again in a moment.';
-    const { sent } = mounted(() => Response.json({ error: RETRY }, { status: 429, headers: { 'retry-after': '2' } }));
+    const { sent } = await mounted(() =>
+      Response.json({ error: RETRY }, { status: 429, headers: { 'retry-after': '2' } }),
+    );
     await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
     await press();
     expect(screen.getByRole('alert').textContent).toBe(RETRY);
@@ -404,7 +408,7 @@ describe('an invoice that cannot be paid', () => {
     ['paid', /already gone through/i],
     ['reversed', /already gone through/i],
   ])('opens no tab for one the route says is %s, and says it went through', async (status, sentence) => {
-    const { sent } = mounted(() => Response.json({ invoiceId: 'INV2-1', amount: '25', status, reused: true }));
+    const { sent } = await mounted(() => Response.json({ invoiceId: 'INV2-1', amount: '25', status, reused: true }));
     await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
     await press();
 
@@ -420,7 +424,7 @@ describe('an invoice that cannot be paid', () => {
   });
 
   it('says a cancelled invoice expired unpaid, and that pressing again starts a new one', async () => {
-    mounted(() => Response.json({ invoiceId: 'INV2-1', amount: '25', status: 'cancelled', reused: true }));
+    await mounted(() => Response.json({ invoiceId: 'INV2-1', amount: '25', status: 'cancelled', reused: true }));
     await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
     await press();
 
@@ -436,7 +440,7 @@ describe('an invoice that cannot be paid', () => {
   });
 
   it('opens the tab for a pending invoice answered to a reused key, which is the same journey', async () => {
-    mounted(() => Response.json({ ...PENDING, reused: true }));
+    await mounted(() => Response.json({ ...PENDING, reused: true }));
     await userEvent.type(screen.getByLabelText('Amount in US dollars'), '25');
     await press();
 
@@ -538,6 +542,7 @@ describe('the page it is drawn on', () => {
   it('carries no inline style attribute, including once a refusal is on screen', async () => {
     const { api } = stub({ 'POST /connect/donate': () => Response.json({ error: REFUSAL }, { status: 422 }) });
     const { container } = render(<DonateControl api={api} />);
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
     await userEvent.type(screen.getByLabelText('Amount in US dollars'), '1');
     await userEvent.click(screen.getByRole('button', { name: 'Donate' }));
     await screen.findByRole('alert');
@@ -569,7 +574,9 @@ describe('the page it is drawn on', () => {
     await screen.findByText(/of today.s allowance used/);
     expect(container.querySelector('#donate-amount')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Support Eisora' }));
-    await screen.findByLabelText('Amount in US dollars');
+    expect(screen.queryByRole('textbox', { name: 'Amount in US dollars' })).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
+    await screen.findByRole('textbox', { name: 'Amount in US dollars' });
     expect(container.querySelector('[style]')).toBeNull();
     expect(document.body.querySelector('[style]')).toBeNull();
   });
@@ -621,6 +628,7 @@ describe('the floating button', () => {
   it('closes on Escape from inside the panel and returns focus to the button', async () => {
     const { trigger } = mount();
     await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
     await userEvent.type(screen.getByLabelText('Amount in US dollars'), '5');
     await userEvent.keyboard('{Escape}');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
@@ -650,6 +658,7 @@ describe('the floating button', () => {
   it('stays open for a click inside the panel', async () => {
     const { trigger } = mount();
     await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
     await userEvent.click(screen.getByLabelText('Amount in US dollars'));
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
   });
@@ -659,11 +668,12 @@ describe('the floating button', () => {
     trigger.focus();
     await userEvent.keyboard('{Enter}');
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
-    // The first stop in the panel is the method picker (issue #309), then the amount field.
+    // The first stop in the panel is the method picker (issue #309), which starts with neither rail chosen.
     await userEvent.tab();
-    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'PayPal' }));
-    await userEvent.tab();
-    expect(document.activeElement).toBe(screen.getByLabelText('Amount in US dollars'));
+    const paypal = screen.getByRole('radio', { name: 'PayPal' });
+    expect(document.activeElement).toBe(paypal);
+    await userEvent.keyboard('{ArrowDown}');
+    expect(screen.getByRole('radio', { name: 'Ko-fi' })).toHaveProperty('checked', true);
     await userEvent.keyboard('{Escape}');
     expect(document.activeElement).toBe(trigger);
   });
@@ -671,6 +681,7 @@ describe('the floating button', () => {
   it('keeps what was typed across a close, and still sends the exact string from behind the button', async () => {
     const { trigger, sent } = mount();
     await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
     await userEvent.type(screen.getByLabelText('Amount in US dollars'), ' 25 ');
     await userEvent.keyboard('{Escape}');
     await userEvent.click(trigger);
@@ -754,17 +765,27 @@ describe('the choice of PayPal or Ko-fi (issue #309)', () => {
     return { sent, ...view };
   }
 
-  it('is a labelled radio group with PayPal and Ko-fi, and PayPal is chosen to begin with', () => {
+  it('offers a labelled radio group with PayPal and Ko-fi, neither chosen, and nothing else until one is picked', () => {
     mount();
     const group = screen.getByRole('group', { name: 'Give with' });
     const radios = within(group).getAllByRole('radio');
     expect(radios.map((radio) => radio.getAttribute('value'))).toEqual(['paypal', 'kofi']);
-    expect(screen.getByRole('radio', { name: 'PayPal' })).toHaveProperty('checked', true);
+    expect(screen.getByRole('radio', { name: 'PayPal' })).toHaveProperty('checked', false);
     expect(screen.getByRole('radio', { name: 'Ko-fi' })).toHaveProperty('checked', false);
-    // The existing journey is what shows: the amount field and the Donate button, and no Ko-fi action.
-    expect(screen.getByLabelText('Amount in US dollars').closest('[hidden]')).toBeNull();
+    // No rail is assumed: neither the amount form nor the Ko-fi action shows until the person chooses one.
+    expect(screen.queryByRole('textbox', { name: 'Amount in US dollars' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Donate' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open Ko-fi' })).toBeNull();
+    expect(screen.getByText('Choose one of the two ways to give.')).toBeTruthy();
+  });
+
+  it('shows the amount and the Donate button when PayPal is chosen, and neither before that', async () => {
+    mount();
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
+    expect(screen.getByRole('textbox', { name: 'Amount in US dollars' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Donate' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open Ko-fi' })).toBeNull();
+    expect(screen.queryByText('Choose one of the two ways to give.')).toBeNull();
   });
 
   it('is operable by keyboard alone: arrow keys move the choice and back again', async () => {
@@ -807,25 +828,28 @@ describe('the choice of PayPal or Ko-fi (issue #309)', () => {
 
   it('sends nothing for an amount typed before switching, and PayPal still has it on return', async () => {
     const { sent } = mount();
-    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '12');
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Amount in US dollars' }), '12');
     await userEvent.click(screen.getByRole('radio', { name: 'Ko-fi' }));
     await userEvent.click(screen.getByRole('link', { name: 'Open Ko-fi' }));
     expect(sent).toHaveLength(0);
     await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
-    expect(screen.getByLabelText('Amount in US dollars')).toHaveProperty('value', '12');
+    expect(screen.getByRole('textbox', { name: 'Amount in US dollars' })).toHaveProperty('value', '12');
     expect(screen.queryByRole('link', { name: 'Open Ko-fi' })).toBeNull();
   });
 
-  it('explains the real flow: pay on Ko-fi, a code by email, enter it or the email on Payments, then the statement', async () => {
+  it('explains the code-only flow: pay on Ko-fi, a code by email, enter that code on Payments, then the statement', async () => {
     mount();
     await userEvent.click(screen.getByRole('radio', { name: 'Ko-fi' }));
     const steps = screen.getAllByRole('listitem').map((item) => item.textContent ?? '');
     expect(steps).toHaveLength(4);
     expect(steps[0]).toMatch(/pay on Ko-fi/i);
     expect(steps[1]).toMatch(/email with a code/i);
-    expect(steps[1]).toMatch(/address you used on Ko-fi/i);
-    expect(steps[2]).toMatch(/enter that code, or enter the Ko-fi email/i);
+    expect(steps[1]).toMatch(/address/i);
+    expect(steps[2]).toMatch(/enter that code/i);
+    expect(steps[2]).not.toMatch(/Ko-fi email/i);
     expect(steps[3]).toMatch(/appears in your statement/i);
+    expect(document.body.textContent ?? '').not.toMatch(/enter the Ko-fi email|Ko-fi email field/i);
     expect(screen.getByRole('link', { name: 'Payments' }).getAttribute('href')).toBe('/connect/payments');
   });
 
@@ -852,7 +876,8 @@ describe('the choice of PayPal or Ko-fi (issue #309)', () => {
     let release: (response: Response) => void = () => {};
     const { api } = stub({ 'POST /connect/donate': () => new Promise<Response>((done) => (release = done)) });
     render(<DonateControl api={api} />);
-    await userEvent.type(screen.getByLabelText('Amount in US dollars'), '5');
+    await userEvent.click(screen.getByRole('radio', { name: 'PayPal' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Amount in US dollars' }), '5');
     await userEvent.click(screen.getByRole('button', { name: 'Donate' }));
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Ko-fi' }).matches(':disabled')).toBe(true));
     release(Response.json({ error: REFUSAL }, { status: 422 }));
