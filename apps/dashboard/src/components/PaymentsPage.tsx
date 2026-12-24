@@ -11,6 +11,7 @@ import {
 } from '~/lib/payments';
 import { useRefetchOnFocus } from '~/lib/useRefetchOnFocus';
 import { Colophon } from './Colophon';
+import { KofiClaim } from './KofiClaim';
 import { Masthead } from './Masthead';
 import { SquiggleMark } from './marks';
 import { RedeemCode } from './RedeemCode';
@@ -161,6 +162,10 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
           ? { phase: 'unavailable', message: query.error.message }
           : { phase: 'checking' };
 
+  // Both panels on the statement share the one refetch and the one way back to the signed-out state.
+  const refetchStatement = () => void client.refetchQueries({ queryKey: QUERY_KEY });
+  const handSignedOut = (message: string) => client.setQueryData<Statement>(QUERY_KEY, { kind: 'signed-out', message });
+
   async function older() {
     if (view.phase !== 'listed' || view.nextCursor === null) return;
     setMore('working');
@@ -216,11 +221,8 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
             )}
             {view.phase === 'listed' && (
               <>
-                <RedeemCode
-                  api={api}
-                  onRedeemed={() => void client.refetchQueries({ queryKey: QUERY_KEY })}
-                  onSignedOut={(message) => client.setQueryData<Statement>(QUERY_KEY, { kind: 'signed-out', message })}
-                />
+                <KofiClaim api={api} onClaimed={refetchStatement} onSignedOut={handSignedOut} />
+                <RedeemCode api={api} onRedeemed={refetchStatement} onSignedOut={handSignedOut} />
                 <Statement view={view} onOlder={older} />
               </>
             )}
