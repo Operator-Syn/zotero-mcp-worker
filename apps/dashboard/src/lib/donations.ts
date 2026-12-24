@@ -8,6 +8,11 @@
  * module's.
  */
 export const DONATION_MIN_AMOUNT = '1.25';
+/**
+ * Ko-fi's own floor, mirrored from `KOFI_DONATION_MIN_AMOUNT` in `packages/core/src/donations.ts`; the panel's
+ * Ko-fi sentence uses it and `tests/jsdom/donate.test.tsx` holds the copy equal to core's export.
+ */
+export const KOFI_DONATION_MIN_AMOUNT = '1.00';
 export const DONATION_MAX_AMOUNT = '500.00';
 
 /**

@@ -353,12 +353,14 @@ describe('the Ko-fi webhook: a recording, not a mint', () => {
     expect(fetched).toEqual([]);
   });
 
-  it('accepts the floor and the ceiling exactly as pending', async () => {
-    expect((await deliver(payload({ kofi_transaction_id: 'floor', amount: '1.25' }))).status).toBe(200);
+  it('accepts the Ko-fi floor, an amount below PayPal’s floor, and the ceiling as pending', async () => {
+    expect((await deliver(payload({ kofi_transaction_id: 'floor', amount: '1.00' }))).status).toBe(200);
+    expect((await deliver(payload({ kofi_transaction_id: 'below-paypal-floor', amount: '1.24' }))).status).toBe(200);
     expect((await deliver(payload({ kofi_transaction_id: 'ceiling', amount: '500.00' }))).status).toBe(200);
     expect(await kofiRows()).toMatchObject([
+      { kofi_transaction_id: 'below-paypal-floor', outcome: 'pending', amount: '1.24' },
       { kofi_transaction_id: 'ceiling', outcome: 'pending', amount: '500.00' },
-      { kofi_transaction_id: 'floor', outcome: 'pending', amount: '1.25' },
+      { kofi_transaction_id: 'floor', outcome: 'pending', amount: '1.00' },
     ]);
     expect(await count('donation_codes')).toBe(0);
     expect(fetched).toEqual([]);
@@ -374,7 +376,7 @@ describe('the Ko-fi webhook: what is not a donation', () => {
     ['another currency', { currency: 'EUR' }, 'ignored:currency'],
     ['a lowercase currency', { currency: 'usd' }, 'ignored:currency'],
     ['no currency', { currency: undefined }, 'ignored:currency'],
-    ['an amount under the floor', { amount: '1.24' }, 'ignored:amount'],
+    ['an amount under the floor', { amount: '0.99' }, 'ignored:amount'],
     ['an amount over the ceiling', { amount: '500.01' }, 'ignored:amount'],
     ['an amount that is not money', { amount: 'five' }, 'ignored:amount'],
     ['a numeric amount', { amount: 5 }, 'ignored:amount'],
