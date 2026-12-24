@@ -59,7 +59,9 @@ describe('the privacy policy states what the code stores', () => {
       'donation_codes',
       'donation_events',
       'donation_invoices',
+      'email_consent',
       'email_log',
+      'email_unsubscribe_tokens',
       'file_links',
       'kofi_donations',
       'tenant_admissions',
@@ -313,6 +315,28 @@ describe('the privacy policy states what the code stores', () => {
     );
     expect(privacy).toContain('so the same message can never be sent twice');
     expect(privacy).toContain('or the record of the messages we sent you');
+  });
+
+  it('says what a consent decision and a removal link keep, as the schema does (#136)', () => {
+    const consent = read('packages/core/migrations/0027_email_consent.sql');
+    for (const column of ['address', 'mail_class', 'decision', 'decided_at', 'shown_text']) {
+      expect(consent).toContain(column);
+    }
+    for (const column of ['token_hash', 'mail_class', 'created_at']) {
+      expect(consent).toContain(column);
+    }
+    // The decision is per address and class, and the token is stored only as its hash.
+    expect(read('packages/core/src/email-consent.ts')).toContain('canonicalMailAddress');
+    expect(read('apps/mcp/src/email-unsubscribe.ts')).toContain('unsubscribeTokenHash');
+    expect(privacy).toContain('we keep that decision against your email address');
+    expect(privacy).toContain(
+      'and the kind of message, with when you made it and the exact words you were shown at the time',
+    );
+    expect(privacy).toContain('We do not send those messages without that record');
+    expect(privacy).toContain('without signing in');
+    expect(privacy).toContain('we keep a one-way hash of it');
+    expect(privacy).toContain('the address and the kind of message it can end');
+    expect(privacy).toContain('the record of your email choices and the removal links for them');
   });
 
   it('runs the gate before every deploy, by hand or from CI', () => {
