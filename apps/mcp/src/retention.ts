@@ -2,17 +2,17 @@
  * Object retention. The privacy policy promises that copies of files are
  * deleted seven days after they were made, including after a disconnect.
  *
- * `RETENTION_DAYS` is that promise stated once. Every other reference derives
- * from it: the read path, the disconnect path, and the bucket lifecycle rule
- * (which lives outside this repository and must be set to the same number).
- * A second literal `7` anywhere in the code is a second promise waiting to
- * disagree with the first.
+ * `RETENTION_DAYS` is that promise stated once, in `@zmcp/core`
+ * (`packages/core/src/retention.ts`), because the mails name it too. This module
+ * re-exports it, so every reference here still derives from it: the read path,
+ * the disconnect path, and the bucket lifecycle rule (which lives outside this
+ * repository and must be set to the same number). A second literal `7`
+ * anywhere in the code is a second promise waiting to disagree with the first.
  */
 
-/** The policy's number. Changing it is a policy change, not a tuning knob. */
-export const RETENTION_DAYS = 7;
+import { RETENTION_DAYS, RETENTION_MS } from '@zmcp/core';
 
-export const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export { RETENTION_DAYS, RETENTION_MS };
 
 /** R2 lists at most 1000 keys per call; the cap bounds a runaway disconnect. */
 export const DELETE_PAGE_SIZE = 1000;
