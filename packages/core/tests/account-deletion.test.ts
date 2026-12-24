@@ -33,6 +33,7 @@ import migration0023 from '../migrations/0023_kofi_donations.sql?raw';
 import migration0024 from '../migrations/0024_kofi_donation_claims.sql?raw';
 import migration0025 from '../migrations/0025_donation_codes_kofi.sql?raw';
 import migration0026 from '../migrations/0026_kofi_claim_email_state.sql?raw';
+import migration0027 from '../migrations/0027_email_consent.sql?raw';
 import migration0028 from '../migrations/0028_account_deletion.sql?raw';
 
 /**
@@ -56,6 +57,8 @@ const DROPS = [
   'kofi_donations',
   'donation_codes',
   'email_log',
+  'email_unsubscribe_tokens',
+  'email_consent',
   'tenant_admissions',
   'usage_notices',
   'file_links',
@@ -101,6 +104,7 @@ async function applySchema(): Promise<void> {
     migration0024,
     migration0025,
     migration0026,
+    migration0027,
     migration0028,
   ];
   await db.batch(files.flatMap((sql) => statements(sql)).map((sql) => db.prepare(sql)));
@@ -299,6 +303,28 @@ describe('the account deletion schema and repository (issue #324)', () => {
     ]);
 
     const placeholder = newAccountDeletionPlaceholder();
+    await db.batch([
+      db
+        .prepare(
+          'INSERT INTO email_consent (address, mail_class, decision, decided_at, shown_text) VALUES (?, ?, ?, ?, ?)',
+        )
+        .bind('person@example.com', 'marketing', 'granted', 1000, 'Shown text'),
+      db
+        .prepare(
+          'INSERT INTO email_consent (address, mail_class, decision, decided_at, shown_text) VALUES (?, ?, ?, ?, ?)',
+        )
+        .bind('other@example.com', 'marketing', 'granted', 1000, 'Shown text'),
+      db
+        .prepare(
+          'INSERT INTO email_unsubscribe_tokens (token_hash, address, mail_class, created_at) VALUES (?, ?, ?, ?)',
+        )
+        .bind('hash-person', 'person@example.com', 'marketing', 1000),
+      db
+        .prepare(
+          'INSERT INTO email_unsubscribe_tokens (token_hash, address, mail_class, created_at) VALUES (?, ?, ?, ?)',
+        )
+        .bind('hash-other', 'other@example.com', 'marketing', 1000),
+    ]);
     await new AccountDeletionRepository(db).purge(accountId, placeholder, 'Person@Example.com');
 
     // Personal rows for both tenants are gone; the other account's tenant and rows remain.
@@ -329,6 +355,18 @@ describe('the account deletion schema and repository (issue #324)', () => {
     ).resolves.toBe(0);
     await expect(count('SELECT COUNT(*) AS count FROM accounts WHERE id = ?', accountId)).resolves.toBe(0);
     await expect(count('SELECT COUNT(*) AS count FROM accounts WHERE id = ?', otherAccount)).resolves.toBe(1);
+    await expect(
+      count('SELECT COUNT(*) AS count FROM email_consent WHERE address = ?', 'person@example.com'),
+    ).resolves.toBe(0);
+    await expect(
+      count('SELECT COUNT(*) AS count FROM email_consent WHERE address = ?', 'other@example.com'),
+    ).resolves.toBe(1);
+    await expect(
+      count('SELECT COUNT(*) AS count FROM email_unsubscribe_tokens WHERE address = ?', 'person@example.com'),
+    ).resolves.toBe(0);
+    await expect(
+      count('SELECT COUNT(*) AS count FROM email_unsubscribe_tokens WHERE address = ?', 'other@example.com'),
+    ).resolves.toBe(1);
     await expect(
       count('SELECT COUNT(*) AS count FROM zotero_credentials WHERE tenant_id = ?', 'tenant-other'),
     ).resolves.toBe(1);
