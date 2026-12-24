@@ -22,6 +22,7 @@ import migration0017 from '../../../../packages/core/migrations/0017_audit_suspe
 import migration0018 from '../../../../packages/core/migrations/0018_donation_invoices_currency_and_state.sql?raw';
 import migration0019 from '../../../../packages/core/migrations/0019_donation_invoice_expiry.sql?raw';
 import migration0020 from '../../../../packages/core/migrations/0020_donation_idempotency_key.sql?raw';
+import migration0022 from '../../../../packages/core/migrations/0022_donation_codes.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -144,6 +145,7 @@ function statements(sql: string): string[] {
 /** D1 survives between tests in this runtime, so every test starts from no schema. */
 export async function resetSchema(): Promise<void> {
   await db().batch([
+    db().prepare('DROP TABLE IF EXISTS donation_codes'),
     db().prepare('DROP TABLE IF EXISTS usage_notices'),
     db().prepare('DROP TABLE IF EXISTS tenant_admissions'),
     db().prepare('DROP TABLE IF EXISTS donation_invoices'),
@@ -177,6 +179,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0018),
     ...statements(migration0019),
     ...statements(migration0020),
+    ...statements(migration0022),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }

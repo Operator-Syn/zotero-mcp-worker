@@ -478,6 +478,79 @@ this transaction; the receipt says the days this one added. A `pending` or `canc
 too, with `days: 0`, because the page needs the status to say why it has no receipt: only `paid` and
 `reversed` get one.
 
+## Redeeming a code: `POST /connect/donate/redeem` (#154)
+
+A payment that arrives through a channel with no field to name the buyer's account (a Ko-fi payment, a bank
+transfer, a gift) cannot be granted when the money lands: nothing says which tenant it is for. The operator
+turns the payment into a **code**, hands it to the buyer, and the buyer spends it from the dashboard while
+signed in. The session names the account; the code names the amount; neither is read from the other's say-so.
+The PayPal path is untouched, and this route sends no email.
+
+**The code.** 128 random bits from `crypto.getRandomValues`, written in Crockford's base32
+(`0123456789ABCDEFGHJKMNPQRSTVWXYZ`: no `I`, `L`, `O` or `U`) as 26 characters and shown in groups of four,
+for example `3F3E-VSMG-QJK5-R8VG-PTFS-0AVT-G8`. What a person types is canonicalised first: trimmed,
+uppercased, hyphens and spaces dropped, `I` and `L` read as `1`, `O` as `0`, and anything else outside the
+alphabet, any other length, or a value of 2^128 or more is not a code. The format lives in
+`packages/core/src/donation-codes.ts` and nowhere else; the operator script imports it.
+
+**Storage.** Only the SHA-256 of the canonical 26 characters is stored (`donation_codes.code_hash`, migration
+`0022`), so every way of typing one code reaches one row and a copy of the database spends nothing. 128 random
+bits leave nothing to guess, so a fast hash is enough. The plaintext is printed once, to the operator who
+issued it, and is never stored, logged, audited, or echoed in a response.
+
+**Issuing.** `bun scripts/donation-code.ts issue --amount 25.00 [--remote]` validates the amount with
+`donationAmountAccepted` (the same rule the donation routes use), inserts the hash and the amount, reads the
+row back, and only then prints the code on stdout. It is local unless `--remote` is given and says which
+database it touched. A database without migration `0022` refuses the insert and no code is printed.
+
+**Spending.** The body is `{ "code": "..." }` and only `code` is read; the tenant comes from the session
+(`ensureTenant`, as `POST /connect/donate` does, so a signed-in person with no tenant yet gets one). What the
+code is worth is the `amount` on its row, never the request. Like `POST /connect/donate`, the route does not
+refuse a suspended tenant: this is the person's own payment arriving.
+
+The spend, the boost and the audit row are one `db.batch()` (`DonationCodeRepository.redeem`):
+
+1. the boost, `UPDATE tenants SET boost_until = MAX(COALESCE(boost_until, now), now) + 30 days` (the same
+   text as the webhook's, `BOOST_EXTENSION` in `packages/core/src/tenants.ts`) `WHERE id = ? AND EXISTS
+   (an unspent code with this hash)`;
+2. one `donation_received` audit row (`actor_kind` `account`, `actor_id` the account id, `field` `donation`,
+   `event_id` NULL, `amount` the code's) `SELECT`ed from the same unspent code;
+3. the spend, `UPDATE donation_codes SET redeemed_at = ?, redeemed_tenant_id = ? WHERE code_hash = ? AND
+   redeemed_at IS NULL RETURNING amount`.
+
+**Why the guard is on the first two statements, and why they come first.** A D1 batch is one transaction, but
+it does not stop when a statement matches no row: a batch of `[spend, boost, audit]` for a spent or unknown code
+would still extend the boost and write an audit row. So the statements that grant carry the condition "this
+code exists and is unspent", and the statement that spends it runs **last**. A batch is a single transaction
+and D1 runs batches one at a time, so all three statements see the same state: a spendable code gets all
+three, and a spent or unknown one gets none. The tempting alternative (spend first, then guard on
+`redeemed_at = now AND redeemed_tenant_id = tenant`) is wrong: that condition is also true for a second request
+from the same tenant in the same millisecond, which would extend the boost twice for one code. Nothing here
+depends on the clock being unique. The route reads `Date.now()` once and uses it for the spend, the boost and
+the audit row.
+
+**The answers.** `200`:
+
+```json
+{ "amount": "25.00", "boostUntil": 1769900000000 }
+```
+
+`amount` is the code's own money string and `boostUntil` is epoch milliseconds, the same field and unit
+`GET /connect/usage` reports, so the dashboard can show what the code added. There is no `days`: the boost is
+`BOOST_DURATION_DAYS`, which is not this route's to repeat.
+
+A code that is malformed, one nobody issued and one already spent are **one answer**, `422`, so the route is
+not an oracle for which codes exist or have been used, and the code a person typed is never repeated:
+
+```json
+{ "error": "That code is not valid, has already been used or was typed wrong." }
+```
+
+Signed out is `401 { "error": "Sign in to continue." }`, a method other than `POST` is `405`, and a body that
+is not JSON is `400`. Two concurrent requests for one code are exactly one `200` and one `422`, one boost
+extension and one audit row; a code redeemed by one tenant never boosts another, and a `tenant` or `amount` in
+the body is ignored.
+
 ## Idempotency
 
 `donation_events.event_id` is PayPal's `event.id` as the primary key.
@@ -486,6 +559,10 @@ this delivery created the row. The row is inserted before the boost and the
 grant outcome is written after it, so a crash between the two cannot grant
 twice; a retry sees the existing row and does nothing. The same event
 delivered twice is one boost, one audit row and two `200`s.
+
+A donation **code** is idempotent the same way and for the same reason, by the schema: it is spent by one
+`UPDATE ... WHERE redeemed_at IS NULL`, so the same code twice is one boost, one audit row, one `200` and one
+`422`. It does not use `donation_events`: that table is PayPal's event ledger, and a code has no event id.
 
 ## Refusal shapes
 
@@ -503,6 +580,15 @@ reason is the `donation_events.outcome`:
 | `ignored:unknown_tenant`           | Refund naming a tenant this database does not know |
 | `ignored:unsupported_event`        | Any other event type                               |
 
+`POST /connect/donate/redeem` is a signed-in route and answers in HTTP, not in an outcome column:
+
+| Status | Body                                                                             | Meaning                                                    |
+| ------ | -------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `200`  | `{"amount": "25.00", "boostUntil": <ms>}`                                        | The code was spent and the boost extended                  |
+| `400`  | `{"error": "Send a JSON object with a \"code\" field."}`                         | The body was not JSON                                      |
+| `401`  | `{"error": "Sign in to continue."}`                                              | No live session                                            |
+| `422`  | `{"error": "That code is not valid, has already been used or was typed wrong."}` | Malformed, unknown or already spent: one answer, no oracle |
+
 ## Tests
 
 `apps/mcp/tests/donations.test.ts` drives the real Worker with PayPal stubbed
@@ -516,6 +602,10 @@ arithmetic (including both `payments` shapes PayPal returns), and `donationInvoi
 the tenant round trip through `invoiceTenantId`, the amount kept as an exact string,
 the decimal validation, and that no payload value is a coerced number. The `.mjs`
 command is exercised by hand against the sandbox, not by a stubbed `fetch`.
+`apps/mcp/tests/donate-redeem.test.ts` drives `POST /connect/donate/redeem` through the real Worker and migrations
+(the refusals, the boost arithmetic from null and stacked, the audit row, a double spend, concurrent spends, tenant
+isolation, and the plaintext appearing nowhere), and `packages/core/tests/donation-codes.test.ts` covers the format,
+canonicalisation, the hash and the repository.
 
 ## What the donor is told
 

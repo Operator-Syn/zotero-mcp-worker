@@ -47,6 +47,7 @@ describe('the privacy policy states what the code stores', () => {
       'audit_events',
       'connect_sessions',
       'connect_states',
+      'donation_codes',
       'donation_events',
       'donation_invoices',
       'email_log',

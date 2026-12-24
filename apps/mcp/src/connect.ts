@@ -28,6 +28,7 @@ import {
   DONATION_INVOICE_TTL_MS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
+  DonationCodeRepository,
   type DonationIntentRow,
   DonationInvoiceRepository,
   dashboardPreflight,
@@ -38,6 +39,7 @@ import {
   effectiveLimits,
   encryptKey,
   FileLinksRepository,
+  hashDonationCodeInput,
   type MasterKeyring,
   SQL,
   type Tenant,
@@ -1392,6 +1394,49 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
   }
 }
 
+/**
+ * The one sentence every refusal of a code answers with: a malformed code, one nobody issued and one
+ * already spent. They are the same `422` on purpose, so the route is not an oracle for which codes exist
+ * or have been used, and the code a person typed is never repeated back.
+ */
+const DONATION_CODE_REFUSED = 'That code is not valid, has already been used or was typed wrong.';
+
+/**
+ * `POST /connect/donate/redeem`: spend one donation code for the signed-in account's own tenant (#154).
+ *
+ * The body is `{ "code": "XXXX-XXXX-..." }` and only `code` is read. The tenant comes from the session,
+ * never the body, so a code cannot be pointed at another tenant. The code is canonicalised and hashed;
+ * the plaintext is not stored, logged, audited or echoed. What it is worth is the amount on its row.
+ *
+ * The spend, the boost and the one `donation_received` audit row are one batch
+ * (`DonationCodeRepository.redeem`), so a code is spent exactly once however many requests race for it.
+ * Like `POST /connect/donate`, a suspended tenant is not refused here: it is the person's own money
+ * arriving, and a suspension is lifted by the operator, not by withholding what they paid for.
+ */
+async function handleDonateRedeem(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return methodNotAllowed('POST');
+
+  const accountId = await connectedAccount(request, env);
+  if (accountId === null) return json({ error: 'Sign in to continue.' }, 401);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Send a JSON object with a "code" field.' }, 400);
+  }
+
+  // Only `code` is read. A malformed code is the same refusal as an unknown or spent one, before any
+  // tenant is created or any row is read.
+  const codeHash = await hashDonationCodeInput(asRecord(body)?.code);
+  if (codeHash === null) return json({ error: DONATION_CODE_REFUSED }, 422);
+
+  const tenant = await ensureTenant(env, accountId);
+  const redeemed = await new DonationCodeRepository(env.DB).redeem(codeHash, tenant.id, accountId, Date.now());
+  if (redeemed === null) return json({ error: DONATION_CODE_REFUSED }, 422);
+  return json({ amount: redeemed.amount, boostUntil: redeemed.boostUntil });
+}
+
 async function handleDisconnect(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
 
@@ -1493,6 +1538,7 @@ const ROUTE_METHODS: Readonly<Record<string, 'GET' | 'POST'>> = {
   '/connect/tokens/create': 'POST',
   '/connect/tokens/revoke': 'POST',
   '/connect/donate': 'POST',
+  '/connect/donate/redeem': 'POST',
   '/connect/payments': 'GET',
 };
 
@@ -1517,6 +1563,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return handleTokenRevoke(request, env);
     case '/connect/donate':
       return handleDonate(request, env);
+    case '/connect/donate/redeem':
+      return handleDonateRedeem(request, env);
     case '/connect/payments':
       return handlePayments(request, env);
     default: {
