@@ -166,6 +166,17 @@ export type DonateResult =
   | { readonly kind: 'failed'; readonly message: string };
 
 /**
+ * What came of spending a donation code (`POST /connect/donate/redeem`). `amount` is the exact decimal string the code
+ * was worth and `boostUntil` is the epoch millisecond the boost now runs to, both as the route answered them. A
+ * `refused` code is a `400` or `422`, whose sentence is the route's own and which keeps the code unspent.
+ */
+export type RedeemResult =
+  | { readonly kind: 'redeemed'; readonly amount: string; readonly boostUntil: number }
+  | { readonly kind: 'refused'; readonly message: string }
+  | { readonly kind: 'signed-out'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string };
+
+/**
  * One row of the statement, exactly as `GET /connect/payments` answers it. `status` is the server's word and is kept as
  * a string on purpose: the page maps the ones it knows and says something neutral about the rest. `amount` is the exact
  * decimal string the invoice carried; `createdAt` and `paidAt` are epoch milliseconds (`paidAt` null until it cleared);
@@ -228,6 +239,11 @@ export interface ConnectApi {
    * retry never makes a second one and a new press always can; the answer says which status that invoice is in.
    */
   donate(amount: string, idempotencyKey: string): Promise<DonateResult>;
+  /**
+   * Spends a donation code the person was given. The code is posted in the request body and nowhere else, and this
+   * client keeps no copy: it is an argument, then it is in flight, then it is gone.
+   */
+  redeem(code: string): Promise<RedeemResult>;
   /**
    * The person's own donations, newest first. With no argument it asks for the first page; `before` is the `nextCursor`
    * the previous answer carried, the one value in this client that rides in a query string (a number the server issued,
@@ -574,6 +590,26 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
       if (status === 'paid' || status === 'reversed' || status === 'cancelled')
         return { kind: 'started', status, reused };
       return { kind: 'failed', message: UNREADABLE };
+    },
+
+    async redeem(code) {
+      const reply = await call('/connect/donate/redeem', 'POST', { code });
+      if (reply === null) {
+        return {
+          kind: 'failed',
+          message:
+            'The request did not complete, so it is not known whether the code was spent. Check your payments, then try again.',
+        };
+      }
+      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
+      if (reply.status === 400 || reply.status === 422) return { kind: 'refused', message: serverMessage(reply) };
+      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
+
+      const body = reply.body;
+      if (!isRecord(body) || typeof body.amount !== 'string' || body.amount === '' || !isCount(body.boostUntil)) {
+        return { kind: 'failed', message: UNREADABLE };
+      }
+      return { kind: 'redeemed', amount: body.amount, boostUntil: body.boostUntil };
     },
 
     async getPayments(before) {
