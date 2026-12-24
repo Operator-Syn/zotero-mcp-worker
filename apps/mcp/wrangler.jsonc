@@ -121,12 +121,14 @@
     // points at zotero_download_pdf — but the URL must be right or every render
     // refuses for a reason that is not the caller's.
     "RENDER_URL": "https://pdf-render.yashindo.syn-forge.com",
-    // Sandbox while the product is in beta: the webhook verifies every delivery with
+    // The live PayPal API (issue #189): the webhook verifies every delivery with
     // `/v1/notifications/verify-webhook-signature` on this base, so it must match the
-    // environment the credentials and the registered webhook belong to. Launching means
-    // this one line becomes `https://api-m.paypal.com` in the same change that swaps the
-    // secret pair and re-registers the webhook against the live app.
-    "PAYPAL_API_BASE": "https://api-m.sandbox.paypal.com"
+    // environment the credentials and the registered webhook belong to. The deployed
+    // secrets are the live REST app's and the registered webhook is the live app's;
+    // swapping either for a sandbox value turns every donation into a 502. A local
+    // `wrangler dev` run that wants the sandbox overrides `PAYPAL_API_BASE` in
+    // `.dev.vars` (see `.dev.vars.example`); the committed value stays live.
+    "PAYPAL_API_BASE": "https://api-m.paypal.com"
   },
   "secrets": {
     // RENDER_TOKEN is the renderer's shared secret (`X-Render-Token`), issued by
