@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const legal = readFileSync(here('../../../landing/src/content/legal.ts'), 'utf8');
-const template = readFileSync(here('../../../mcp/src/mail-templates/receipt.ts'), 'utf8');
+const template = readFileSync(here('../../../../packages/core/src/mail-templates/receipt.ts'), 'utf8');
 
 function publishedAddresses(): string[] {
   const match = /export const CONTACT_EMAILS: readonly string\[\] = \[([^\]]*)\]/u.exec(legal);
