@@ -1,7 +1,13 @@
 import { type FormEvent, useRef, useState } from 'react';
 import { BOOST_MULTIPLIER } from '~/lib/allowance';
 import type { ConnectApi } from '~/lib/api';
-import { boostDaysAfter, DONATION_BOOST_DAYS, DONATION_MAX_AMOUNT, DONATION_MIN_AMOUNT } from '~/lib/donations';
+import {
+  boostDaysAfter,
+  DONATION_BOOST_DAYS,
+  DONATION_MAX_AMOUNT,
+  DONATION_MIN_AMOUNT,
+  KOFI_PAGE_URL,
+} from '~/lib/donations';
 
 interface DonateControlProps {
   readonly api: ConnectApi;
@@ -25,6 +31,9 @@ interface DonateControlProps {
  * to still be there when they return to the tab.
  */
 type Phase = 'ready' | 'starting' | 'waiting';
+
+/** The two ways to give (issue #309). Neither is chosen to begin with: the panel offers the options and waits. */
+type Method = 'paypal' | 'kofi';
 
 /**
  * What the page says about an invoice that is already over (issue #165).
@@ -82,6 +91,7 @@ function sendToInvoice(tab: Window | null, payUrl: string): boolean {
  */
 export function DonateControl({ api, topRule = true }: DonateControlProps) {
   const [phase, setPhase] = useState<Phase>('ready');
+  const [method, setMethod] = useState<Method | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [news, setNews] = useState<string | null>(null);
   /**
@@ -97,7 +107,9 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (phase === 'starting') return;
+    // The form is hidden under Ko-fi, so this cannot be reached from there; the guard keeps Ko-fi from ever sending an
+    // amount or minting a key should it be.
+    if (method !== 'paypal' || phase === 'starting') return;
     const field = event.currentTarget.elements.namedItem('amount');
     if (!(field instanceof HTMLInputElement)) return;
 
@@ -146,7 +158,41 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
         {BOOST_MULTIPLIER}× your daily allowance for {DONATION_BOOST_DAYS} days. A second donation adds{' '}
         {boostDaysAfter(1)} more days.
       </p>
-      <form onSubmit={(event) => void start(event)} className="mt-4 max-w-xl">
+      {/* A native radio group: a fieldset named by its legend, which arrow keys move through without any script. It is
+          locked while a PayPal invoice is being made, so the press in flight cannot be orphaned by a switch. */}
+      <fieldset className="mt-4 max-w-xl border-0 p-0" disabled={phase === 'starting'}>
+        <legend className="font-pen text-[1.6rem] leading-none text-blue-pen">Give with</legend>
+        <div className="mt-2 flex gap-6">
+          <label htmlFor="donate-method-paypal" className="flex items-center gap-2 text-[1.05rem] text-ink">
+            <input
+              id="donate-method-paypal"
+              type="radio"
+              name="donate-method"
+              value="paypal"
+              checked={method === 'paypal'}
+              onChange={() => setMethod('paypal')}
+              className="accent-blue-pen"
+            />
+            PayPal
+          </label>
+          <label htmlFor="donate-method-kofi" className="flex items-center gap-2 text-[1.05rem] text-ink">
+            <input
+              id="donate-method-kofi"
+              type="radio"
+              name="donate-method"
+              value="kofi"
+              checked={method === 'kofi'}
+              onChange={() => setMethod('kofi')}
+              className="accent-blue-pen"
+            />
+            Ko-fi
+          </label>
+        </div>
+      </fieldset>
+      {method === null && <p className="mt-3 max-w-xl text-[1.05rem] text-ink">Choose one of the two ways to give.</p>}
+      {/* Hidden rather than unmounted under Ko-fi, so an amount already typed survives a switch back. The amount belongs
+          to PayPal alone: Ko-fi's own page decides what is given. */}
+      <form onSubmit={(event) => void start(event)} hidden={method !== 'paypal'} className="mt-4 max-w-xl">
         <label htmlFor="donate-amount" className="font-pen text-[1.6rem] leading-none text-blue-pen">
           Amount in US dollars
         </label>
@@ -178,7 +224,7 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
       </form>
       {/* The news that this page is still watching. `role="status"` is what makes it spoken on arrival instead of a
           paragraph that quietly appeared. */}
-      {phase === 'waiting' && (
+      {method === 'paypal' && phase === 'waiting' && (
         <p role="status" className="mt-3 max-w-xl text-[1.05rem] text-ink">
           PayPal opened in another tab. This page updates by itself when the payment is confirmed, so leaving it open is
           enough.
@@ -186,10 +232,39 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
       )}
       {/* The news that this intent's invoice is already over. `role="status"` is what makes it spoken on arrival rather
           than a paragraph that quietly appeared, and it is not an alert: nothing failed and there is nothing to correct. */}
-      {news !== null && (
+      {method === 'paypal' && news !== null && (
         <p role="status" className="mt-3 max-w-xl text-[1.05rem] text-ink">
           {news}
         </p>
+      )}
+      {method === 'kofi' && (
+        <div className="mt-4 max-w-xl">
+          <p className="text-[1.05rem] text-ink">
+            Ko-fi’s own page sets the amount, so there is none to enter here. A donation counts when it is at least $
+            {DONATION_MIN_AMOUNT} in US dollars.
+          </p>
+          <a
+            href={KOFI_PAGE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="pen-button pen-button-small mt-4 inline-block no-underline"
+          >
+            Open Ko-fi
+          </a>
+          <p className="mt-4 font-serif text-[1.05rem] font-bold">After you pay</p>
+          <ol className="mt-2 list-decimal pl-6 text-[1.05rem] text-ink">
+            <li>Pay on Ko-fi, using the email that should receive the code.</li>
+            <li>An email with a code is sent to that address.</li>
+            <li>
+              Come back to{' '}
+              <a href="/connect/payments" className="underline decoration-blue-pen decoration-2 underline-offset-4">
+                Payments
+              </a>{' '}
+              and enter that code.
+            </li>
+            <li>The donation then appears in your statement.</li>
+          </ol>
+        </div>
       )}
     </div>
   );
