@@ -6,6 +6,7 @@ import {
   DONATION_BOOST_DAYS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
+  KOFI_DONATION_MIN_AMOUNT,
   KOFI_PAGE_URL,
 } from '~/lib/donations';
 
@@ -241,7 +242,7 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
         <div className="mt-4 max-w-xl">
           <p className="text-[1.05rem] text-ink">
             Ko-fi’s own page sets the amount, so there is none to enter here. A donation counts when it is at least $
-            {DONATION_MIN_AMOUNT} in US dollars.
+            {KOFI_DONATION_MIN_AMOUNT} in US dollars.
           </p>
           <a
             href={KOFI_PAGE_URL}
