@@ -12,39 +12,48 @@ let lastFailure = null;
 
 while (attempts < 2 && code === null) {
   attempts += 1;
+  // n8n 2.44's Code-node sandbox has no fetch; helpers.httpRequest is the RPC it exposes.
+  let status;
+  let body;
   try {
-    const response = await fetch(url, {
+    const response = await helpers.httpRequest({
+      url,
       method: 'POST',
       headers: {
         authorization: 'Bearer ' + token,
         'content-type': 'application/json',
       },
       body: JSON.stringify({ kofi_transaction_id: delivery.kofiTransactionId }),
+      returnFullResponse: true,
+      ignoreHttpStatusErrors: true,
     });
-    if (response.ok) {
-      let body = null;
+    status = response.statusCode;
+    body = response.body ?? null;
+    if (typeof body === 'string') {
       try {
-        body = await response.json();
+        body = JSON.parse(body);
       } catch (error) {
         lastFailure = error;
       }
-      if (body && typeof body.code === 'string' && body.code.length > 0) {
-        code = body.code;
-      } else {
-        lastFailure = `HTTP ${response.status} without a code`;
-      }
-      break;
     }
-    lastFailure = `HTTP ${response.status}`;
-    if (response.status >= 500 && attempts < 2) {
-      continue;
-    }
-    break;
   } catch (error) {
     lastFailure = error;
     console.error(`donation code fetch for ${delivery.kofiTransactionId} failed: ${error?.message ?? error}`);
     break;
   }
+  if (status === 200) {
+    if (body && typeof body.code === 'string' && body.code.length > 0) {
+      code = body.code;
+    } else if (lastFailure === null) {
+      lastFailure = 'HTTP 200 without a code';
+    }
+    break;
+  }
+  lastFailure = `HTTP ${status}`;
+  if (status >= 500 && attempts < 2) {
+    continue;
+  }
+  break;
 }
 
 if (code === null) {
