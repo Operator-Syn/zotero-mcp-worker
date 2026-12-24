@@ -153,7 +153,7 @@ async function handleCallback(request: Request, env: Env): Promise<Response> {
   // The first sign-in of an account sends the welcome; a returning one answers `duplicate` (issue #249).
   await sendWelcome(env, account, account.email ?? identity.email);
 
-  const sessionId = await createConnectSession(sessionStores(env), account.id);
+  const sessionId = await createConnectSession(sessionStores(env), account.id, account.deletionRequestedAt !== null);
   // Checked again: the record was written after allow-listing, but it is the allow-list, not the signature,
   // that authorizes a redirect.
   const destination = dashboardReturnUrl(consumed.returnTo, env.ISSUER) ?? dashboardConnectUrl(env);
