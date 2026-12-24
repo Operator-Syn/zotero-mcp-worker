@@ -16,12 +16,60 @@
  */
 
 import { RETENTION_DAYS } from '../retention';
-import { CARD_WIDTH_PX, desk, deskDeep, ink, manila, marker, mono, paper, paperOld, redPen, serif } from './palette';
+import {
+  CARD_WIDTH_PX,
+  desk,
+  deskDeep,
+  ink,
+  inkSoft,
+  manila,
+  marker,
+  mono,
+  paper,
+  paperOld,
+  redPen,
+  serif,
+} from './palette';
 
 export interface RenderedMail {
   subject: string;
   text: string;
   html: string;
+}
+
+/** The footer every non-transactional message carries, appended by the mailer, never by a template. */
+export interface MailFooter {
+  /** One sentence saying why the message arrived and what the link does. */
+  text: string;
+  /** The link's words. */
+  label: string;
+  /** The removal link, with the token already in it. */
+  href: string;
+}
+
+/**
+ * The footer a non-transactional message carries: a line on the desk below the sheet, in ink-soft,
+ * carrying the removal link. The mailer appends it after the template renders, so a template cannot
+ * forget it and a service message never gets one. The plain-text part carries the same sentence and
+ * the link, as it carries every other sentence.
+ */
+export function withFooter(mail: RenderedMail, footer: MailFooter): RenderedMail {
+  const body = `${escapeHtml(footer.text)} <a href="${escapeHtml(footer.href)}" style="color:${redPen}; text-decoration:underline;">${escapeHtml(footer.label)}</a>`;
+  const html = mail.html.replace(
+    '\n</body>',
+    `
+  <table role="presentation" align="center" width="${CARD_WIDTH_PX}" cellpadding="0" cellspacing="0" border="0" style="width:100%; max-width:${CARD_WIDTH_PX}px;">
+    <tr>
+      <td style="padding:0 12px 28px 12px; text-align:center; color:${inkSoft}; font-family:${serif}; font-size:12px; line-height:1.6; background-color:${desk};">
+        <p style="margin:0;">${body}</p>
+      </td>
+    </tr>
+  </table>
+</body>
+`,
+  );
+  const text = `${mail.text.trimEnd()}\n\n${footer.text}\n${footer.label}: ${footer.href}\n`;
+  return { ...mail, text, html };
 }
 
 /**

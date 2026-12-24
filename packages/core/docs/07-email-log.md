@@ -51,3 +51,10 @@ unknown, and an unknown outcome is not a licence to send it again, so that key s
 What leaves no row is a refusal **before** the claim: a missing credential, a malformed address, an
 unknown template. Nothing was attempted, so nothing is recorded and the key is not spent; the same
 call can be repeated once the cause is fixed.
+
+**A consent refusal is the one pre-provider failure that does leave a row (issue #136).** A
+non-transactional message's granted consent record is read after the claim, so a missing or withdrawn
+record settles the claimed row `failed` with `consent: no consent record for this address and class` or
+`consent: address left this class`, and the result carries `reason: 'consent'`; the provider is never
+called and the key stays spent. The tables behind the record and the removal-link hashes are
+`0027_email_consent.sql`, documented in `09-email-classes.md`; `email_log` itself is unchanged.

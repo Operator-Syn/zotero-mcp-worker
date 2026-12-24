@@ -33,7 +33,12 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           paid, a notice when the day&apos;s allowance is spent or a boost is ending, and a notice when this policy or
           the terms change. Messages about your account go through Mailjet, which receives your email address to deliver
           them and nothing else. We keep a record of each message we send: which message, which address, what Mailjet
-          answered and when, so the same message can never be sent twice.
+          answered and when, so the same message can never be sent twice. If you agree to receive news or updates from
+          Eisora, we keep that decision against your email address and the kind of message, with when you made it and
+          the exact words you were shown at the time. We do not send those messages without that record, and you can
+          stop them from a link in any of them without signing in. Each such message carries a removal link, and we keep
+          a one-way hash of it, with the address and the kind of message it can end, so the link cannot be read back
+          from our database.
         </Item>
         <Item title="Your Zotero key">
           You paste in a Zotero API key so the service can reach your library, and we keep it encrypted with
@@ -216,7 +221,8 @@ const SECTIONS: readonly LegalSectionSpec[] = [
         <Item title="Your account record">
           Disconnecting does not remove your Google identifier, your email or your usage counts. Nor does it remove the
           log of changes to your connection, the records of donations, invoices and redeem codes, or the record of the
-          messages we sent you. To have them deleted, write to either address above and we will delete them.
+          messages we sent you, or the record of your email choices and the removal links for them. To have them
+          deleted, write to either address above and we will delete them.
         </Item>
         <Item title="Backups">
           A copy of the database is taken every day and kept in our private storage for {BACKUP_DAYS} days, and

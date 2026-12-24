@@ -18,6 +18,13 @@
  * `docs/08-mail.md` owns the rules and the consent prerequisite.
  */
 
+import {
+  EmailConsentRepository,
+  type MailClass,
+  newUnsubscribeToken,
+  UNSUBSCRIBE_PATH,
+  unsubscribeTokenHash,
+} from './email-consent';
 import { EmailLogRepository } from './email-log';
 import { allowanceSpent } from './mail-templates/allowance-spent';
 import { boostEnding } from './mail-templates/boost-ending';
@@ -25,7 +32,7 @@ import { keyAdded } from './mail-templates/key-added';
 import { keyRemoved } from './mail-templates/key-removed';
 import { policyUpdated } from './mail-templates/policy-updated';
 import { receipt } from './mail-templates/receipt';
-import type { RenderedMail } from './mail-templates/shared';
+import { type MailFooter, type RenderedMail, withFooter } from './mail-templates/shared';
 import { tokenCreated } from './mail-templates/token-created';
 import { tokenRevoked } from './mail-templates/token-revoked';
 import { welcome } from './mail-templates/welcome';
@@ -44,13 +51,14 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export const MAIL_FROM = { Email: 'notices@eisora.syn-forge.com', Name: 'Eisora' } as const;
 
 /**
- * `service` is a message the recipient's own action caused (they connected a
- * key, or took one away), or a fact about their own account that the product owes them (the
- * allowance spent, a boost ending, a policy change, a donation received), which is why it
- * carries no unsubscribe link. A message that is neither is a different class and needs its
- * own rules before it exists.
+ * `service` is a transactional message: the recipient's own action caused it (they connected a key,
+ * made or revoked an access token, paid a donation), or it is a fact about their own account the
+ * product owes them (the allowance spent, a boost ending, a policy change). It carries no footer and
+ * no removal link. `marketing` is non-transactional: the recipient's address is not consent to it,
+ * so it needs a granted consent record for that address and class, carries a footer, and is refused
+ * when the record is missing or withdrawn. See `docs/09-email-classes.md`.
  */
-export type MailClass = 'service';
+export type { MailClass } from './email-consent';
 
 export interface TemplateDefinition<Vars> {
   class: MailClass;
@@ -96,7 +104,9 @@ export type MailFailureReason =
   /** The provider answered and refused the message or the address. */
   | 'refused'
   /** Provider 5xx or 429, a network failure, a timeout, or an answer that could not be read. */
-  | 'unavailable';
+  | 'unavailable'
+  /** A non-transactional message has no granted consent record for this address and class. Logged as a failed row. */
+  | 'consent';
 
 export type MailResult =
   | { status: 'sent'; messageId: string | null }
@@ -115,6 +125,22 @@ export interface SendMailInput<T extends MailTemplate = MailTemplate> {
   template: T;
   vars: TemplateVars[T];
   idempotencyKey: string;
+  /**
+   * The origin the removal link points at, e.g. `https://zotero-mcp.syn-forge.com`. Required for a
+   * non-transactional template (the mailer appends a footer link to `/email/unsubscribe/<token>`);
+   * ignored for `service`. Passed in by the caller because this package reads no `env`.
+   */
+  unsubscribeBase?: string;
+}
+
+/** The input `sendMailWithDefinition` takes: a registered name written to the log, and the template's own vars. */
+export interface MailDefinitionInput<V> {
+  tenantId: string;
+  to: string;
+  template: string;
+  vars: V;
+  idempotencyKey: string;
+  unsubscribeBase?: string;
 }
 
 /**
@@ -243,31 +269,74 @@ function failed(reason: MailFailureReason, error: string): MailResult {
   return { status: 'failed', reason, error };
 }
 
+/** The footer every non-transactional message carries; the mailer appends it after the template renders. */
+export const UNSUBSCRIBE_FOOTER_TEXT =
+  'You are receiving this because you agreed to hear from Eisora. Use the link below to stop these messages.';
+export const UNSUBSCRIBE_FOOTER_LABEL = 'Stop these emails';
+
+/** The named refusals a non-transactional attempt can return; pinned by the consent tests. */
+export const CONSENT_REFUSAL_MISSING = 'no consent record for this address and class';
+export const CONSENT_REFUSAL_WITHDRAWN = 'address left this class';
+
+async function settleRefused(log: EmailLogRepository, rowId: number, error: string): Promise<void> {
+  try {
+    await log.settle(rowId, { status: 'failed', error, at: Date.now() });
+  } catch {
+    console.error(`mail: could not settle email_log row ${rowId}; it stays pending`);
+  }
+}
+
 /**
- * Send one registered message at most once per `(tenantId, template,
- * idempotencyKey)`. Resolves to a result in every case; never rejects.
+ * Send one message through the mailer's rules at most once per `(tenantId, template, idempotencyKey)`.
  *
- * A failure that happens before anything is claimed (no credentials, a bad
- * address, an unknown template or vars) leaves no row and spends no key, so it
- * can be fixed and tried again under the same key. Once the provider has been
- * asked, the row stays and the key stays spent, whatever the answer was.
+ * `sendMail` looks a registered template up and calls this; the shared implementation is exported so a
+ * test can exercise the class rules with a fixture definition without adding customer copy to the
+ * production registry. It resolves to a result in every case and never rejects.
+ *
+ * A failure that happens before anything is claimed (no credentials, a bad address, an unknown template
+ * or vars, a missing removal base) leaves no row and spends no key, so it can be fixed and tried again
+ * under the same key. For a non-transactional message the consent decision is read after the claim, so
+ * a missing or withdrawn record leaves a `failed` row carrying `consent: <named refusal>` and the key
+ * stays spent; the provider is never called. Once the provider has been asked, the row stays and the
+ * key stays spent, whatever the answer was.
  */
-export async function sendMail<T extends MailTemplate>(
+export async function sendMailWithDefinition<V>(
   db: D1Database,
   env: MailEnv,
-  input: SendMailInput<T>,
+  definition: TemplateDefinition<V>,
+  input: MailDefinitionInput<V>,
 ): Promise<MailResult> {
   try {
     const apiKey = env.MAILJET_API_KEY;
     const secretKey = env.MAILJET_SECRET_KEY;
     if (!apiKey || !secretKey) return failed('config', 'MAILJET_API_KEY or MAILJET_SECRET_KEY is not set');
 
-    const definition = TEMPLATES[input.template] as TemplateDefinition<TemplateVars[T]> | undefined;
-    if (definition === undefined) return failed('config', `unknown template "${String(input.template)}"`);
     if (!isMailAddress(input.to)) return failed('recipient', 'recipient is not a valid email address');
     if (typeof input.tenantId !== 'string' || input.tenantId === '') return failed('config', 'no tenant named');
     if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey === '') {
       return failed('config', 'no idempotency key');
+    }
+    if (typeof input.template !== 'string' || input.template === '') return failed('config', 'no template named');
+
+    const mailClass = definition.class;
+    if (mailClass !== 'service' && mailClass !== 'marketing') {
+      return failed('config', `template "${input.template}": unknown mail class "${String(mailClass)}"`);
+    }
+
+    // Non-transactional mail needs an origin to build the removal link; its absence is a caller mistake
+    // caught before anything is claimed. Service mail ignores the field.
+    let unsubscribeOrigin: string | null = null;
+    if (mailClass !== 'service') {
+      if (typeof input.unsubscribeBase !== 'string' || input.unsubscribeBase === '') {
+        return failed('config', 'a non-transactional message needs an unsubscribe base address');
+      }
+      try {
+        const parsed = new URL(input.unsubscribeBase);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('not http(s)');
+        unsubscribeOrigin = parsed.origin;
+      } catch {
+        return failed('config', 'unsubscribeBase must be an http(s) origin');
+      }
     }
 
     let rendered: RenderedMail;
@@ -301,6 +370,45 @@ export async function sendMail<T extends MailTemplate>(
     }
     if (row === null) return { status: 'duplicate' };
 
+    if (mailClass !== 'service') {
+      const consent = new EmailConsentRepository(db);
+      let decision: Awaited<ReturnType<EmailConsentRepository['find']>>;
+      try {
+        decision = await consent.find(input.to, mailClass);
+      } catch {
+        await settleRefused(log, row.id, 'consent: could not read the consent record');
+        return failed('consent', 'could not read the consent record');
+      }
+      if (decision === null || decision.decision !== 'granted') {
+        const reason = decision === null ? CONSENT_REFUSAL_MISSING : CONSENT_REFUSAL_WITHDRAWN;
+        await settleRefused(log, row.id, `consent: ${reason}`);
+        return failed('consent', reason);
+      }
+
+      if (unsubscribeOrigin === null) {
+        await settleRefused(log, row.id, 'config: no unsubscribe base address');
+        return failed('config', 'a non-transactional message needs an unsubscribe base address');
+      }
+      const token = newUnsubscribeToken();
+      try {
+        await consent.recordToken({
+          tokenHash: await unsubscribeTokenHash(token),
+          address: input.to,
+          mailClass,
+          at: Date.now(),
+        });
+      } catch {
+        await settleRefused(log, row.id, 'log: could not record the unsubscribe token; nothing was sent');
+        return failed('log', 'could not record the unsubscribe token; nothing was sent');
+      }
+      const footer: MailFooter = {
+        text: UNSUBSCRIBE_FOOTER_TEXT,
+        label: UNSUBSCRIBE_FOOTER_LABEL,
+        href: new URL(`${UNSUBSCRIBE_PATH}${token}`, unsubscribeOrigin).toString(),
+      };
+      rendered = withFooter(rendered, footer);
+    }
+
     const outcome = await post(
       { MAILJET_API_KEY: apiKey, MAILJET_SECRET_KEY: secretKey },
       {
@@ -331,6 +439,26 @@ export async function sendMail<T extends MailTemplate>(
     return failed(outcome.reason, outcome.error);
   } catch {
     // Anything unforeseen is still not the caller's error.
+    return failed('unavailable', 'unexpected error in the mailer');
+  }
+}
+
+/**
+ * Send one registered message at most once per `(tenantId, template, idempotencyKey)`. Resolves to a
+ * result in every case; never rejects. The registry is closed: only a registered template can be sent
+ * through this entry point, and a non-transactional template follows the class rules in
+ * `docs/09-email-classes.md` and `docs/08-mail.md`.
+ */
+export async function sendMail<T extends MailTemplate>(
+  db: D1Database,
+  env: MailEnv,
+  input: SendMailInput<T>,
+): Promise<MailResult> {
+  try {
+    const definition = TEMPLATES[input.template] as TemplateDefinition<TemplateVars[T]> | undefined;
+    if (definition === undefined) return failed('config', `unknown template "${String(input.template)}"`);
+    return await sendMailWithDefinition(db, env, definition, input);
+  } catch {
     return failed('unavailable', 'unexpected error in the mailer');
   }
 }
