@@ -83,6 +83,20 @@ export const AUDIT_SQL = {
     FROM donation_codes
     WHERE code_hash = ?7 AND redeemed_at IS NULL
   `,
+  /**
+   * One `donation_received` row for a claimed Ko-fi payment (issue #288): `?1` tenant, `?2` actor kind,
+   * `?3` actor id, `?4` action, `?5` field, `?6` the instant, `?7` the payment's transaction id. The amount
+   * is read from the payment's row rather than bound, and the row exists only while that payment is still
+   * `pending` and unclaimed, so inside the claim batch (before the claim) a claimed or unknown payment
+   * writes no audit row. `event_id` is NULL: it is PayPal's, and a Ko-fi payment has none. The transaction
+   * id is used to find the row and is never written.
+   */
+  insertKofiClaimAudit: `
+    INSERT INTO audit_events (tenant_id, actor_kind, actor_id, action, field, event_id, amount, at)
+    SELECT ?1, ?2, ?3, ?4, ?5, NULL, amount, ?6
+    FROM kofi_donations
+    WHERE kofi_transaction_id = ?7 AND outcome = 'pending' AND claimed_at IS NULL
+  `,
   listAuditEvents:
     'SELECT tenant_id, actor_kind, actor_id, action, field, event_id, amount, at FROM audit_events WHERE tenant_id = ? ORDER BY at ASC, id ASC',
 } as const;
@@ -124,6 +138,26 @@ export class AuditRepository {
     return this.db
       .prepare(AUDIT_SQL.insertDonationCodeAudit)
       .bind(input.tenantId, actorKind, input.actorId, action, field, input.at, input.codeHash);
+  }
+
+  /**
+   * The audit row for claiming a Ko-fi payment, unrun, conditional on the payment still being `pending`
+   * and unclaimed (see `AUDIT_SQL.insertKofiClaimAudit`). The actor is always the signed-in account; the
+   * amount is the payment's own. It must precede the statement that claims the payment in the same batch.
+   */
+  recordKofiClaimStatement(input: {
+    tenantId: string;
+    /** The account id as text. */
+    actorId: string;
+    kofiTransactionId: string;
+    at: number;
+  }): D1PreparedStatement {
+    const actorKind: AuditActorKind = 'account';
+    const action: AuditAction = 'donation_received';
+    const field: AuditField = 'donation';
+    return this.db
+      .prepare(AUDIT_SQL.insertKofiClaimAudit)
+      .bind(input.tenantId, actorKind, input.actorId, action, field, input.at, input.kofiTransactionId);
   }
 
   /**
