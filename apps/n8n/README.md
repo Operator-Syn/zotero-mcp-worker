@@ -4,8 +4,8 @@ The n8n stack behind Eisora's Ko-fi email. Ko-fi's webhook lands here; the workf
 delivery to the MCP Worker so the payment is recorded, asks the Worker's durable claim state to claim
 the one send (a first delivery or a Ko-fi retry), fetches the redeem code for the pending payment,
 and emails the donor a claim notice through Gmail. The state lives on the Worker's `kofi_donations`
-row (migration `0026`), never in n8n. The donor can enter the code or claim the boost by email on
-the dashboard.
+row (migration `0026`), never in n8n. The donor redeems the code on the dashboard; the email-claim
+fallback was removed by issue #315.
 
 - `workflows/kofi-010-donation-email/` — the one workflow, and its README.
 - `compose.yaml` — n8n in regular mode (not queue), PostgreSQL 18, on loopback port 5690; no Redis
