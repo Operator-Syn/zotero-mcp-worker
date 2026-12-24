@@ -2,8 +2,9 @@
 
 A dedicated n8n stack: it receives Ko-fi's webhook for Eisora, forwards each delivery to the MCP
 Worker so the payment is recorded, fetches the redeem code the Worker derived for the payment, and
-emails the donor a claim notice through Gmail when the Worker says the delivery created a new
-qualifying donation. It runs on node1 beside the other compose stacks; it is not a bun workspace, not
+emails the donor a claim notice through Gmail when the Worker's durable claim state grants the
+send for a qualifying pending donation (a first delivery or a retry after a failed/missing send).
+It runs on node1 beside the other compose stacks; it is not a bun workspace, not
 a Worker, and not deployed by CI — the same kind of app as `apps/render`.
 
 Shared rules — take your own worktree before you write, claim your paths in `.work/<task>/STATE.md`,
@@ -28,10 +29,14 @@ file owns what this stack enforces.
   `apps/mcp/src/kofi.ts` still verifies Ko-fi's `verification_token`, classifies the payment and is
   the mutex on `kofi_transaction_id`; it also derives the payment's redeem code statelessly from
   `KOFI_CODE_KEY` and stores only its hash (`POST /kofi/code`). The workflow forwards the form body
-  unchanged and acts on the Worker's answer (`created === true && outcome === 'pending'`), then
-  fetches the code with the `KOFI_CODE_TOKEN` bearer in the `Authorization` header (never in a URL)
-  and sends it in the email. If the fetch fails the email is still sent without the code paragraph;
-  the classification, derivation and minting rules exist once, in the Worker, never here.
+  unchanged, treats any `outcome === 'pending'` as eligible (first delivery or Ko-fi replay) and
+  asks the Worker's `POST /kofi/email/claim` for the one send before fetching the code with the
+  `KOFI_CODE_TOKEN` bearer in the `Authorization` header (never in a URL) and emailing it. A granted
+  claim carries an `attempt` number that settles the send through `/kofi/email/sent` or
+  `/kofi/email/failed`; `sent`/`not_claimable` answer 200, `in_progress`/claim error answer 500, and
+  a Gmail failure marks `failed` and answers 500 so Ko-fi retries. If the code fetch fails the email
+  is still sent without the code paragraph; the classification, derivation, minting and claim-state
+  rules exist once, in the Worker, never here.
 - **Ko-fi's one webhook URL points at this stack.** Ko-fi allows one per page, so the workflow is
   the receiver and the Worker is its downstream call; do not add a second public receiver.
 - **Nothing secret lives here.** No Ko-fi token (the Worker holds `KOFI_WEBHOOK_TOKEN`), no Google
@@ -64,6 +69,12 @@ file owns what this stack enforces.
   node before its `Respond …` node; the credential is `Eisora Log DB`. Rows never carry the redeem
   code, a token, or the donor's address. `scripts/check-workflow-layout.py` fails a workflow with no
   log sink or a `Respond to Webhook` node not fed by one.
+- **The claim email is claimed once, with the guarantee stated honestly.** Its delivery state lives
+  on the Worker's `kofi_donations` row (migration `0026`: `email_status`, `email_attempts`, lease
+  `email_claimed_at`, `email_sent_at`), never in n8n staticData or execution history; a 10-minute
+  lease lets a crashed `sending` claim be retried, and the attempt number guards settlement. Gmail
+  has no idempotency key, so this is **at-least-once with a bounded duplicate window**, never
+  exactly-once; `check-workflow-layout.py` rejects `staticData`. Details in the workflow README.
 - **The Gmail credential is `operator.synaciel@gmail.com`,** the account n8n sends as. Its OAuth
   credential grants Gmail read/modify on that mailbox, so the n8n volume and `N8N_ENCRYPTION_KEY`
   are as sensitive as a mailbox login.

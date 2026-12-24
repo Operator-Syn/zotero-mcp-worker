@@ -60,17 +60,29 @@ introduced `0025_donation_codes_kofi.sql`; see `apps/mcp/docs/16-kofi.md` and th
 
 The workflow's own `.env` sits beside its `README.md` and is gitignored. Copy the template and put
 the real bearer in it (`chmod 600`); `KOFI_010_CODE_TOKEN` must be the same value as the Worker's
-`KOFI_CODE_TOKEN`, and never travels in a URL:
+`KOFI_CODE_TOKEN`, and never travels in a URL. An existing host `.env` must also carry the three
+claim-state URLs the workflow reads (`KOFI_010_EMAIL_CLAIM_URL`, `KOFI_010_EMAIL_SENT_URL`,
+`KOFI_010_EMAIL_FAILED_URL`; values in `.env.example`, all on the public Worker host):
 
 ```sh
 cp workflows/kofi-010-donation-email/.env.example workflows/kofi-010-donation-email/.env
 chmod 600 workflows/kofi-010-donation-email/.env   # then set KOFI_010_CODE_TOKEN
 ```
 
+Before the Worker that adds `/kofi/email/claim|sent|failed` deploys, apply migration `0026` to the
+remote D1 from `apps/mcp` (`0026_kofi_claim_email_state.sql` is additive — the old Worker keeps
+working until the new one deploys, and the new one fails every claim on the old schema):
+
+```sh
+cd apps/mcp
+bunx wrangler d1 migrations list zotero-mcp-tenants --remote
+bunx wrangler d1 migrations apply zotero-mcp-tenants --remote
+```
+
 Create the workflow log table once on the host and create the **`Eisora Log DB`** credential in the
 n8n UI (over NetBird): Credentials → New → Postgres, host `postgres`, port `5432`, database `n8n`,
-user `n8n`, password the stack `.env`'s `POSTGRES_PASSWORD`, SSL disabled. All five `Log …` nodes
-name that credential; import remaps the id by name.
+user `n8n`, password the stack `.env`'s `POSTGRES_PASSWORD`, SSL disabled. All `Log …` nodes name
+that credential; import remaps the id by name.
 
 ```sh
 docker compose exec -T postgres psql -U n8n -d n8n < infra/postgres/01-workflow-log.sql
@@ -109,14 +121,18 @@ unchanged and the Worker is the one that checks it.
   ```
 
   A successful email is `stage = 'email', outcome = 'email_sent'` (`email_sent_without_code` with a
-  `warn` level when the code fetch failed after its retry, with `codeError` in `detail`). A replay
-  or an ignored/no-email delivery is `stage = 'decision'` (`pending_replay` or the Worker's
-  `ignored:*`/`no_email`), a malformed body is `stage = 'parse'`, and any Worker non-200 or network
-  failure is `stage = 'forward', level = 'error'` with the status and body in `detail`. A delivery
-  with no row at all died before a terminal node — check the n8n container log while it is still
-  around. Rows never contain the redeem code, a token, or the donor's address.
-- `SELECT kofi_transaction_id, outcome, claimed_at FROM kofi_donations ORDER BY received_at DESC;`
-  shows the payment on the remote D1, and
+  `warn` level when the code fetch failed after its retry, with `codeError` in `detail`;
+  `email_sent_state_unmarked` when Gmail accepted but the Worker's sent settle failed). A replay
+  that finds the email already sent or the payment not claimable is `stage = 'decision'` with
+  `email_already_sent`/`email_not_claimable`; `ignored:*`/`no_email` stay decision rows too. A
+  claim that is `in_progress` or errors logs `email_in_progress`/`email_claim_failed`, and a Gmail
+  failure logs `email_failed` with the state marked `failed` and answers `500 { error: 'email_retry' }`
+  so Ko-fi retries and can recover the unsent email. A malformed body is `stage = 'parse'`, and any
+  Worker non-200 or network failure is `stage = 'forward', level = 'error'` with the status and body
+  in `detail`. A delivery with no row at all died before a terminal node — check the n8n container
+  log while it is still around. Rows never contain the redeem code, a token, or the donor's address.
+- `SELECT kofi_transaction_id, outcome, claimed_at, email_status, email_attempts, email_claimed_at, email_sent_at FROM kofi_donations ORDER BY received_at DESC;`
+  shows the payment and claim-email state on the remote D1, and
   `SELECT kofi_transaction_id, code_hash, redeemed_at, redeemed_tenant_id FROM donation_codes WHERE kofi_transaction_id IS NOT NULL;`
   shows the minted code row — only its hash is stored, never the plaintext the email carried. The
   donor opens `https://dash.eisora.syn-forge.com/connect/payments` (the exact `KOFI_010_DASHBOARD_URL`
