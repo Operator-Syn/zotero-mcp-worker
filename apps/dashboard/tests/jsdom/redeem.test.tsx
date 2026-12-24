@@ -32,7 +32,6 @@ function stubServer(redeem: () => Response | Promise<Response>) {
     const url = new URL(String(input));
     sent.push({ url, init: init ?? {} });
     if (url.pathname === '/connect/donate/redeem') return redeem();
-    if (url.pathname === '/connect/donate/claim') return Response.json({ claimed: [], boostUntil: null });
     statements += 1;
     return Response.json({ payments: [], nextCursor: null });
   });
