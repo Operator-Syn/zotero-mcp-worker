@@ -7,12 +7,12 @@
  * `KOFI_WEBHOOK_TOKEN`. The route is server-to-server, so it sits outside the bearer, tenancy and Origin
  * branches, and it touches neither PayPal nor Zotero nor a tenant: a Ko-fi payment names no account.
  *
- * This route mints nothing and sends no mail. Ko-fi cannot deliver a per-donor secret and our own mail was
- * the only way a donor got the boost, so the payment is recorded and the signed-in account later claims it
- * by email (`POST /connect/donate/claim`, `docs/16-kofi.md`); the n8n workflow fetches the donor's
- * derived redeemable code from `POST /kofi/code` (below) and mails it. The webhook itself never returns a
- * code or its hash. A qualifying payment with a usable address is `pending` (the only claimable outcome);
- * one without is `no_email`; anything else is `ignored:<why>`.
+ * This route mints nothing and sends no mail. Ko-fi cannot deliver a per-donor secret, so the payment is
+ * recorded and the donor receives a derived redeemable code by email through the n8n workflow, which fetches
+ * it from `POST /kofi/code` (below); the donor redeems only that code on Payments (`POST /connect/donate/redeem`).
+ * The email-claim fallback was removed (issue #315): knowing the donor's address must never claim the
+ * payment. The webhook itself never returns a code or its hash. A qualifying payment with a usable address
+ * is `pending` (the only claimable outcome); one without is `no_email`; anything else is `ignored:<why>`.
  *
  * Ko-fi retries until it is answered `200`, with the same `kofi_transaction_id`, and the table is the
  * mutex: `recordIfNew` decides which delivery owns a payment. Every recorded delivery answers `200`; the
@@ -135,7 +135,7 @@ interface Delivery {
 /**
  * What a verified delivery is worth, and the outcome it starts in. The order is the order a person would
  * ask: is it a donation, in the one currency, for an amount a donation may be, and is there an address to
- * claim it by. Personal data is kept only for a payment that gets that far: an ignored payment keeps no
+ * deliver the code to. Personal data is kept only for a payment that gets that far: an ignored payment keeps no
  * address and no name.
  */
 function classify(fields: Record<string, unknown>, kofiTransactionId: string, messageId: string): Delivery {
