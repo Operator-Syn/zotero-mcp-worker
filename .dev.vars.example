@@ -62,3 +62,11 @@ PAYPAL_WEBHOOK_ID=replace-with-the-webhook-id-registered-for-paypal-webhook
 # learns it can forge a donation: treat it like a password. Set it for production with:
 #   npx wrangler secret put KOFI_WEBHOOK_TOKEN
 # KOFI_WEBHOOK_TOKEN=replace-with-the-ko-fi-verification-token
+
+# POST /kofi/code is how the n8n workflow fetches the redeemable code derived for a Ko-fi payment. The
+# bearer secret KOFI_CODE_TOKEN authenticates the fetch; KOFI_CODE_KEY is the HMAC key the code is derived
+# from. Both are 32 random bytes as hex (openssl rand -hex 32) and required in production.
+#   npx wrangler secret put KOFI_CODE_KEY
+#   npx wrangler secret put KOFI_CODE_TOKEN
+# KOFI_CODE_KEY=replace-with-32-random-bytes-hex
+# KOFI_CODE_TOKEN=replace-with-32-random-bytes-hex
