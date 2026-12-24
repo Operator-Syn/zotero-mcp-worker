@@ -1,0 +1,283 @@
+import { env } from 'cloudflare:test';
+import {
+  AuditRepository,
+  BOOST_DURATION_DAYS,
+  canonicalDonationCode,
+  DONATION_CODE_ALPHABET,
+  DONATION_CODE_LENGTH,
+  DONATION_CODE_SQL,
+  DonationCodeRepository,
+  decodeDonationCode,
+  donationCodeHash,
+  encodeDonationCode,
+  formatDonationCode,
+  generateDonationCode,
+  hashDonationCodeInput,
+  TenantsRepository,
+} from '@zmcp/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import migration0001 from '../migrations/0001_tenants.sql?raw';
+import migration0003 from '../migrations/0003_tenant_boost.sql?raw';
+import migration0007 from '../migrations/0007_audit_events.sql?raw';
+import migration0008 from '../migrations/0008_donations.sql?raw';
+import migration0012 from '../migrations/0012_audit_credential_rotated.sql?raw';
+import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
+import migration0022 from '../migrations/0022_donation_codes.sql?raw';
+
+/**
+ * Issue #154: the donation code. The format and canonicalisation are pure; the repository is tested
+ * against the real migration, because the single-use guarantee lives in the SQL and not in this module.
+ * D1 survives across tests here, so every test starts from no schema.
+ */
+
+const db = env.DB;
+const NOW = 1_700_000_000_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const AMOUNT = '25.00';
+
+function statements(sql: string): string[] {
+  return sql
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n')
+    .split(';')
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.length > 0);
+}
+
+async function resetSchema(): Promise<void> {
+  await db.batch([
+    db.prepare('DROP TABLE IF EXISTS donation_codes'),
+    db.prepare('DROP TABLE IF EXISTS donation_events'),
+    db.prepare('DROP TABLE IF EXISTS audit_events'),
+    db.prepare('DROP TABLE IF EXISTS usage_rate'),
+    db.prepare('DROP TABLE IF EXISTS tenant_tokens'),
+    db.prepare('DROP TABLE IF EXISTS usage_daily'),
+    db.prepare('DROP TABLE IF EXISTS zotero_credentials'),
+    db.prepare('DROP TABLE IF EXISTS tenants'),
+    db.prepare('DROP TABLE IF EXISTS accounts'),
+  ]);
+  const schema = [
+    ...statements(migration0001),
+    ...statements(migration0003),
+    ...statements(migration0007),
+    ...statements(migration0008),
+    ...statements(migration0012),
+    ...statements(migration0017),
+    ...statements(migration0022),
+  ];
+  await db.batch(schema.map((sql) => db.prepare(sql)));
+}
+
+async function seedTenant(tenantId: string): Promise<number> {
+  const repo = new TenantsRepository(db);
+  const account = await repo.createAccount({ authIssuer: 'https://auth.example', authSubject: `subject-${tenantId}` });
+  await repo.createTenant({ id: tenantId, accountId: account.id });
+  return account.id;
+}
+
+describe('the code format', () => {
+  it('round-trips 128 bits through 26 Crockford characters', () => {
+    const bytes = Uint8Array.from({ length: 16 }, (_, index) => index * 17 + 3);
+    const canonical = encodeDonationCode(bytes);
+    expect(canonical).toHaveLength(DONATION_CODE_LENGTH);
+    expect([...canonical].every((character) => DONATION_CODE_ALPHABET.includes(character))).toBe(true);
+    expect(decodeDonationCode(canonical)).toEqual(bytes);
+  });
+
+  it('encodes the extremes: all zero and all ones', () => {
+    expect(encodeDonationCode(new Uint8Array(16))).toBe('0'.repeat(26));
+    const ones = encodeDonationCode(new Uint8Array(16).fill(255));
+    expect(ones).toBe(`7${'Z'.repeat(25)}`);
+    expect(decodeDonationCode(ones)).toEqual(new Uint8Array(16).fill(255));
+  });
+
+  it('refuses to decode a value of 2^128 or more', () => {
+    expect(decodeDonationCode(`8${'0'.repeat(25)}`)).toBeNull();
+    expect(decodeDonationCode('Z'.repeat(26))).toBeNull();
+    expect(canonicalDonationCode('Z'.repeat(26))).toBeNull();
+  });
+
+  it('shows a code in hyphenated groups of four and canonicalises it back', async () => {
+    const { code } = await generateDonationCode();
+    expect(code).toMatch(/^([0-9A-HJKMNP-TV-Z]{4}-){6}[0-9A-HJKMNP-TV-Z]{2}$/);
+    expect(canonicalDonationCode(code)).toBe(code.replaceAll('-', ''));
+    expect(formatDonationCode(code.replaceAll('-', ''))).toBe(code);
+  });
+
+  it('draws different codes from the random source', async () => {
+    const codes = await Promise.all(Array.from({ length: 20 }, () => generateDonationCode()));
+    expect(new Set(codes.map((entry) => entry.code)).size).toBe(20);
+  });
+});
+
+describe('canonicalisation', () => {
+  const canonical = '0123456789ABCDEFGHJKMNPQRS';
+
+  it('forgives case, hyphens, spaces and surrounding whitespace', () => {
+    expect(canonicalDonationCode(canonical)).toBe(canonical);
+    expect(canonicalDonationCode(canonical.toLowerCase())).toBe(canonical);
+    expect(canonicalDonationCode(` ${formatDonationCode(canonical)}\n`)).toBe(canonical);
+    expect(canonicalDonationCode(`${canonical.slice(0, 5)} ${canonical.slice(5, 11)}-${canonical.slice(11)}`)).toBe(
+      canonical,
+    );
+  });
+
+  it('reads I and L as 1 and O as 0', () => {
+    expect(canonicalDonationCode(`I${'1'.repeat(25)}`)).toBe('1'.repeat(26));
+    expect(canonicalDonationCode(`l${'L'.repeat(25)}`)).toBe('1'.repeat(26));
+    expect(canonicalDonationCode(`o${'O'.repeat(25)}`)).toBe('0'.repeat(26));
+  });
+
+  it('refuses U and every other character outside the alphabet', () => {
+    for (const bad of ['U', 'u', '!', '_', '@', 'é', '/', '+']) {
+      expect(canonicalDonationCode(`${bad}${'0'.repeat(25)}`)).toBeNull();
+    }
+  });
+
+  it('refuses the wrong length', () => {
+    expect(canonicalDonationCode('')).toBeNull();
+    expect(canonicalDonationCode('0'.repeat(25))).toBeNull();
+    expect(canonicalDonationCode('0'.repeat(27))).toBeNull();
+    expect(canonicalDonationCode('0'.repeat(500))).toBeNull();
+  });
+
+  it('refuses a value that is not text', () => {
+    for (const bad of [undefined, null, 12, {}, [], ['0'.repeat(26)]]) expect(canonicalDonationCode(bad)).toBeNull();
+  });
+});
+
+describe('the hash', () => {
+  it('is the SHA-256 of the canonical text, lowercase hex, and the same for every presentation', async () => {
+    const { code, hash } = await generateDonationCode();
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    const canonical = code.replaceAll('-', '');
+    expect(await donationCodeHash(canonical)).toBe(hash);
+    expect(await hashDonationCodeInput(code)).toBe(hash);
+    expect(await hashDonationCodeInput(code.toLowerCase())).toBe(hash);
+    expect(await hashDonationCodeInput(` ${canonical.slice(0, 8)} ${canonical.slice(8)} `)).toBe(hash);
+  });
+
+  it('differs for different codes and is null for something that is not a code', async () => {
+    const a = await generateDonationCode();
+    const b = await generateDonationCode();
+    expect(a.hash).not.toBe(b.hash);
+    expect(await hashDonationCodeInput('not a code')).toBeNull();
+  });
+});
+
+describe('DonationCodeRepository', () => {
+  beforeEach(async () => {
+    await resetSchema();
+  });
+
+  it('stores only the hash: the plaintext is in no column', async () => {
+    const { code, hash } = await generateDonationCode();
+    await new DonationCodeRepository(db).issue(hash, AMOUNT, NOW);
+    const row = await db.prepare('SELECT * FROM donation_codes').first<Record<string, unknown>>();
+    expect(row).toMatchObject({ code_hash: hash, amount: AMOUNT, created_at: NOW, redeemed_at: null });
+    const canonical = code.replaceAll('-', '');
+    for (const value of Object.values(row ?? {})) {
+      expect(String(value)).not.toContain(canonical);
+      expect(String(value)).not.toContain(code);
+    }
+  });
+
+  it('refuses an amount that is not an acceptable donation, and a hash stored twice', async () => {
+    const repo = new DonationCodeRepository(db);
+    const { hash } = await generateDonationCode();
+    for (const bad of ['0.00', '1.24', '500.01', '-5', '10.001', '', 'free']) {
+      await expect(repo.issue(hash, bad, NOW)).rejects.toThrow(RangeError);
+    }
+    await expect(repo.issue(hash, '1.25', NOW)).resolves.toBeUndefined();
+    await expect(repo.issue(hash, AMOUNT, NOW)).rejects.toThrow();
+  });
+
+  it('spends a code once: the amount and the boost come back, a second spend matches nothing', async () => {
+    const accountId = await seedTenant('tenant-a');
+    const repo = new DonationCodeRepository(db);
+    const { hash } = await generateDonationCode();
+    await repo.issue(hash, AMOUNT, NOW);
+
+    const first = await repo.redeem(hash, 'tenant-a', accountId, NOW + 5);
+    expect(first).toEqual({ amount: AMOUNT, boostUntil: NOW + 5 + BOOST_DURATION_DAYS * DAY_MS });
+    expect(await repo.byHash(hash)).toEqual({ amount: AMOUNT, redeemedAt: NOW + 5, redeemedTenantId: 'tenant-a' });
+
+    expect(await repo.redeem(hash, 'tenant-a', accountId, NOW + 10)).toBeNull();
+    const tenant = await new TenantsRepository(db).getTenant('tenant-a');
+    expect(tenant?.boostUntil).toBe(NOW + 5 + BOOST_DURATION_DAYS * DAY_MS);
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toEqual([
+      {
+        tenantId: 'tenant-a',
+        actorKind: 'account',
+        actorId: String(accountId),
+        action: 'donation_received',
+        field: 'donation',
+        eventId: null,
+        amount: AMOUNT,
+        at: NOW + 5,
+      },
+    ]);
+  });
+
+  it('writes no boost and no audit row for an unknown hash', async () => {
+    const accountId = await seedTenant('tenant-a');
+    const repo = new DonationCodeRepository(db);
+    const { hash } = await generateDonationCode();
+    expect(await repo.redeem(hash, 'tenant-a', accountId, NOW)).toBeNull();
+    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBeNull();
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toEqual([]);
+  });
+
+  it('does not extend twice when a second spend lands in the same millisecond for the same tenant', async () => {
+    const accountId = await seedTenant('tenant-a');
+    const repo = new DonationCodeRepository(db);
+    const { hash } = await generateDonationCode();
+    await repo.issue(hash, AMOUNT, NOW);
+
+    const results = await Promise.all([
+      repo.redeem(hash, 'tenant-a', accountId, NOW),
+      repo.redeem(hash, 'tenant-a', accountId, NOW),
+    ]);
+    expect(results.filter((result) => result !== null)).toHaveLength(1);
+    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(
+      NOW + BOOST_DURATION_DAYS * DAY_MS,
+    );
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
+  });
+
+  it('extends a live boost from its end, like a paid donation', async () => {
+    const accountId = await seedTenant('tenant-a');
+    const live = NOW + 3 * DAY_MS;
+    await db.prepare('UPDATE tenants SET boost_until = ? WHERE id = ?').bind(live, 'tenant-a').run();
+    const repo = new DonationCodeRepository(db);
+    const { hash } = await generateDonationCode();
+    await repo.issue(hash, AMOUNT, NOW);
+    expect((await repo.redeem(hash, 'tenant-a', accountId, NOW))?.boostUntil).toBe(live + BOOST_DURATION_DAYS * DAY_MS);
+  });
+
+  it('stays spent, with no tenant, when the tenant that spent it is deleted', async () => {
+    const accountId = await seedTenant('tenant-a');
+    const repo = new DonationCodeRepository(db);
+    const { hash } = await generateDonationCode();
+    await repo.issue(hash, AMOUNT, NOW);
+    await repo.redeem(hash, 'tenant-a', accountId, NOW);
+
+    await db.prepare('DELETE FROM tenants WHERE id = ?').bind('tenant-a').run();
+    expect(await repo.byHash(hash)).toEqual({ amount: AMOUNT, redeemedAt: NOW, redeemedTenantId: null });
+    expect(await repo.redeem(hash, 'tenant-a', accountId, NOW + 1)).toBeNull();
+  });
+
+  it('refuses a tenant named by a code that is not spent', async () => {
+    await seedTenant('tenant-a');
+    const { hash } = await generateDonationCode();
+    await new DonationCodeRepository(db).issue(hash, AMOUNT, NOW);
+    await expect(
+      db.prepare('UPDATE donation_codes SET redeemed_tenant_id = ? WHERE code_hash = ?').bind('tenant-a', hash).run(),
+    ).rejects.toThrow();
+  });
+
+  it('keeps the plaintext out of every SQL string it issues', () => {
+    for (const sql of Object.values(DONATION_CODE_SQL)) expect(sql).not.toMatch(/'[0-9A-Z]{26}'/);
+  });
+});
