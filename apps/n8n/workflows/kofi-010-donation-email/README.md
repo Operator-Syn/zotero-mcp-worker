@@ -3,8 +3,8 @@
 Ko-fi's webhook lands here instead of directly on the Eisora Worker. The workflow forwards the
 delivery to the Worker so the payment is recorded, and emails the donor a claim notice through Gmail
 when the Worker says the delivery is a qualifying `pending` donation. That notice carries the redeem
-code the Worker derives for the payment, fetched from `POST /kofi/code`; the email-claim path on the
-dashboard stays as the fallback sentence.
+code the Worker derives for the payment, fetched from `POST /kofi/code`. The dashboard redeems only that
+code; the email-claim fallback was removed by issue #315, so no sentence here may point at an email field.
 
 The workflow keeps **no state between executions** (issue #310). The Worker owns the payment row and
 the claim email's durable delivery state (`kofi_donations.email_status`, migration `0026`), keyed by
@@ -194,9 +194,9 @@ Subject: "Your Ko-fi donation to Eisora". Body: a branded HTML card matching eve
 — desk background, centered 560px paper card, manila `Eisora` band, red pen rule, serif body — with
 inline styles only (no `<style>` block, no CSS variables). It states the amount in USD; when the
 code was fetched, the instruction to enter the code on the payments page at `KOFI_010_DASHBOARD_URL`
-and the code itself on a monospace slip of older paper at the bottom, with the email-claim path as
-the fallback sentence for a donor who gave with a different address or lost the code; when the fetch
-failed, the email-claim sentences alone and no slip. It ends with the boost doubling the daily
+and the code itself on a monospace slip of older paper at the bottom; when the fetch failed, the email
+says the code could not be included and asks the donor to reply so it can be sent, with no slip and no
+email-claim box to point at. It ends with the boost doubling the daily
 allowance and request pace for thirty days from the day it is linked. The subject is unchanged from
 the plain-text version.
 
