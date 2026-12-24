@@ -55,10 +55,6 @@ function claimRequest(body: unknown): Request {
   });
 }
 
-function claim(body: unknown, accountId: number): Promise<Response> {
-  return worker.fetch(claimRequest(body), envFor({ accountId }), CTX);
-}
-
 /** A signed-in person with a tenant already, so a test controls its boost. */
 async function person(name: string, email?: string): Promise<{ accountId: number; tenantId: string }> {
   const repo = new TenantsRepository(db());
@@ -322,7 +318,7 @@ describe('POST /connect/donate/redeem', () => {
     }
   });
 
-  it('redeems a linked Ko-fi code then an email claim by the same account claims nothing', async () => {
+  it('redeems a linked Ko-fi code and the removed email-claim route answers 404 without touching the grant', async () => {
     const { accountId, tenantId } = await person('a', 'donor@example.com');
     const tx = 'tx-linked-a';
     const { code, hash } = await linkedIssued(tx, '9.00');
@@ -347,40 +343,10 @@ describe('POST /connect/donate/redeem', () => {
       claimedTenantId: tenantId,
     });
 
-    const claimResponse = await claim({}, accountId);
-    expect(claimResponse.status).toBe(200);
-    expect(await claimResponse.json()).toEqual({ claimed: [], boostUntil: body.boostUntil });
+    const claimResponse = await worker.fetch(claimRequest({}), envFor({ accountId }), CTX);
+    expect(claimResponse.status).toBe(404);
     expect(await boostOf(tenantId)).toBe(body.boostUntil);
     expect(await donationAudit(tenantId)).toHaveLength(1);
-  });
-
-  it('refuses a linked code after an email claim won first: 422 and nothing written', async () => {
-    const { accountId, tenantId } = await person('a', 'donor@example.com');
-    const tx = 'tx-linked-b';
-    const { code, hash } = await linkedIssued(tx, '9.00');
-
-    const claimResponse = await claim({}, accountId);
-    expect(claimResponse.status).toBe(200);
-    const claimBody = (await claimResponse.json()) as { claimed: string[]; boostUntil: number };
-    expect(claimBody.claimed).toEqual(['9.00']);
-    const boosted = await boostOf(tenantId);
-    expect(boosted).toBe(claimBody.boostUntil);
-    const claimedAt = claimBody.boostUntil - BOOST_MS;
-
-    const redeemResponse = await redeem(code, accountId);
-    expect(redeemResponse.status).toBe(422);
-    expect(await redeemResponse.json()).toEqual({ error: REFUSAL });
-    expect(await boostOf(tenantId)).toBe(boosted);
-    expect(await donationAudit(tenantId)).toHaveLength(1);
-    expect(await new DonationCodeRepository(db()).byHash(hash)).toEqual({
-      amount: '9.00',
-      redeemedAt: null,
-      redeemedTenantId: null,
-    });
-    expect(await new KofiDonationRepository(db()).byTransaction(tx)).toMatchObject({
-      claimedAt,
-      claimedTenantId: tenantId,
-    });
   });
 
   it('redeems a linked code once under two concurrent requests: one 200, one 422, one grant', async () => {
@@ -409,47 +375,6 @@ describe('POST /connect/donate/redeem', () => {
     expect(await new KofiDonationRepository(db()).byTransaction(tx)).toMatchObject({
       claimedAt,
       claimedTenantId: tenantId,
-    });
-  });
-
-  it('lets a racing linked redeem and email claim grant exactly one of them', async () => {
-    const { accountId, tenantId } = await person('a', 'donor@example.com');
-    const tx = 'tx-linked-d';
-    const { code, hash } = await linkedIssued(tx, '9.00');
-
-    const before = Date.now();
-    const [redeemResponse, claimResponse] = await Promise.all([redeem(code, accountId), claim({}, accountId)]);
-    const after = Date.now();
-    const redeemBody = (await redeemResponse.json()) as { amount?: string; error?: string; boostUntil?: number };
-    const claimBody = (await claimResponse.json()) as { claimed: string[]; boostUntil: number };
-
-    expect(claimResponse.status).toBe(200);
-    const redeemWon = redeemResponse.status === 200;
-    if (redeemWon) {
-      expect(redeemBody.amount).toBe('9.00');
-      expect(claimBody.claimed).toEqual([]);
-      expect(claimBody.boostUntil).toBe(redeemBody.boostUntil);
-    } else {
-      expect(redeemResponse.status).toBe(422);
-      expect(redeemBody).toEqual({ error: REFUSAL });
-      expect(claimBody.claimed).toEqual(['9.00']);
-    }
-
-    const boostUntil = redeemWon ? (redeemBody.boostUntil as number) : claimBody.boostUntil;
-    expect(await boostOf(tenantId)).toBe(boostUntil);
-    expect(boostUntil).toBeGreaterThanOrEqual(before + BOOST_MS);
-    expect(boostUntil).toBeLessThanOrEqual(after + BOOST_MS);
-    expect(await donationAudit(tenantId)).toHaveLength(1);
-
-    const claimedAt = boostUntil - BOOST_MS;
-    expect(await new KofiDonationRepository(db()).byTransaction(tx)).toMatchObject({
-      claimedAt,
-      claimedTenantId: tenantId,
-    });
-    expect(await new DonationCodeRepository(db()).byHash(hash)).toEqual({
-      amount: '9.00',
-      redeemedAt: redeemWon ? claimedAt : null,
-      redeemedTenantId: redeemWon ? tenantId : null,
     });
   });
 
