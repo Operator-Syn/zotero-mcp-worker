@@ -102,10 +102,11 @@ placeholder only; the real value lives in the gitignored `.env` beside this READ
 
 ## Logging
 
-n8n execution storage is not a reliable place to diagnose a delivery: successful runs save no node
-data, failed runs expire, and `console.error` only reaches container logs. So every terminal outcome
-writes one row to `workflow_log` (created by `infra/postgres/01-workflow-log.sql`) through a Postgres
-node, and the `Respond …` node only runs after that write.
+n8n execution storage is off (`saveDataSuccessExecution`/`saveDataErrorExecution: none`, manual
+execution saving and progress off, and the stack's `EXECUTIONS_DATA_SAVE_*` env pinned off), because
+raw deliveries carry secrets and `console.error` only reaches container logs. So every terminal
+outcome writes one row to `workflow_log` (created by `infra/postgres/01-workflow-log.sql`) through a
+Postgres node, and the `Respond …` node only runs after that write.
 
 | stage | when | outcomes | level |
 |---|---|---|---|
@@ -149,16 +150,20 @@ failed, the email-claim sentences alone and no slip. It ends with the boost doub
 allowance and request pace for thirty days from the day it is linked. The subject is unchanged from
 the plain-text version.
 
-## Accepted risk
+## Secret handling and n8n execution storage
 
-The n8n execution data can hold the email containing a live redeem code. Successful runs save no node
-data (`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`), so the code is not retained for them; a failed run
-keeps its data for the execution retention window (`EXECUTIONS_MAX_AGE_HOURS`, 168 hours by default),
-which includes the code in the node input/output. That is accepted so a failed delivery stays
-debuggable; the code is single-use and the donor is the mailbox's owner. Remember the code is a
-bearer secret for the donation. `workflow_log` deliberately does not store the code, the token, or
-the donor's address — only `codeStatus`/`codeError` and `emailPresent` — so it is safe to read long
-after the execution data has expired.
+The raw Ko-fi delivery carries `verification_token` and the donor's address, and the rendered email
+carries the live redeem code. n8n's execution storage is therefore off at three layers:
+`compose.yaml` pins `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`, `EXECUTIONS_DATA_SAVE_ON_ERROR=none`
+and `EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false`; this workflow's `settings` sets
+`saveDataSuccessExecution` and `saveDataErrorExecution` to `none`, with `saveManualExecutions` and
+`saveExecutionProgress` false; `check-workflow-layout.py` fails a workflow that re-enables any of
+them or whose Log node reads `verification_token`, `from_name` or a bare `code`. A normal run leaves
+no `execution_data` or `execution_entity` row. Diagnostics live in `workflow_log`, which stores only
+`codeStatus`/`codeError`, `emailPresent` and other safe facts — never the code, token or donor's
+address. A host that ran an earlier revision can still hold old execution rows for
+`EXECUTIONS_MAX_AGE_HOURS`; purge them once after deploying this revision (command in
+`docs/operations/01-deployment.md`).
 
 ## Running it
 

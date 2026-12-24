@@ -78,11 +78,12 @@ services:
       N8N_DIAGNOSTICS_ENABLED: "false"
       N8N_PERSONALIZATION_ENABLED: "false"
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
-      # A Ko-fi delivery is a few kilobytes and the workflow sends one email; saving every
-      # successful execution's node data would grow the database for no benefit. Keep failures,
-      # prune the rest.
+      # n8n execution storage is a liability here, not a diagnostic record: the raw Ko-fi
+      # delivery carries verification_token and the donor address, and the email carries a live
+      # redeem code. workflow_log owns diagnostics; save no execution payload at all.
       EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
-      EXECUTIONS_DATA_SAVE_ON_ERROR: all
+      EXECUTIONS_DATA_SAVE_ON_ERROR: none
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false"
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_MAX_AGE_HOURS:-168}
       # n8n advertises this URL in OAuth/webhook metadata; a wrong value breaks the Gmail OAuth

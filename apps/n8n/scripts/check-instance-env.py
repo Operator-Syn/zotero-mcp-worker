@@ -8,7 +8,10 @@ n8n 3.0 moved several limits that are invisible until an execution hits them:
   - unverified community packages on by default -> off
   - manual executions on the main instance -> always on workers
 
-Pinning those values in compose fixes today. This check keeps them fixed. It resolves the
+Pinning those values in compose fixes today. This check keeps them fixed. It also pins n8n's own
+execution storage off: raw webhook deliveries can carry secrets (the Ko-fi body has a verification
+token and donor address) and the workflow log is the only diagnostic record.
+It resolves the
 compose `environment:` block the way compose would (`${VAR:-default}` from .env, falling back
 to .env.example when no .env exists), so it runs on a machine with no Docker daemon.
 
@@ -92,6 +95,20 @@ REQUIRED = {
         "bool", None,
         "3.0 removes this variable and always routes manual runs to workers; set it explicitly.",
     ),
+    "EXECUTIONS_DATA_SAVE_ON_SUCCESS": (
+        "exact", "none",
+        "successful execution storage would retain the raw webhook body (verification token, donor "
+        "address) and the redeem code; workflow_log owns diagnostics.",
+    ),
+    "EXECUTIONS_DATA_SAVE_ON_ERROR": (
+        "exact", "none",
+        "failed execution storage would retain the raw webhook body (verification token, donor "
+        "address) and the redeem code for the retention window.",
+    ),
+    "EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS": (
+        "exact", "false",
+        "manual UI runs would still save payloads and codes; execution storage stays off.",
+    ),
 }
 
 
@@ -116,6 +133,9 @@ def main():
         elif kind == "bool":
             if value.lower() not in ("true", "false", "1", "0"):
                 problems.append(f"{key}={value!r} is not a boolean — {why}")
+        elif kind == "exact":
+            if value.lower() != str(minimum).lower():
+                problems.append(f"{key}={value!r} must be {minimum!r} — {why}")
     if problems:
         for p in problems:
             print(f"FAIL {p}")

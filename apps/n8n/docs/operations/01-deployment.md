@@ -113,17 +113,20 @@ unchanged and the Worker is the one that checks it.
   or an ignored/no-email delivery is `stage = 'decision'` (`pending_replay` or the Worker's
   `ignored:*`/`no_email`), a malformed body is `stage = 'parse'`, and any Worker non-200 or network
   failure is `stage = 'forward', level = 'error'` with the status and body in `detail`. A delivery
-  with no row at all died before a terminal node — check the n8n execution while it is still around.
-  Rows never contain the redeem code, a token, or the donor's address.
+  with no row at all died before a terminal node — check the n8n container log while it is still
+  around. Rows never contain the redeem code, a token, or the donor's address.
 - `SELECT kofi_transaction_id, outcome, claimed_at FROM kofi_donations ORDER BY received_at DESC;`
   shows the payment on the remote D1, and
   `SELECT kofi_transaction_id, code_hash, redeemed_at, redeemed_tenant_id FROM donation_codes WHERE kofi_transaction_id IS NOT NULL;`
   shows the minted code row — only its hash is stored, never the plaintext the email carried. The
   donor opens `https://dash.eisora.syn-forge.com/connect/payments` (the exact `KOFI_010_DASHBOARD_URL`
   in the workflow's `.env`).
-- A failed execution's saved data carries the email (and thus a live code) for
-  `EXECUTIONS_MAX_AGE_HOURS`; successful runs save no node data. That is the accepted risk recorded
-  in the workflow's README.
+- n8n execution storage is off in `compose.yaml` and in the workflow settings
+  (`saveDataSuccessExecution`/`saveDataErrorExecution: none`, manual execution saving and progress
+  off), so a run leaves no `execution_data` or `execution_entity` row; `workflow_log` is the record.
+  Hosts that ran an earlier revision can still hold old execution rows for
+  `EXECUTIONS_MAX_AGE_HOURS`; after deploying, purge them once:
+  `docker compose exec -T postgres psql -U n8n -d n8n -c 'DELETE FROM execution_data; DELETE FROM execution_entity;'`.
 
 ## Updates and rollback
 
