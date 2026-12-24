@@ -97,6 +97,17 @@ Adds `donation_codes.kofi_transaction_id TEXT REFERENCES kofi_donations (kofi_tr
 
 Adds `email_status TEXT NOT NULL DEFAULT 'none' CHECK (email_status IN ('none', 'sending', 'sent', 'failed'))`, `email_attempts INTEGER NOT NULL DEFAULT 0`, `email_claimed_at INTEGER`, `email_sent_at INTEGER` and `email_updated_at INTEGER` to `kofi_donations` (issue #310). The n8n workflow that mails the claim notice keeps no state between executions and has execution storage off, so the Worker owns the send's state on the payment row it already keys by `kofi_transaction_id`. `claimEmail` is one atomic `UPDATE` guarded on `outcome = 'pending' AND claimed_at IS NULL` and on `email_status IN ('none','failed')` or a `sending` claim older than `KOFI_EMAIL_CLAIM_LEASE_MS` (ten minutes), incrementing `email_attempts` and returning it; `markEmailSent` and `markEmailFailed` settle only that attempt, so a stale execution cannot overwrite a newer claim. The columns hold only the status, attempt count and timestamps — never the donor's address, the redeem code or a token. The delivery guarantee is at-least-once with a bounded duplicate window (Gmail has no idempotency key): if Gmail accepts the message and the execution dies before the sent mark, the state stays `sending` and after the lease a Ko-fi retry may send again. The behaviour is owned by `apps/mcp` (`docs/16-kofi.md`) and `apps/n8n/workflows/kofi-010-donation-email/README.md`; this file records only the schema. Not idempotent, like the rest (a second application fails with a duplicate column), and **additive**: it is applied to production by hand **before** the Worker that reads or writes these columns deploys, because a Worker on the old schema answers every claim with an error. Apply it with `bunx wrangler d1 migrations apply zotero-mcp-tenants --remote` from `apps/mcp`.
 
+## `0028_account_deletion.sql`: self-service account deletion
+
+Adds `accounts.deletion_requested_at` and `accounts.deletion_scheduled_for` (nullable epoch milliseconds), a
+partial `accounts_deletion_scheduled` index for the due lookup, and `connect_sessions.pending INTEGER NOT NULL
+DEFAULT 0` to distinguish sessions created before a deletion request from a later sign-in during the grace period.
+It rebuilds `audit_events` without `tenant_id REFERENCES tenants (id)` so anonymised audit rows survive the tenant
+delete and can hold the `deleted-user-<random hex>` placeholder (the capture and vocabulary are unchanged from
+`0017`). The behaviour is owned by `apps/mcp` (`docs/18-account-deletion.md`) and `packages/core/src/account-deletion.ts`;
+this file records only the schema. Not idempotent, like the rest, and applied to production by hand before the
+Worker that reads these columns deploys.
+
 ## Naming, and what happens when two files take the same number
 
 A migration is `NNNN_name.sql`, four digits, `snake_case`, and **the prefix is the applied order**. D1 replays by name, so it sorts these filenames and runs them; nothing in the repository says "run this one first" other than the number. A new migration takes the next free number. Gaps are legal — a number is spent, not borrowed — and filling one later reorders history that has already run somewhere.
