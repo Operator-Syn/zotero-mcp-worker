@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a workflow directory is missing something it needs to be deployable by someone else.
 
-Three rules, each learned from a real mistake in this repository:
+Four rules, each learned from a real mistake in this repository:
 
 1. **Every workflow directory has a README.md.** A workflow is a service; a bare `workflow.json`
    with an encrypted credential requirement and no document is not deployable by anyone but its
@@ -17,7 +17,14 @@ Three rules, each learned from a real mistake in this repository:
    prerequisite that a fresh clone cannot infer: they are encrypted with `N8N_ENCRYPTION_KEY` and
    cannot be recovered from the repository.
 
-    ./scripts/check-workflow-layout.py
+4. **Every workflow owns its logging.** n8n's execution storage is not durable enough to diagnose
+   a live delivery (successes are not saved, failures expire, `console.error` only reaches container
+   logs), so a workflow must insert at least one row into `workflow_log` from a Postgres "Log …"
+   node, the stack's `infra/postgres/01-workflow-log.sql` must exist, and every `Respond to Webhook`
+   node must be fed by a logging node — the response only goes out after the terminal outcome is
+   recorded. A workflow with no log sink fails this check.
+
+   ./scripts/check-workflow-layout.py
 Exit 0 when every workflow directory is complete, 1 otherwise.
 """
 import json
@@ -69,6 +76,42 @@ def check_dir(path: Path):
             problems.append(
                 f"declares a '{cred_name}' credential but the README never names it — "
                 f"credentials cannot be recovered from the repository"
+            )
+
+    # Workflow-owned logging: at least one Postgres node must insert into workflow_log, and every
+    # Respond to Webhook node must have a logging node as its only predecessor.
+    nodes = wf.get("nodes", [])
+    log_nodes = set()
+    for node in nodes:
+        if node.get("type") != "n8n-nodes-base.postgres":
+            continue
+        query = ((node.get("parameters") or {}).get("query")) or ""
+        if isinstance(query, str) and query.startswith("@file:"):
+            query_path = path / query[len("@file:") :]
+            query = query_path.read_text() if query_path.exists() else ""
+        if "workflow_log" in query:
+            log_nodes.add(node.get("name"))
+    if not log_nodes:
+        problems.append(
+            "no workflow-owned log sink — add a Postgres node that inserts into workflow_log "
+            "so failures are diagnosable without n8n execution storage"
+        )
+    elif not (ROOT / "infra" / "postgres" / "01-workflow-log.sql").exists():
+        problems.append("missing infra/postgres/01-workflow-log.sql for the workflow_log table")
+    connections = wf.get("connections", {})
+    incoming = {}
+    for src, classes in connections.items():
+        for branch in classes.get("main") or []:
+            for conn in branch or []:
+                incoming.setdefault(conn.get("node"), set()).add(src)
+    for node in nodes:
+        if node.get("type") != "n8n-nodes-base.respondToWebhook":
+            continue
+        sources = incoming.get(node.get("name"), set())
+        if not sources or any(src not in log_nodes for src in sources):
+            problems.append(
+                f"'{node.get('name')}' responds without first writing a workflow_log row — "
+                f"every terminal branch must pass through a Log … node"
             )
     return problems
 
