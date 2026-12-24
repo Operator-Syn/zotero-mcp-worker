@@ -15,6 +15,18 @@ describe('production deployment configuration', () => {
     expect(match?.[1]).toBe('on');
   });
 
+  it('points PayPal at the live API, and the file names no sandbox host (issue #189)', () => {
+    // Donations are live money: the deployed Worker must create invoices on the live PayPal account. Every other
+    // test builds its own env (vitest uses `api-m.paypal.test`), so this committed var is the only place the
+    // deployment's PayPal environment is decided, and a local run overrides it in `.dev.vars`.
+    const match = wrangler.match(/^\s*"PAYPAL_API_BASE":\s*"([^"]*)"/m);
+
+    expect(match, 'wrangler.jsonc names PAYPAL_API_BASE').not.toBeNull();
+    expect(match?.[1]).toBe('https://api-m.paypal.com');
+    // Not only the var: a comment or a second entry naming the sandbox host would be a way back in.
+    expect(wrangler).not.toContain('api-m.sandbox.paypal.com');
+  });
+
   it('no longer requires the shared operator token as a secret', () => {
     const match = wrangler.match(/"required":\s*\[([^\]]*)\]/);
 
