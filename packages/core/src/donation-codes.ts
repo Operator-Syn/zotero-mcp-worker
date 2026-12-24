@@ -157,7 +157,7 @@ ON CONFLICT DO NOTHING`,
    * `?1` the instant, `?2` the tenant, `?3` the hash. The `redeemed_at IS NULL` predicate is what makes a
    * code spendable once: a spent or unknown hash matches no row, and `RETURNING` then answers nothing.
    * A code linked to a Ko-fi payment is also spendable only while that payment is still `pending` and
-   * unclaimed, so a payment claimed by email first refuses the code and writes nothing; an operator code
+   * unclaimed, so an already-claimed payment refuses the code and writes nothing; an operator code
    * (no link) is unaffected. The amount comes back from the row, so what a code is worth is never what a
    * request says.
    */
@@ -180,7 +180,7 @@ ON CONFLICT DO NOTHING`,
    * It runs AFTER the spend in `DonationCodeRepository.redeem`'s batch, so `redeemed_at = ?1` and
    * `redeemed_tenant_id = ?2` prove this batch's spend just happened; a code that did not spend matches
    * nothing, and an operator code (`kofi_transaction_id IS NULL`) never matches. The payment's own
-   * `pending` + `claimed_at IS NULL` predicate is the second mutex, so an email claim first leaves nothing
+   * `pending` + `claimed_at IS NULL` predicate is the second mutex, so an already-claimed payment leaves nothing
    * for this to claim.
    */
   claimKofi: `
@@ -289,7 +289,7 @@ export class DonationCodeRepository {
    * The Ko-fi claim statement runs LAST, after the spend, and keys on the spend's own `redeemed_at = now`
    * and `redeemed_tenant_id = tenant` plus the payment's `pending` + `claimed_at IS NULL` mutex. An
    * operator code has no link and matches nothing, so it behaves exactly as before; a linked code whose
-   * payment was claimed by email first fails every guard and writes nothing.
+   * payment was already claimed fails every guard and writes nothing.
    *
    * `now` is read once by the caller and is the instant of the spend, the boost, the audit row and the
    * claim. The boost is `TenantsRepository`'s own arithmetic (one constant, one formula), the audit row is

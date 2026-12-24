@@ -177,18 +177,6 @@ export type RedeemResult =
   | { readonly kind: 'failed'; readonly message: string };
 
 /**
- * What came of claiming a Ko-fi donation (`POST /connect/donate/claim`, issue #288). `amounts` are the money strings the
- * request bound, usually empty or one; `boostUntil` is the epoch millisecond the tenant's boost now runs to, or null
- * when it never was. A `claimed` answer with no amounts is the ordinary answer for an unknown, already-claimed or
- * non-donor address, not an error. A `refused` claim is a `400`, whose sentence is the route's own.
- */
-export type KofiClaimResult =
-  | { readonly kind: 'claimed'; readonly amounts: readonly string[]; readonly boostUntil: number | null }
-  | { readonly kind: 'refused'; readonly message: string }
-  | { readonly kind: 'signed-out'; readonly message: string }
-  | { readonly kind: 'failed'; readonly message: string };
-
-/**
  * One row of the statement, exactly as `GET /connect/payments` answers it. The rail says how the money arrived:
  * a `PayPal` row is an invoice (`invoiceId`, `createdAt`, `paidAt`), while a `code` row is a redeemed donation code
  * (`redeemedAt` and no code identity of any kind). `status` is the server's word and is kept as a string on purpose:
@@ -275,12 +263,6 @@ export interface ConnectApi {
    * client keeps no copy: it is an argument, then it is in flight, then it is gone.
    */
   redeem(code: string): Promise<RedeemResult>;
-  /**
-   * Claims the Ko-fi donations recorded for an address. With no argument the body is `{}` and the server uses the
-   * account's own Google-verified address; with one it is `{ email }`. The address travels in the request body and
-   * nowhere else, and this client keeps no copy: it is an argument, then it is in flight, then it is gone.
-   */
-  claimKofi(email?: string): Promise<KofiClaimResult>;
   /**
    * The person's own donations, newest first. With no argument it asks for the first page; `before` is the `nextCursor`
    * the previous answer carried, the one value in this client that rides in a query string (a number the server issued,
@@ -666,31 +648,6 @@ export function createConnectApi(mcpOrigin: string, fetchImpl?: typeof fetch): C
         return { kind: 'failed', message: UNREADABLE };
       }
       return { kind: 'redeemed', amount: body.amount, boostUntil: body.boostUntil };
-    },
-
-    async claimKofi(email) {
-      const reply = await call('/connect/donate/claim', 'POST', email === undefined ? {} : { email });
-      if (reply === null) {
-        return {
-          kind: 'failed',
-          message:
-            'The request did not complete, so it is not known whether the donation was claimed. Check your payments, then try again.',
-        };
-      }
-      if (reply.status === 401) return { kind: 'signed-out', message: serverMessage(reply) };
-      if (reply.status === 400 || reply.status === 422) return { kind: 'refused', message: serverMessage(reply) };
-      if (reply.status !== 200) return { kind: 'failed', message: serverMessage(reply) };
-
-      const body = reply.body;
-      if (!isRecord(body) || !Array.isArray(body.claimed)) return { kind: 'failed', message: UNREADABLE };
-      const boostUntil = body.boostUntil;
-      if (boostUntil !== null && !isCount(boostUntil)) return { kind: 'failed', message: UNREADABLE };
-      const amounts: string[] = [];
-      for (const row of body.claimed as unknown[]) {
-        if (typeof row !== 'string') return { kind: 'failed', message: UNREADABLE };
-        amounts.push(row);
-      }
-      return { kind: 'claimed', amounts, boostUntil };
     },
 
     async getPayments(before) {

@@ -389,7 +389,7 @@ describe('DonationCodeRepository', () => {
   });
 
   it('mints nothing for an unknown, non-pending or already-claimed payment', async () => {
-    const accountId = await seedTenant('tenant-a');
+    await seedTenant('tenant-a');
     await seedKofi('tx-no-mail', 'no_email');
     await seedKofi();
     const repo = new DonationCodeRepository(db);
@@ -398,7 +398,10 @@ describe('DonationCodeRepository', () => {
     const pending = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
     expect(await repo.issueKofi(missing.hash, 'tx-missing', NOW)).toBe(false);
     expect(await repo.issueKofi(noMail.hash, 'tx-no-mail', NOW)).toBe(false);
-    await new KofiDonationRepository(db).claim(KOFI_TX, 'tenant-a', accountId, NOW);
+    await db
+      .prepare('UPDATE kofi_donations SET claimed_at = ?, claimed_tenant_id = ? WHERE kofi_transaction_id = ?')
+      .bind(NOW, 'tenant-a', KOFI_TX)
+      .run();
     expect(await repo.issueKofi(pending.hash, KOFI_TX, NOW)).toBe(false);
     expect((await db.prepare('SELECT * FROM donation_codes').all()).results).toEqual([]);
   });
@@ -445,40 +448,23 @@ describe('DonationCodeRepository', () => {
     });
   });
 
-  it('refuses a linked code when its payment was claimed by email first and writes nothing', async () => {
+  it('refuses a linked code when its payment is already claimed and writes nothing', async () => {
     const accountId = await seedTenant('tenant-a');
     await seedKofi();
     const repo = new DonationCodeRepository(db);
     const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
     await repo.issueKofi(derived.hash, KOFI_TX, NOW);
-    const claimed = await new KofiDonationRepository(db).claim(KOFI_TX, 'tenant-a', accountId, NOW);
-    expect(claimed).not.toBeNull();
-    const boostAfterClaim = (await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil;
+    await db
+      .prepare('UPDATE kofi_donations SET claimed_at = ?, claimed_tenant_id = ? WHERE kofi_transaction_id = ?')
+      .bind(NOW, 'tenant-a', KOFI_TX)
+      .run();
 
     expect(await repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 10)).toBeNull();
-    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(boostAfterClaim);
+    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBeNull();
     expect(await repo.byHash(derived.hash)).toEqual({ amount: AMOUNT, redeemedAt: null, redeemedTenantId: null });
-    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
+    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(0);
     expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
       claimedAt: NOW,
-      claimedTenantId: 'tenant-a',
-    });
-  });
-
-  it('makes a later email claim of a redeemed payment claim nothing', async () => {
-    const accountId = await seedTenant('tenant-a');
-    await seedKofi();
-    const repo = new DonationCodeRepository(db);
-    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
-    await repo.issueKofi(derived.hash, KOFI_TX, NOW);
-    const redeemed = await repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 5);
-    expect(redeemed).not.toBeNull();
-
-    expect(await new KofiDonationRepository(db).claim(KOFI_TX, 'tenant-a', accountId, NOW + 20)).toBeNull();
-    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(redeemed?.boostUntil);
-    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
-    expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
-      claimedAt: NOW + 5,
       claimedTenantId: 'tenant-a',
     });
   });
@@ -499,29 +485,6 @@ describe('DonationCodeRepository', () => {
       NOW + 5 + BOOST_DURATION_DAYS * DAY_MS,
     );
     expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
-    expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
-      claimedAt: NOW + 5,
-      claimedTenantId: 'tenant-a',
-    });
-  });
-
-  it('lets a racing redeem and email claim grant exactly one of them', async () => {
-    const accountId = await seedTenant('tenant-a');
-    await seedKofi();
-    const repo = new DonationCodeRepository(db);
-    const derived = await deriveKofiDonationCode(KOFI_KEY, KOFI_TX);
-    await repo.issueKofi(derived.hash, KOFI_TX, NOW);
-
-    const [redeemed, claimed] = await Promise.all([
-      repo.redeem(derived.hash, 'tenant-a', accountId, NOW + 5),
-      new KofiDonationRepository(db).claim(KOFI_TX, 'tenant-a', accountId, NOW + 5),
-    ]);
-    expect([redeemed !== null, claimed !== null].filter(Boolean)).toHaveLength(1);
-    expect((await new TenantsRepository(db).getTenant('tenant-a'))?.boostUntil).toBe(
-      NOW + 5 + BOOST_DURATION_DAYS * DAY_MS,
-    );
-    expect(await new AuditRepository(db).listForTenant('tenant-a')).toHaveLength(1);
-    expect((await repo.byHash(derived.hash))?.redeemedAt).toBe(redeemed !== null ? NOW + 5 : null);
     expect(await new KofiDonationRepository(db).byTransaction(KOFI_TX)).toMatchObject({
       claimedAt: NOW + 5,
       claimedTenantId: 'tenant-a',

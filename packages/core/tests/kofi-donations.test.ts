@@ -1,7 +1,5 @@
 import { env } from 'cloudflare:test';
 import {
-  AuditRepository,
-  BOOST_DURATION_DAYS,
   KOFI_DONATION_SQL,
   KOFI_EMAIL_CLAIM_LEASE_MS,
   type KofiDonationInput,
@@ -29,8 +27,6 @@ import migration0026 from '../migrations/0026_kofi_claim_email_state.sql?raw';
 const db = env.DB;
 const repo = new KofiDonationRepository(db);
 const NOW = 1_700_000_000_000;
-const DAY_MS = 24 * 60 * 60 * 1000;
-const BOOST_MS = BOOST_DURATION_DAYS * DAY_MS;
 const TX = '1234abcd-1234-abcd-1234-abcd1234abcd';
 const ADDRESS = 'donor@example.com';
 
@@ -69,14 +65,6 @@ async function person(name = 'donor'): Promise<{ accountId: number; tenantId: st
   const tenantId = `acct_${account.id}`;
   await tenants.createTenant({ id: tenantId, accountId: account.id });
   return { accountId: account.id, tenantId };
-}
-
-async function boostOf(tenantId: string): Promise<number | null> {
-  return (await new TenantsRepository(db).getTenant(tenantId))?.boostUntil ?? null;
-}
-
-async function auditOf(tenantId: string) {
-  return new AuditRepository(db).listForTenant(tenantId);
 }
 
 beforeEach(async () => {
@@ -176,128 +164,6 @@ describe('KofiDonationRepository.recordIfNew', () => {
   });
 });
 
-describe('KofiDonationRepository.claimableForEmail', () => {
-  it('matches the address case-insensitively, only pending and unclaimed rows, oldest first', async () => {
-    await repo.recordIfNew(input({ kofiTransactionId: 'later', email: 'Donor@Example.COM', receivedAt: NOW + 20 }));
-    await repo.recordIfNew(input({ kofiTransactionId: 'earlier', email: ADDRESS, receivedAt: NOW + 10 }));
-    await repo.recordIfNew(input({ kofiTransactionId: 'ignored', email: ADDRESS, outcome: 'ignored:type' }));
-    await repo.recordIfNew(input({ kofiTransactionId: 'no-mail', email: ADDRESS, outcome: 'no_email' }));
-    await repo.recordIfNew(input({ kofiTransactionId: 'other', email: 'other@example.com' }));
-    // A claimed row is no longer offered.
-    const { tenantId } = await person('claimant');
-    await repo.recordIfNew(input({ kofiTransactionId: 'claimed', email: ADDRESS, receivedAt: NOW + 5 }));
-    expect(await repo.claim('claimed', tenantId, 1, NOW + 30)).not.toBeNull();
-
-    const rows = await repo.claimableForEmail('DONOR@example.com');
-    expect(rows.map((row) => row.kofiTransactionId)).toEqual(['earlier', 'later']);
-    expect(rows[0]).toMatchObject({ amount: '5.00', currency: 'USD', email: ADDRESS, receivedAt: NOW + 10 });
-  });
-
-  it('orders rows with the same instant by transaction id', async () => {
-    await repo.recordIfNew(input({ kofiTransactionId: 'b', receivedAt: NOW }));
-    await repo.recordIfNew(input({ kofiTransactionId: 'a', receivedAt: NOW }));
-    expect((await repo.claimableForEmail(ADDRESS)).map((row) => row.kofiTransactionId)).toEqual(['a', 'b']);
-  });
-
-  it('answers an empty list for an unknown address and for a null-address row', async () => {
-    await repo.recordIfNew(input({ email: null, outcome: 'no_email' }));
-    expect(await repo.claimableForEmail('nobody@example.com')).toEqual([]);
-    expect(await repo.claimableForEmail('')).toEqual([]);
-  });
-});
-
-describe('KofiDonationRepository.claim', () => {
-  it('claims a pending payment once: boost, one audit row and claimed columns', async () => {
-    const { accountId, tenantId } = await person();
-    await repo.recordIfNew(input());
-
-    const claimed = await repo.claim(TX, tenantId, accountId, NOW);
-    expect(claimed).toEqual({ amount: '5.00', boostUntil: NOW + BOOST_MS });
-    expect(await boostOf(tenantId)).toBe(NOW + BOOST_MS);
-
-    expect(await repo.byTransaction(TX)).toMatchObject({
-      outcome: 'pending',
-      claimedAt: NOW,
-      claimedTenantId: tenantId,
-    });
-    expect(await auditOf(tenantId)).toEqual([
-      {
-        tenantId,
-        actorKind: 'account',
-        actorId: String(accountId),
-        action: 'donation_received',
-        field: 'donation',
-        eventId: null,
-        amount: '5.00',
-        at: NOW,
-      },
-    ]);
-  });
-
-  it('stacks on a live boost: MAX(existing, now) + the duration, and starts from now when lapsed', async () => {
-    const { accountId, tenantId } = await person('a');
-    const live = NOW + 10 * DAY_MS;
-    await db.prepare('UPDATE tenants SET boost_until = ? WHERE id = ?').bind(live, tenantId).run();
-    await repo.recordIfNew(input());
-    expect(await repo.claim(TX, tenantId, accountId, NOW)).toEqual({
-      amount: '5.00',
-      boostUntil: live + BOOST_MS,
-    });
-
-    const second = await person('b');
-    await db.prepare('UPDATE tenants SET boost_until = ? WHERE id = ?').bind(1_000, second.tenantId).run();
-    await repo.recordIfNew(input({ kofiTransactionId: 'lapsed', email: 'other@example.com' }));
-    expect(await repo.claim('lapsed', second.tenantId, second.accountId, NOW)).toEqual({
-      amount: '5.00',
-      boostUntil: NOW + BOOST_MS,
-    });
-  });
-
-  it('returns null on a second claim and changes nothing', async () => {
-    const { accountId, tenantId } = await person();
-    await repo.recordIfNew(input());
-    const first = await repo.claim(TX, tenantId, accountId, NOW);
-    const later = NOW + 3 * DAY_MS;
-    expect(await repo.claim(TX, tenantId, accountId, later)).toBeNull();
-    expect(await boostOf(tenantId)).toBe(first?.boostUntil);
-    expect(await repo.byTransaction(TX)).toMatchObject({ claimedAt: NOW, claimedTenantId: tenantId });
-    expect(await auditOf(tenantId)).toHaveLength(1);
-  });
-
-  it('writes no boost and no audit for an unknown, ignored, no_email or already-claimed row', async () => {
-    const { accountId, tenantId } = await person();
-    await repo.recordIfNew(input({ kofiTransactionId: 'ign', outcome: 'ignored:type' }));
-    await repo.recordIfNew(input({ kofiTransactionId: 'nomail', outcome: 'no_email', email: 'x@example.com' }));
-
-    expect(await repo.claim('unknown', tenantId, accountId, NOW)).toBeNull();
-    expect(await repo.claim('ign', tenantId, accountId, NOW)).toBeNull();
-    expect(await repo.claim('nomail', tenantId, accountId, NOW)).toBeNull();
-    expect(await boostOf(tenantId)).toBeNull();
-    expect(await auditOf(tenantId)).toEqual([]);
-    expect((await repo.byTransaction('ign'))?.claimedAt).toBeNull();
-    expect((await repo.byTransaction('nomail'))?.claimedAt).toBeNull();
-
-    await repo.recordIfNew(input({ kofiTransactionId: 'claimed', email: 'c@example.com' }));
-    const other = await person('other');
-    expect(await repo.claim('claimed', tenantId, accountId, NOW)).not.toBeNull();
-    expect(await repo.claim('claimed', other.tenantId, other.accountId, NOW + 1)).toBeNull();
-    expect(await boostOf(other.tenantId)).toBeNull();
-    expect(await auditOf(other.tenantId)).toEqual([]);
-  });
-
-  it('lets two racing claims produce exactly one boost and one audit row', async () => {
-    const { accountId, tenantId } = await person();
-    await repo.recordIfNew(input());
-    const results = await Promise.all([
-      repo.claim(TX, tenantId, accountId, NOW),
-      repo.claim(TX, tenantId, accountId, NOW),
-    ]);
-    expect(results.filter((result) => result !== null)).toHaveLength(1);
-    expect(await boostOf(tenantId)).toBe(NOW + BOOST_MS);
-    expect(await auditOf(tenantId)).toHaveLength(1);
-  });
-});
-
 describe('KofiDonationRepository.claimEmail and settlement', () => {
   it('grants the first claim, increments the attempt and records the claim instant', async () => {
     await repo.recordIfNew(input());
@@ -363,8 +229,11 @@ describe('KofiDonationRepository.claimEmail and settlement', () => {
     await repo.recordIfNew(input({ kofiTransactionId: 'ign', outcome: 'ignored:type' }));
     await repo.recordIfNew(input({ kofiTransactionId: 'nomail', outcome: 'no_email' }));
     await repo.recordIfNew(input({ kofiTransactionId: 'claimed' }));
-    const { accountId, tenantId } = await person();
-    expect(await repo.claim('claimed', tenantId, accountId, NOW)).not.toBeNull();
+    const { tenantId } = await person();
+    await db
+      .prepare('UPDATE kofi_donations SET claimed_at = ?, claimed_tenant_id = ? WHERE kofi_transaction_id = ?')
+      .bind(NOW, tenantId, 'claimed')
+      .run();
 
     for (const target of ['unknown', 'ign', 'nomail', 'claimed']) {
       expect(await repo.claimEmail(target, NOW), target).toEqual({ outcome: 'not_claimable', attempt: null });

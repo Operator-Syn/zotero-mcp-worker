@@ -44,8 +44,6 @@ function script(...answers: ((url: URL) => Response)[]) {
   const calls: URL[] = [];
   const stub = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
-    // The Ko-fi claim panel asks on mount (#288); it is not part of the statement sequence.
-    if (url.pathname === '/connect/donate/claim') return Response.json({ claimed: [], boostUntil: null });
     calls.push(url);
     const answer = answers[Math.min(calls.length - 1, answers.length - 1)];
     if (answer === undefined) throw new Error('no answer scripted');

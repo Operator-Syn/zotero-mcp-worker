@@ -604,7 +604,7 @@ export const SQL = {
   `,
   /**
    * `recordBoost`, only while a donation code is still spendable (issue #154), including a code linked to a
-   * Ko-fi payment whose payment must still be claimable: `?1` tenant, `?2` now, `?3` the duration, `?4` the
+   * Ko-fi payment whose payment must still be pending and unclaimed: `?1` tenant, `?2` now, `?3` the duration, `?4` the
    * code's hash. The arithmetic is `BOOST_EXTENSION`, the same text `recordBoost` uses, so there is one
    * formula and one duration. The condition is what keeps a spent or unknown code, or a linked code whose
    * Ko-fi payment was already claimed, from extending a boost when this rides in a batch with the spend;
@@ -627,20 +627,6 @@ export const SQL = {
             )
           )
       )
-    RETURNING boost_until
-  `,
-  /**
-   * `recordBoost`, only while a Ko-fi payment is still claimable (issue #288): `?1` tenant, `?2` now,
-   * `?3` the duration, `?4` the payment's transaction id. The arithmetic is `BOOST_EXTENSION`, the same
-   * text `recordBoost` uses, so there is one formula and one duration. The condition is what keeps a
-   * claimed or non-`pending` payment from extending a boost when this rides in a batch with the claim; it
-   * must run BEFORE the statement that claims the payment (see `KofiDonationRepository.claim`).
-   */
-  recordBoostForKofiClaim: `
-    UPDATE tenants
-    SET boost_until = ${BOOST_EXTENSION}
-    WHERE id = ?1
-      AND EXISTS (SELECT 1 FROM kofi_donations WHERE kofi_transaction_id = ?4 AND outcome = 'pending' AND claimed_at IS NULL)
     RETURNING boost_until
   `,
   incrementUsage: `
@@ -878,18 +864,6 @@ export class TenantsRepository {
     return this.db
       .prepare(SQL.recordBoostForCode)
       .bind(tenantId, now.getTime(), BOOST_DURATION_MS, codeHash, 'pending');
-  }
-
-  /**
-   * The boost statement for a claimed Ko-fi payment, unrun, for `KofiDonationRepository.claim`'s batch.
-   * Same arithmetic as `recordBoost`, applied only while the payment is still `pending` and unclaimed; it
-   * answers its new `boost_until` through `RETURNING` and nothing at all when the payment was not
-   * claimable.
-   */
-  boostForKofiClaimStatement(tenantId: string, now: Date, kofiTransactionId: string): D1PreparedStatement {
-    return this.db
-      .prepare(SQL.recordBoostForKofiClaim)
-      .bind(tenantId, now.getTime(), BOOST_DURATION_MS, kofiTransactionId);
   }
 
   async recordBoost(tenantId: string, now: Date): Promise<number> {

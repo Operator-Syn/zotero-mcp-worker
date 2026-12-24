@@ -84,10 +84,10 @@ const SECTIONS: readonly LegalSectionSpec[] = [
         <Item title="A record of what happened to your connection">
           For each connection we keep a short log of the changes made to it: that a key was connected or disconnected,
           which account did it and when, including whether a donation was received or refunded. A donation record keeps
-          its amount and when it arrived, was spent or was claimed, PayPal&apos;s event identifier when PayPal handled
-          the payment, and the account that spent a redeem code or claimed a Ko-fi donation. It names the kind of change
-          and never what was in your library, so no title, note, search or file is ever written into it. It is kept
-          after you disconnect, and we delete it when you ask us to delete your account record.
+          its amount and when it arrived, was spent or was linked, PayPal&apos;s event identifier when PayPal handled
+          the payment, and the account that spent a redeem code. It names the kind of change and never what was in your
+          library, so no title, note, search or file is ever written into it. It is kept after you disconnect, and we
+          delete it when you ask us to delete your account record.
         </Item>
         <Item title="Donations and redeem codes">
           A donation paid through PayPal or Ko-fi is recorded with its amount, its currency and when it arrived. A
@@ -96,11 +96,11 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           code keeps a one-way hash of the code, its amount, when it was issued and, once it is spent, when and which
           connection spent it; the code itself is not kept. A donation made through Ko-fi keeps the payment&apos;s own
           reference, its amount and currency, when it arrived and what we did with it, with the supporter&apos;s display
-          name and, if they chose to share it, their email address, so the donation can be linked to your account when
-          you sign in with that address or enter it on the dashboard; once it is linked, we also keep when it was linked
-          and which connection it added the time to. Donation records are kept after you disconnect, and we delete what
-          names you when you ask us to delete your account record, or when you write to us about a Ko-fi payment made
-          without an account.
+          name and, if they chose to share it, their email address, so we can send the redeem code by email; entering
+          that code on the dashboard links the donation to your account. Once it is linked, we also keep when it was
+          linked and which connection it added the time to. Donation records are kept after you disconnect, and we
+          delete what names you when you ask us to delete your account record, or when you write to us about a Ko-fi
+          payment made without an account.
         </Item>
         <Item title="Your assistant and what you let it do">
           So that we recognise your assistant when it returns, we keep what it told us about itself: its name, its

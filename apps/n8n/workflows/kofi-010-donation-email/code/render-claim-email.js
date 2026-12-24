@@ -33,14 +33,10 @@ const paragraphs = [
   `Your donation of $${amount} is ready to claim.`,
 ];
 if (code !== null) {
-  paragraphs.push(
-    `Enter the code below on the payments page at ${dashboardUrl} to claim your boost.`,
-    'If you gave with a different address, or lose the code, you can still sign in there with the email you used on Ko-fi and claim it.',
-  );
+  paragraphs.push(`Enter the code below on the payments page at ${dashboardUrl} to claim your boost.`);
 } else {
   paragraphs.push(
-    `Sign in at ${dashboardUrl} with the email you used on Ko-fi, and your donor boost is added when the page opens.`,
-    'If you gave with a different address, enter it in the Ko-fi email field on that page.',
+    'Your donation is recorded, but we could not include its code in this message. Reply to this email and we will send the code.',
   );
 }
 paragraphs.push(
