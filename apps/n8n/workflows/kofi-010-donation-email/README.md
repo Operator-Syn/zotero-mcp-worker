@@ -22,7 +22,7 @@ key (`KOFI_CODE_KEY`), mints nothing to the webhook caller and stores only the c
 workflow fetches the formatted code once with a bearer token and puts it in the email.
 
 It is not a second source of truth. The Worker still verifies Ko-fi's `verification_token`, classifies
-the payment (type, USD, the $1.25 floor, a usable email), and is the mutex on `kofi_transaction_id`.
+the payment (type, USD, the $1.00 Ko-fi floor, a usable email), and is the mutex on `kofi_transaction_id`.
 The workflow only reads the Worker's answers and asks the Worker's email state endpoints for
 permission to send:
 

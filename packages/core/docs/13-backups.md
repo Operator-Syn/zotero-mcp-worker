@@ -10,10 +10,32 @@ Until issue #29 nothing backed up the D1 database `zotero-mcp-tenants`, which `a
 - `accounts`, including the sign-in email;
 - `tenants`, their status and boost state;
 - `zotero_credentials`: the AES-GCM `ciphertext`, `iv` and `key_version`, plus the Zotero user id. Never a plaintext key; the schema has nowhere to put one;
-- usage counters, audit events and donation events;
+- usage counters and audit events;
+- `donation_invoices`, `donation_codes` (with `redeemed_at` and `redeemed_tenant_id`) and
+  `donation_events`, plus every tenant's `boost_until`;
 - `d1_migrations`, the applied migrations.
 
 Treat a dump as personal data: it holds email addresses and encrypted credentials. **It exists in exactly two places: the private R2 bucket, and the ephemeral runner that made it.** The runner deletes it at the end of the job. There is deliberately no GitHub artifact: this repository is public, and an artifact on a public repository is a file any GitHub account can fetch, which would publish a customer's email and their ciphertext to the world. R2 needs a token holding Workers R2 Storage Write; nobody else can read it. If the repository is ever made private, bringing the artifact back is a reasonable way to add a second provider — until then it is a leak, not a backup.
+
+## Donations, disconnects and restores
+
+Money rows outlive the credential they happened to be about, in the database and in a backup.
+
+- **A disconnect deletes no money.** `POST /connect/disconnect` removes the credential, the cached
+  copies, the tenant's access tokens and its download links. It leaves `donation_invoices`,
+  `donation_events`, `donation_codes` and `tenants.boost_until` untouched; `tests/connect.test.ts` holds
+  the three rows the issue names, and `apps/mcp/docs/12-donations.md` owns the statement's side.
+- **A restore returns those rows as dumped.** They are copied from the dump like every other row, to
+  the state they had at the dump instant: a payment recorded, a code redeemed or a boost granted after
+  the dump is not in it, and a row written before it comes back even if the customer disconnected in
+  between. (The dump's credential row comes back the same way; the keyring rule below still decides
+  whether it can be opened.)
+- **A restore never recreates a boost that was never granted.** `tenants.boost_until` is restored from
+  the stored value and nothing recomputes it from `donation_invoices` or `donation_events`. A restore
+  runs no webhook, no sweep and no grant: a paid invoice whose grant never arrived (the missing-boost
+  case `apps/mcp/scripts/reconcile-donations.mjs` reports) still has no boost afterwards, and a tenant
+  that never paid still has `boost_until` NULL. Conversely, a boost granted before the dump returns
+  exactly as stored.
 
 ## What a dump does not contain
 

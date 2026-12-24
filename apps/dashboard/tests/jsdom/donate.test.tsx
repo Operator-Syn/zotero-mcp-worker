@@ -15,6 +15,7 @@ import {
   DONATION_BOOST_DAYS,
   DONATION_MAX_AMOUNT,
   DONATION_MIN_AMOUNT,
+  KOFI_DONATION_MIN_AMOUNT,
   KOFI_PAGE_URL,
 } from '~/lib/donations';
 import { mcpEndpoint, PRODUCTION_ORIGINS, signInUrl } from '~/lib/origins';
@@ -521,10 +522,13 @@ describe('the mirrored bounds', () => {
   it('are the amounts `packages/core/src/donations.ts` enforces, not literals of this app', () => {
     const source = coreSource('donations.ts');
     const min = /export const DONATION_MIN_AMOUNT = '([^']+)'/.exec(source)?.[1];
+    const kofiMin = /export const KOFI_DONATION_MIN_AMOUNT = '([^']+)'/.exec(source)?.[1];
     const max = /export const DONATION_MAX_AMOUNT = '([^']+)'/.exec(source)?.[1];
     expect(min).toBeTruthy();
+    expect(kofiMin).toBeTruthy();
     expect(max).toBeTruthy();
     expect(DONATION_MIN_AMOUNT).toBe(min);
+    expect(KOFI_DONATION_MIN_AMOUNT).toBe(kofiMin);
     expect(DONATION_MAX_AMOUNT).toBe(max);
   });
 
@@ -807,6 +811,17 @@ describe('the choice of PayPal or Ko-fi (issue #309)', () => {
     // Never a promise that an amount carries across.
     const text = document.body.textContent ?? '';
     expect(text).not.toMatch(/prefill|pre-fill|we will fill|filled in for you/i);
+  });
+
+  it('states the Ko-fi minimum of $1.00 from the mirrored constant, not PayPal’s $1.25', async () => {
+    mount();
+    await userEvent.click(screen.getByRole('radio', { name: 'Ko-fi' }));
+    const sentence = screen.getByText(/Ko-fi’s own page sets the amount/).textContent ?? '';
+    expect(sentence).toContain(`at least $${KOFI_DONATION_MIN_AMOUNT} in US dollars`);
+    expect(sentence).not.toContain(`at least $${DONATION_MIN_AMOUNT} in US dollars`);
+    const component = read('src/components/DonateControl.tsx');
+    expect(component).toMatch(/at least \$\s*\{KOFI_DONATION_MIN_AMOUNT\} in US dollars/);
+    expect(component).not.toMatch(/at least \$\s*\{DONATION_MIN_AMOUNT\} in US dollars/);
   });
 
   it('opens exactly the Ko-fi constant in a new tab with noopener and noreferrer, bare of any amount', async () => {

@@ -33,7 +33,7 @@ Only a payment that is all of these:
 
 - `type === 'Donation'`. A membership, a commission and a shop order are not donations.
 - `currency === DONATION_CURRENCY` (`USD`), exactly.
-- An `amount` that `donationAmountAccepted` passes: a plain decimal at or above `DONATION_MIN_AMOUNT` and at or below `DONATION_MAX_AMOUNT`, compared as integers. **A payment over the ceiling is ignored the same as one under the floor**, because a payment's value is the same constant for every amount and a donation that large is a conversation for the operator, not a Worker.
+- An `amount` that `donationAmountAccepted` passes against Ko-fi's own floor `KOFI_DONATION_MIN_AMOUNT` (`1.00`): a plain decimal at or above that floor and at or below `DONATION_MAX_AMOUNT` (`500.00`), compared as integers. PayPal's `DONATION_MIN_AMOUNT` (`1.25`) is not the Ko-fi floor. **A payment over the ceiling is ignored the same as one under the floor**, because a payment's value is the same constant for every amount and a donation that large is a conversation for the operator, not a Worker.
 
 Anything else is recorded and answers `200`; Ko-fi must not retry it.
 
@@ -47,7 +47,7 @@ Every delivery that passes the token leaves one `kofi_donations` row, keyed on `
 | ------------------ | ------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
 | `ignored:type`     | Not a `Donation`                                                                                              | `200`  | no         |
 | `ignored:currency` | Not `USD`                                                                                                     | `200`  | no         |
-| `ignored:amount`   | Not a plain decimal inside the donation range                                                                 | `200`  | no         |
+| `ignored:amount`   | Not a plain decimal inside the Ko-fi donation range ($1.00 to $500.00)                                        | `200`  | no         |
 | `no_email`         | A qualifying donation with no usable address Ko-fi shared; the operator settles it by hand                    | `200`  | no         |
 | `pending`          | A qualifying donation with a usable address, awaiting redemption of its derived code by the signed-in account | `200`  | yes        |
 
