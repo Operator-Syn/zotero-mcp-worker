@@ -261,7 +261,10 @@ describe('the Ko-fi webhook: what it refuses', () => {
 describe('the Ko-fi webhook: a recording, not a mint', () => {
   it('records a qualifying donation as pending and mints, mails and fetches nothing', async () => {
     const response = await deliver();
-    expect(await answer(response)).toEqual({ status: 200, body: { received: true } });
+    expect(await answer(response)).toEqual({
+      status: 200,
+      body: { received: true, outcome: 'pending', created: true },
+    });
 
     expect(await kofiRows()).toEqual([
       {
@@ -291,7 +294,7 @@ describe('the Ko-fi webhook: a recording, not a mint', () => {
     for (let replay = 0; replay < 3; replay += 1) {
       expect(
         await answer(await deliver(payload({ message_id: `redelivery-${replay}`, email: 'other@example.com' }))),
-      ).toEqual({ status: 200, body: { received: true } });
+      ).toEqual({ status: 200, body: { received: true, outcome: 'pending', created: false } });
     }
     expect(await kofiRows()).toHaveLength(1);
     expect((await kofiRows())[0]).toMatchObject({
@@ -302,6 +305,21 @@ describe('the Ko-fi webhook: a recording, not a mint', () => {
     expect(await count('donation_codes')).toBe(0);
     expect(await count('email_log')).toBe(0);
     expect(fetched).toEqual([]);
+  });
+
+  it('answers a replay with the stored outcome even when its own fields classify differently', async () => {
+    const first = await deliver(payload({ email: undefined }));
+    expect(await answer(first)).toEqual({
+      status: 200,
+      body: { received: true, outcome: 'no_email', created: true },
+    });
+    const retry = await deliver(payload({ email: 'late@example.com' }));
+    expect(await answer(retry)).toEqual({
+      status: 200,
+      body: { received: true, outcome: 'no_email', created: false },
+    });
+    expect(await count('kofi_donations')).toBe(1);
+    expect(await kofiRows()).toMatchObject([{ outcome: 'no_email', email: null }]);
   });
 
   it('is reachable with no session, no bearer and no Origin, and calls no upstream', async () => {
@@ -349,7 +367,10 @@ describe('the Ko-fi webhook: what is not a donation', () => {
 
   for (const [name, overrides, outcome] of cases) {
     it(`records ${name} as ${outcome}, keeping no email or name`, async () => {
-      expect(await answer(await deliver(payload(overrides)))).toEqual({ status: 200, body: { received: true } });
+      expect(await answer(await deliver(payload(overrides)))).toEqual({
+        status: 200,
+        body: { received: true, outcome, created: true },
+      });
       const rows = await kofiRows();
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({
@@ -382,7 +403,10 @@ describe('the Ko-fi webhook: a qualifying donation with an unusable email', () =
     ['not a string', 42],
   ] as const) {
     it(`records no_email when the email is ${name}`, async () => {
-      expect(await answer(await deliver(payload({ email })))).toEqual({ status: 200, body: { received: true } });
+      expect(await answer(await deliver(payload({ email })))).toEqual({
+        status: 200,
+        body: { received: true, outcome: 'no_email', created: true },
+      });
       expect(await kofiRows()).toMatchObject([
         {
           outcome: 'no_email',
