@@ -4,11 +4,20 @@ The dashboard is Eisora's user-facing app. Today it is one page, **Connect**, at
 
 ## The three states
 
-| State           | How the page knows                 | What it shows                                                                                                               |
-| --------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Not signed in   | `GET /connect/state` answers `401` | One sentence and "Sign in with Google", a link to the authorization Worker                                                  |
-| Signed in, none | `200` with `connected: false`      | A password field for the key, where to create one, "read-only is enough", "stored encrypted", and a submit button           |
-| Connected       | `200` with `connected: true`       | What Zotero says the key may do, the libraries it reaches, today's usage, and "Disconnect Zotero key" behind a confirmation |
+| State            | How the page knows                 | What it shows                                                                                                               |
+| ---------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Not signed in    | `GET /connect/state` answers `401` | One sentence and "Sign in with Google", a link to the authorization Worker                                                  |
+| Signed in, none  | `200` with `connected: false`      | A password field for the key, where to create one, "read-only is enough", "stored encrypted", and a submit button           |
+| Connected        | `200` with `connected: true`       | What Zotero says the key may do, the libraries it reaches, today's usage, and "Disconnect Zotero key" behind a confirmation |
+| Pending deletion | `200` with `pendingDeletion: true` | The deletion date, "Cancel deletion", "Sign out" and the Colophon; every connected control is hidden                        |
+
+A signed-out or signed-in page also carries **Delete account** (`AccountDeletion.tsx`) behind an explicit
+confirmation that explains the immediate sign-out of every device and agent, the 7-day purge, what is kept
+anonymised and how a Google sign-in during the grace period cancels the deletion. **Cancel deletion** on the pending
+notice calls `DELETE /connect/account/deletion` and reloads the normal state. The pending notice and the Delete
+account control/Cancel flow carry classes in `src/styles/app.css` for the dashboard's motion idiom, gated by
+`prefers-reduced-motion` and the footer `MotionToggle`, with no inline style and no extra three.js scene; the page
+without script stays complete (`apps/mcp/docs/18-account-deletion.md`).
 
 When a key is stored and the server can read it, the connected view also shows **today's allowance**: what has been spent, of what limit ("3,140 of 10,000 today"), a progress bar, and a countdown ("resets in 6h 12m", "resets in 40s", then "resets at <time>" once the instant has passed). It asks `GET /connect/usage` every five seconds and when the window regains focus (TanStack Query, `queryKey: ['usage']`), and the countdown is local arithmetic on `resetAt`, one tick a second, with no request. The bar is a native `<progress>` element, which the CSP allows because it needs no inline `style`. The figures are read-equivalents: a call counts as 1 and a page render as 20, which the page says in a sentence. A refusal or a failure is shown in the server's words, or as "the request did not complete"; there is no zero-state guess. Reading the meter charges nothing (`apps/mcp/docs/11-usage-display.md`).
 
