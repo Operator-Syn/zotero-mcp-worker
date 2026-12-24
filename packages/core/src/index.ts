@@ -16,6 +16,7 @@ export * from './crypto';
 export * from './dashboard';
 export * from './donation-codes';
 export * from './donations';
+export * from './email-consent';
 export * from './email-log';
 export * from './filelinks';
 export * from './kofi-donations';
