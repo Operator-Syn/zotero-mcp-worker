@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when a workflow directory is missing something it needs to be deployable by someone else.
 
-Five rules, each learned from a real mistake in this repository:
+Seven rules, each learned from a real mistake in this repository:
 
 1. **Every workflow directory has a README.md.** A workflow is a service; a bare `workflow.json`
    with an encrypted credential requirement and no document is not deployable by anyone but its
@@ -32,6 +32,15 @@ Five rules, each learned from a real mistake in this repository:
    `from_name` or a bare `code` (log `codeStatus`/`codeError` instead). The stack pins the same
    save settings off in `compose.yaml` via `check-instance-env.py`.
 
+6. **Delivery state lives outside n8n.** A workflow must not use `getWorkflowStaticData` or carry
+   `staticData`: the claim email's state is the Worker's `kofi_donations` row (migration 0026), so
+   a replay or a second worker cannot disagree about whether the mail went.
+
+7. **A Gmail workflow claims and settles through the Worker.** A workflow with a Gmail node must
+   reference `KOFI_010_EMAIL_CLAIM_URL`, `KOFI_010_EMAIL_SENT_URL` and `KOFI_010_EMAIL_FAILED_URL`
+   (and `.env.example` must define every `$env.NAME` the workflow reads), so a retry cannot
+   duplicate or lose the mail.
+
    ./scripts/check-workflow-layout.py
 Exit 0 when every workflow directory is complete, 1 otherwise.
 """
@@ -41,10 +50,20 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflow_files import load_expanded  # noqa: E402
+
 ENV_USAGE = re.compile(r"\$env\b")
+ENV_NAME = re.compile(r"\$env\.([A-Z0-9_]+)")
 # A workflow Log node's query parameters must never read the Ko-fi verification token, the donor
 # name, or the redeem code (codeStatus/codeError are fine: the \b keeps them out).
 SECRET_IN_LOG = re.compile(r"verification_token|\bfrom_name\b|\bcode\b")
+# The claim email's durable state lives on the Worker (issue #310), never in n8n static data.
+EMAIL_STATE_ENV = (
+    "KOFI_010_EMAIL_CLAIM_URL",
+    "KOFI_010_EMAIL_SENT_URL",
+    "KOFI_010_EMAIL_FAILED_URL",
+)
 
 
 def check_dir(path: Path):
@@ -66,11 +85,25 @@ def check_dir(path: Path):
     else:
         readme_text = readme.read_text()
 
-    if ENV_USAGE.search(wf_path.read_text()) and not (path / ".env.example").exists():
+    # The manifest holds @file: markers; read the rendered workflow so rules see the Code-node
+    # bodies and SQL the way n8n receives them.
+    expanded = load_expanded(wf_path)
+    expanded_text = json.dumps(expanded)
+    env_names = sorted(set(ENV_NAME.findall(expanded_text)))
+
+    if ENV_USAGE.search(expanded_text) and not (path / ".env.example").exists():
         problems.append(
             "reads environment variables but has no .env.example — a fresh host cannot discover "
             "the required settings"
         )
+    elif env_names and (path / ".env.example").exists():
+        example_text = (path / ".env.example").read_text()
+        for name in env_names:
+            if not re.search(rf"^{re.escape(name)}=", example_text, re.M):
+                problems.append(
+                    f"reads $env.{name} but .env.example does not define it — a fresh host cannot "
+                    f"discover the setting"
+                )
 
     # Credential declarations must be named somewhere a human reads. What matters is the
     # credential's *name* — the string someone has to type when creating it — not the node's
@@ -151,6 +184,25 @@ def check_dir(path: Path):
                 f"workflow_log must never carry the token, donor name or redeem code; log "
                 f"codeStatus/codeError instead"
             )
+
+    # Rule 6: delivery state lives outside n8n. Static data would survive executions and make the
+    # workflow stateful (and invisible to the Worker's mutex); the claim email's state is the
+    # Worker's kofi_donations row (issue #310).
+    if "getWorkflowStaticData" in expanded_text or wf.get("staticData") not in (None, {}, []):
+        problems.append(
+            "workflow uses n8n static data — delivery state must live outside n8n (the Worker's "
+            "kofi_donations row), so a replay or a second worker cannot disagree about it"
+        )
+
+    # Rule 7: a workflow that sends Gmail must claim and settle the send through the Worker's
+    # durable state, or a Ko-fi replay can duplicate or lose the mail.
+    if any(node.get("type") == "n8n-nodes-base.gmail" for node in nodes):
+        for name in EMAIL_STATE_ENV:
+            if name not in expanded_text:
+                problems.append(
+                    f"sends Gmail but never calls the Worker's email state endpoint ({name}) — "
+                    f"claim before sending and settle after, or a retry can duplicate or lose the mail"
+                )
     return problems
 
 
