@@ -12,7 +12,7 @@ Eisora is the product; `zotero-mcp-worker` is this repository. A remote MCP serv
 | `apps/landing`      | `@zmcp/landing`   | The public landing page, built and deployed by `.github/workflows/landing.yml`                 |
 | `packages/core`     | `@zmcp/core`      | Request-time logic both Workers need: crypto, tenancy, mail, D1 migrations                     |
 | `packages/mcp-core` | `@zmcp/mcp-core`  | The MCP core: protocol, the 20 tools, the Zotero client, reach, retention; no business code    |
-| `apps/selfhost`     | `@zmcp/selfhost`  | The single-user self-hosted MCP server on Bun: one bearer token (or an opt-in Google sign-in), one Zotero key; no Cloudflare |
+| `apps/selfhost`     | `@zmcp/selfhost`  | The single-user self-hosted MCP server on Bun: a bearer token or Google sign-in; no Cloudflare |
 
 `apps/selfhost` is a bun workspace that is not a Worker: it runs on Bun and imports only `@zmcp/mcp-core` and, from one file, the OAuth library `apps/auth` also uses (run with a stand-in module and a file-backed store), so it starts with no Cloudflare account, service, D1 or tenant code; no workflow deploys it, and its images and compose file are a separate change. `apps/render` and `apps/n8n` are the two apps that are neither bun workspaces nor Workers. `apps/render` is a Python service in a container that renders PDF pages to PNG, because Workers cannot run poppler; `apps/n8n` is the dedicated n8n stack that receives Ko-fi's webhook and emails the donor a claim notice through Gmail. Each carries its own [`AGENTS.md`](apps/render/AGENTS.md) like every other app, has no `package.json`, and is deployed to a host by hand rather than published from CI — see [`apps/render/README.md`](apps/render/README.md) and [`apps/n8n/README.md`](apps/n8n/README.md). `apps/n8n` adds `check:n8n` to `bun run check` for its workflow checks; `apps/render` is covered only by the map and link checks.
 
@@ -52,7 +52,7 @@ Run from the repository root.
 | `bun run check`                 | typecheck + lint + tests + the onboarding map, migration and link checks                                                                  |
 | `bun run verify`                | End-to-end MCP checks against a live endpoint (a local `TENANCY_MODE=off` run: the production host no longer accepts the shared token)    |
 | `bun run verify:write`          | Create/update/trash/restore/delete round trip; opt-in, one library at a time                                                              |
-| `bun run selfhost`              | Start the self-hosted server (needs `ZOTERO_API_KEY` and `MCP_AUTH_TOKEN` or the Google sign-in settings); see `apps/selfhost/README.md`                                 |
+| `bun run selfhost`              | Start the self-hosted server (needs `ZOTERO_API_KEY` and `MCP_AUTH_TOKEN` or the Google sign-in settings); see `apps/selfhost/README.md`  |
 | `bun run deploy`                | Publish the MCP Worker to Cloudflare; CI runs this on `main`, so do not run it by hand                                                    |
 | `bun run scripts/backup-d1.mjs` | Back up the production D1 database to a verified dump plus a Time Travel bookmark (nightly in CI); see `packages/core/docs/13-backups.md` |
 
