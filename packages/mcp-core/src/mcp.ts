@@ -315,12 +315,20 @@ function validateModernHeaders(request: Request, message: JsonRpcRequest): Outco
   return null;
 }
 
-/** POST /mcp */
+/**
+ * POST /mcp
+ *
+ * `renewLease` is a host's optional keepalive for the render admission a
+ * request holds: the loop calls it before each tool entry, so a batch of
+ * sequential renders that each take up to the renderer's bound keeps its lease
+ * alive past the TTL. It must not throw; the host's alarm is the backstop.
+ */
 export async function handleMcpPost(
   request: Request,
   env: McpCoreEnv,
   access?: ZoteroAccess,
   host?: McpHost,
+  renewLease?: () => Promise<void>,
 ): Promise<Response> {
   let body: unknown;
   try {
@@ -397,6 +405,10 @@ export async function handleMcpPost(
 
   const outcomes: Outcome[] = [];
   for (const message of messages) {
+    // A request that holds a render admission refreshes it before every tool
+    // entry: the entries run in sequence and one long render must not let the
+    // lease expire between this entry and the next.
+    if (message.method === 'tools/call' && renewLease !== undefined) await renewLease();
     outcomes.push(await dispatch(message, env, request.signal, modern, access, host));
   }
 
