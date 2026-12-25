@@ -49,25 +49,25 @@ OAUTH_ALLOWED_EMAILS=you@example.com         # required: exactly who may sign in
 
 ## Configuration
 
-| Variable                                                    | Required | Default       | Meaning                                                                                              |
-| ----------------------------------------------------------- | -------- | ------------- | ---------------------------------------------------------------------------------------------------- |
-| `MCP_AUTH_TOKEN`                                            | `bearer`, `both` |       | The bearer token. At least 32 characters, not a placeholder, different from the Zotero key. Not read when `MCP_AUTH_MODE=oauth`. |
-| `ZOTERO_API_KEY`                                            | yes      |               | Your Zotero Web API key.                                                                             |
-| `MCP_AUTH_MODE`                                             | no       | `bearer`      | `bearer`, `oauth` (Google sign-in only) or `both`. Any sign-in variable below is refused in `bearer`. |
-| `PUBLIC_BASE_URL`                                           | `oauth`, `both` |        | The public `https` origin, no path (`http` only for localhost). Its host is allowed as a `Host`.     |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`                  | `oauth`, `both` |        | Your own Google OAuth client. The secret is never logged.                                            |
-| `OAUTH_ALLOWED_EMAILS`                                      | `oauth`, `both` |        | Exact Google addresses that may sign in, at most 50. Empty or missing refuses to start.              |
-| `OAUTH_REDIRECT_HOSTS`                                      | no       | unset         | More `https` hosts a connector may be sent back to, besides `claude.ai` and `chatgpt.com`.           |
-| `OAUTH_STATE_DIR`                                           | no       | `<STORE_DIR>/oauth` | Registered apps, hashes of tokens and pinned account ids. Keep it on a volume.                 |
-| `ZOTERO_WRITE_ENABLED`                                      | no       | `false`       | Exactly `true` turns the eight write tools on. Anything but `true` or `false` is refused at start.   |
-| `BIND_ADDRESS`                                              | no       | `127.0.0.1`   | Address to listen on. A container sets `0.0.0.0`.                                                    |
-| `PORT`                                                      | no       | `8765`        | Port to listen on.                                                                                   |
-| `ALLOWED_HOSTS`                                             | no       | loopback only | Extra host names the server answers to (comma separated): a reverse proxy's name, a compose service. |
-| `STORE_DIR`                                                 | no       | `./data`      | Where PDF copies live.                                                                               |
-| `MAX_BODY_BYTES`                                            | no       | `1048576`     | Largest request body; a bigger one is `413`.                                                         |
-| `RENDER_URL`, `RENDER_TOKEN`                                | no       | unset         | The page renderer, [`apps/render`](../render/README.md). Both or neither.                            |
-| `ZOTERO_LIBRARY_TYPE`, `ZOTERO_LIBRARY_ID`                  | no       | account's own | Default library for calls that name none.                                                            |
-| `ZOTERO_USER_ID`, `ZOTERO_MAX_CONCURRENCY`, `DEFAULT_STYLE` | no       | core default  | Passed to the core unchanged.                                                                        |
+| Variable                                                    | Required         | Default             | Meaning                                                                                                                          |
+| ----------------------------------------------------------- | ---------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_AUTH_TOKEN`                                            | `bearer`, `both` |                     | The bearer token. At least 32 characters, not a placeholder, different from the Zotero key. Not read when `MCP_AUTH_MODE=oauth`. |
+| `ZOTERO_API_KEY`                                            | yes              |                     | Your Zotero Web API key.                                                                                                         |
+| `MCP_AUTH_MODE`                                             | no               | `bearer`            | `bearer`, `oauth` (Google sign-in only) or `both`. Any sign-in variable below is refused in `bearer`.                            |
+| `PUBLIC_BASE_URL`                                           | `oauth`, `both`  |                     | The public `https` origin, no path (`http` only for localhost). Its host is allowed as a `Host`.                                 |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`                  | `oauth`, `both`  |                     | Your own Google OAuth client. The secret is never logged.                                                                        |
+| `OAUTH_ALLOWED_EMAILS`                                      | `oauth`, `both`  |                     | Exact Google addresses that may sign in, at most 50. Empty or missing refuses to start.                                          |
+| `OAUTH_REDIRECT_HOSTS`                                      | no               | unset               | More `https` hosts a connector may be sent back to, besides `claude.ai` and `chatgpt.com`.                                       |
+| `OAUTH_STATE_DIR`                                           | no               | `<STORE_DIR>/oauth` | Registered apps, hashes of tokens and pinned account ids. Keep it on a volume.                                                   |
+| `ZOTERO_WRITE_ENABLED`                                      | no               | `false`             | Exactly `true` turns the eight write tools on. Anything but `true` or `false` is refused at start.                               |
+| `BIND_ADDRESS`                                              | no               | `127.0.0.1`         | Address to listen on. A container sets `0.0.0.0`.                                                                                |
+| `PORT`                                                      | no               | `8765`              | Port to listen on.                                                                                                               |
+| `ALLOWED_HOSTS`                                             | no               | loopback only       | Extra host names the server answers to (comma separated): a reverse proxy's name, a compose service.                             |
+| `STORE_DIR`                                                 | no               | `./data`            | Where PDF copies live.                                                                                                           |
+| `MAX_BODY_BYTES`                                            | no               | `1048576`           | Largest request body; a bigger one is `413`.                                                                                     |
+| `RENDER_URL`, `RENDER_TOKEN`                                | no               | unset               | The page renderer, [`apps/render`](../render/README.md). Both or neither.                                                        |
+| `ZOTERO_LIBRARY_TYPE`, `ZOTERO_LIBRARY_ID`                  | no               | account's own       | Default library for calls that name none.                                                                                        |
+| `ZOTERO_USER_ID`, `ZOTERO_MAX_CONCURRENCY`, `DEFAULT_STYLE` | no               | core default        | Passed to the core unchanged.                                                                                                    |
 
 [docs/configuration/01-environment.md](docs/configuration/01-environment.md) has the rules behind each.
 
