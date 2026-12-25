@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one workflow_log retention prune on the host, by hand or from a timer. The armed
 # kofi-100-workflow-log-prune workflow runs the same delete daily. The SQL, window default and
-# greatest(..., 1) guard live in one place: infra/postgres/01-workflow-log.sql's prune_log_rows().
+# greatest(..., 7) guard live in one place: infra/postgres/01-workflow-log.sql's prune_log_rows().
 #
 #   ./scripts/prune-workflow-log.sh               # rows older than KOFI_100_RETENTION_DAYS (default 90)
 #   ./scripts/prune-workflow-log.sh 30            # rows older than 30 days
