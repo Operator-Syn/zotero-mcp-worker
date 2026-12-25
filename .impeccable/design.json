@@ -1,0 +1,387 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-25T02:31:08Z",
+  "title": "Design System: Eisora",
+  "extensions": {
+    "colorMeta": {
+      "desk": {
+        "role": "neutral",
+        "displayName": "Desk",
+        "canonical": "#d8d1bd"
+      },
+      "desk-deep": {
+        "role": "neutral",
+        "displayName": "Desk Shadow",
+        "canonical": "#c6bda3"
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#f8f5ec"
+      },
+      "paper-old": {
+        "role": "neutral",
+        "displayName": "Old Paper",
+        "canonical": "#efe9d8"
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#1d1b18"
+      },
+      "ink-soft": {
+        "role": "neutral",
+        "displayName": "Soft Ink",
+        "canonical": "#4a463f"
+      },
+      "red-pen": {
+        "role": "primary",
+        "displayName": "Red Pen",
+        "canonical": "#bf352b"
+      },
+      "blue-pen": {
+        "role": "secondary",
+        "displayName": "Blue Pen",
+        "canonical": "#25408a"
+      },
+      "marker": {
+        "role": "tertiary",
+        "displayName": "Highlighter",
+        "canonical": "#ffe566"
+      },
+      "manila": {
+        "role": "tertiary",
+        "displayName": "Manila",
+        "canonical": "#e3c887"
+      },
+      "manila-deep": {
+        "role": "tertiary",
+        "displayName": "Manila Edge",
+        "canonical": "#cfae63"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The homepage's one headline."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Homepage section headings."
+      },
+      "headline-operate": {
+        "displayName": "Headline Operate",
+        "purpose": "The dashboard's one heading per page."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "A panel, a confirmation, a group."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Everything read."
+      },
+      "pen-action": {
+        "displayName": "Pen Action",
+        "purpose": "The words in a full-size button."
+      },
+      "pen-action-small": {
+        "displayName": "Pen Action Small",
+        "purpose": "The words in a small button."
+      },
+      "pen-label": {
+        "displayName": "Pen Label",
+        "purpose": "A field's label or a margin heading."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Keys, tokens, addresses to copy."
+      }
+    },
+    "shadows": [
+      {
+        "name": "sheet",
+        "value": "0 1px 0 rgb(0 0 0 / 0.06), 0 18px 30px -12px rgb(70 48 12 / 0.38), 0 3px 8px rgb(70 48 12 / 0.14)",
+        "purpose": "Every sheet."
+      },
+      {
+        "name": "tape",
+        "value": "0 1px 3px rgb(70 48 12 / 0.22)",
+        "purpose": "A strip of tape."
+      },
+      {
+        "name": "sticky-note",
+        "value": "0 10px 16px -8px rgb(70 48 12 / 0.45), 0 1px 2px rgb(70 48 12 / 0.2)",
+        "purpose": "The landing page's note."
+      },
+      {
+        "name": "printout",
+        "value": "0 12px 20px -10px rgb(70 48 12 / 0.35), 0 1px 2px rgb(70 48 12 / 0.15)",
+        "purpose": "The tractor-feed strip in the library demo."
+      }
+    ],
+    "motion": [
+      {
+        "name": "dur-tick",
+        "value": "140ms",
+        "purpose": "Presses and colour changes."
+      },
+      {
+        "name": "dur-fast",
+        "value": "240ms",
+        "purpose": "Small state changes."
+      },
+      {
+        "name": "dur-base",
+        "value": "420ms",
+        "purpose": "Panels, drawers, button scale."
+      },
+      {
+        "name": "dur-slow",
+        "value": "560ms",
+        "purpose": "Reveals and leaning sheets; the ceiling."
+      },
+      {
+        "name": "ease-out-expo",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "A panel arriving or a drawer opening."
+      },
+      {
+        "name": "ease-snap",
+        "value": "cubic-bezier(0.2, 0.9, 0.1, 1)",
+        "purpose": "A stamp striking or ink being drawn."
+      },
+      {
+        "name": "ease-spring",
+        "value": "linear( 0, 0.18 4%, 0.55 10%, 0.9 17%, 1.08 23%, 1.14 28%, 1.11 34%, 1.04 43%, 0.99 55%, 0.995 70%, 1 )",
+        "purpose": "Overshoots by about 14% and settles."
+      },
+      {
+        "name": "ease-spring-fallback",
+        "value": "cubic-bezier(0.34, 1.56, 0.64, 1)",
+        "purpose": "For engines without linear()."
+      },
+      {
+        "name": "animate-rise",
+        "value": "rise 420ms var(--ease-spring) both",
+        "purpose": "New content arriving (both apps)."
+      },
+      {
+        "name": "animate-stamp",
+        "value": "stamp 460ms var(--ease-snap) both",
+        "purpose": "A stamp striking (both apps)."
+      },
+      {
+        "name": "animate-sheet",
+        "value": "sheet-out 420ms var(--ease-out-expo) both",
+        "purpose": "The donation panel arriving (dashboard)."
+      },
+      {
+        "name": "animate-strike",
+        "value": "strike 480ms var(--ease-snap) both",
+        "purpose": "The donation stamp (dashboard)."
+      },
+      {
+        "name": "animate-ink-wipe",
+        "value": "ink-wipe 420ms var(--ease-snap) both",
+        "purpose": "An answer being written (landing)."
+      },
+      {
+        "name": "animate-draw",
+        "value": "draw 460ms cubic-bezier(0.65, 0, 0.35, 1) both",
+        "purpose": "A pen stroke (landing)."
+      },
+      {
+        "name": "animate-tally",
+        "value": "tally 320ms var(--ease-spring) both",
+        "purpose": "A count changing (landing)."
+      },
+      {
+        "name": "animate-bob",
+        "value": "bob 3.2s ease-in-out infinite",
+        "purpose": "Sticky note loop (landing)."
+      },
+      {
+        "name": "animate-flutter",
+        "value": "flutter 4.8s ease-in-out infinite",
+        "purpose": "Paper clip loop (landing)."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "drawer-tab",
+        "value": "30rem"
+      },
+      {
+        "name": "sm",
+        "value": "40rem"
+      },
+      {
+        "name": "md",
+        "value": "48rem"
+      },
+      {
+        "name": "lg",
+        "value": "64rem"
+      },
+      {
+        "name": "cabinet",
+        "value": "69rem"
+      },
+      {
+        "name": "xl",
+        "value": "80rem"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Pen Button",
+      "kind": "button",
+      "refersTo": "pen-button",
+      "description": "The one main action on a page. Ring radii are the dashboard's; landing still uses percentages.",
+      "html": "<button class=\"ds-pen-button\">Connect this key</button>",
+      "css": ".ds-pen-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; padding: 0.35rem 1.5rem 0.5rem; font-family: var(--font-pen); font-size: 2rem; line-height: 1; color: var(--color-red-pen); border: 3px solid currentColor; border-radius: 1.9rem 1.5rem 1.7rem 1.6rem / 1.3rem 1.5rem 1.2rem 1.4rem; background: transparent; rotate: var(--ring-tilt, -2deg); transition: background-color var(--dur-tick) ease, color var(--dur-tick) ease, scale var(--dur-base) var(--ease-spring), rotate var(--dur-base) var(--ease-spring); } .ds-pen-button::after { content: \"\"; position: absolute; inset: -7px -9px -5px -6px; border: 2px solid currentColor; border-radius: 1.7rem 1.4rem 1.6rem 1.5rem / 1.2rem 1.4rem 1.1rem 1.3rem; opacity: 0.55; rotate: 3deg; pointer-events: none; transition: inset var(--dur-base) var(--ease-spring); } .ds-pen-button:disabled { opacity: 0.55; } .ds-pen-button:hover:not(:disabled) { background-color: var(--color-red-pen); color: var(--color-paper); scale: 1.1; rotate: 0deg; } .ds-pen-button:hover:not(:disabled)::after { inset: -12px -16px -10px -12px; } .ds-pen-button:active:not(:disabled) { scale: 0.9; rotate: calc(var(--ring-tilt, -2deg) * -1.5); transition-duration: var(--dur-tick); } .ds-pen-button:focus-visible { outline: 3px dashed var(--color-blue-pen); outline-offset: 4px; border-radius: 4px; }"
+    },
+    {
+      "name": "Pen Button, Blue",
+      "kind": "button",
+      "refersTo": "pen-button-blue",
+      "description": "The safe or restoring action.",
+      "html": "<button class=\"ds-pen-button ds-pen-button-blue\">Try again</button>",
+      "css": ".ds-pen-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; padding: 0.35rem 1.5rem 0.5rem; font-family: var(--font-pen); font-size: 2rem; line-height: 1; color: var(--color-red-pen); border: 3px solid currentColor; border-radius: 1.9rem 1.5rem 1.7rem 1.6rem / 1.3rem 1.5rem 1.2rem 1.4rem; background: transparent; rotate: var(--ring-tilt, -2deg); transition: background-color var(--dur-tick) ease, color var(--dur-tick) ease, scale var(--dur-base) var(--ease-spring), rotate var(--dur-base) var(--ease-spring); } .ds-pen-button::after { content: \"\"; position: absolute; inset: -7px -9px -5px -6px; border: 2px solid currentColor; border-radius: 1.7rem 1.4rem 1.6rem 1.5rem / 1.2rem 1.4rem 1.1rem 1.3rem; opacity: 0.55; rotate: 3deg; pointer-events: none; transition: inset var(--dur-base) var(--ease-spring); } .ds-pen-button:disabled { opacity: 0.55; } .ds-pen-button:hover:not(:disabled) { background-color: var(--color-red-pen); color: var(--color-paper); scale: 1.1; rotate: 0deg; } .ds-pen-button:hover:not(:disabled)::after { inset: -12px -16px -10px -12px; } .ds-pen-button:active:not(:disabled) { scale: 0.9; rotate: calc(var(--ring-tilt, -2deg) * -1.5); transition-duration: var(--dur-tick); } .ds-pen-button-blue { color: var(--color-blue-pen); } .ds-pen-button-blue:hover:not(:disabled) { background-color: var(--color-blue-pen); } .ds-pen-button:focus-visible { outline: 3px dashed var(--color-blue-pen); outline-offset: 4px; border-radius: 4px; }"
+    },
+    {
+      "name": "Pen Button, Small",
+      "kind": "button",
+      "refersTo": "pen-button-small",
+      "description": "An action inside a sheet or a drawer.",
+      "html": "<button class=\"ds-pen-button ds-pen-button-small\">Remove key</button>",
+      "css": ".ds-pen-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; padding: 0.35rem 1.5rem 0.5rem; font-family: var(--font-pen); font-size: 2rem; line-height: 1; color: var(--color-red-pen); border: 3px solid currentColor; border-radius: 1.9rem 1.5rem 1.7rem 1.6rem / 1.3rem 1.5rem 1.2rem 1.4rem; background: transparent; rotate: var(--ring-tilt, -2deg); transition: background-color var(--dur-tick) ease, color var(--dur-tick) ease, scale var(--dur-base) var(--ease-spring), rotate var(--dur-base) var(--ease-spring); } .ds-pen-button::after { content: \"\"; position: absolute; inset: -7px -9px -5px -6px; border: 2px solid currentColor; border-radius: 1.7rem 1.4rem 1.6rem 1.5rem / 1.2rem 1.4rem 1.1rem 1.3rem; opacity: 0.55; rotate: 3deg; pointer-events: none; transition: inset var(--dur-base) var(--ease-spring); } .ds-pen-button:disabled { opacity: 0.55; } .ds-pen-button:hover:not(:disabled) { background-color: var(--color-red-pen); color: var(--color-paper); scale: 1.1; rotate: 0deg; } .ds-pen-button:hover:not(:disabled)::after { inset: -12px -16px -10px -12px; } .ds-pen-button:active:not(:disabled) { scale: 0.9; rotate: calc(var(--ring-tilt, -2deg) * -1.5); transition-duration: var(--dur-tick); } .ds-pen-button-small { font-size: 1.5rem; padding: 0.2rem 1rem 0.35rem; border-radius: 1.5rem 1.1rem 1.3rem 1.2rem / 0.9rem 1.1rem 0.8rem 1rem; } .ds-pen-button-small::after { border-radius: 1.3rem 1rem 1.2rem 1.1rem / 0.8rem 1rem 0.7rem 0.9rem; } .ds-pen-button:focus-visible { outline: 3px dashed var(--color-blue-pen); outline-offset: 4px; border-radius: 4px; }"
+    },
+    {
+      "name": "Quiet Action",
+      "kind": "button",
+      "description": "Backing out or leaving.",
+      "html": "<button class=\"ds-quiet\">Keep it</button>",
+      "css": ".ds-quiet { background: transparent; border: 0; padding: 0; cursor: pointer; font-family: var(--font-serif); font-size: 1rem; color: var(--color-ink); text-decoration: underline; text-decoration-color: var(--color-blue-pen); text-decoration-thickness: 2px; text-underline-offset: 4px; } .ds-quiet:hover, .ds-quiet:active { color: var(--color-blue-pen); } .ds-quiet:focus-visible { outline: 3px dashed var(--color-blue-pen); outline-offset: 4px; border-radius: 4px; }"
+    },
+    {
+      "name": "Written Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "A line to write on, as the dashboard draws it.",
+      "html": "<label class=\"ds-field-label\" for=\"ds-field\">Zotero API key</label><input class=\"ds-field\" id=\"ds-field\" type=\"text\">",
+      "css": ".ds-field-label { display: block; font-family: var(--font-pen); font-size: 2rem; line-height: 1; color: var(--color-blue-pen); } .ds-field { display: block; box-sizing: border-box; width: 100%; margin-top: 0.5rem; padding: 0.5rem 0.25rem; border: 0; border-bottom: 2px solid var(--color-ink); background: transparent; font-family: var(--font-code); font-size: 1.05rem; color: var(--color-ink); } .ds-field:focus { outline: none; } .ds-field:focus-visible { border-color: var(--color-blue-pen); }"
+    },
+    {
+      "name": "Folder Tab",
+      "kind": "nav",
+      "refersTo": "folder-tab",
+      "description": "Section navigation on the landing and legal mastheads. The current tab stands taller.",
+      "html": "<nav class=\"ds-tabs\"><a class=\"ds-folder-tab\" href=\"#\" aria-current=\"page\">Privacy</a><a class=\"ds-folder-tab\" href=\"#\">Terms</a></nav>",
+      "css": ".ds-tabs { display: flex; align-items: flex-end; gap: 0.25rem; border-bottom: 2px solid var(--color-manila-deep); background: var(--color-desk-deep); padding: 0.75rem 1.25rem 0; font-family: var(--font-serif); } .ds-tabs a { text-decoration: none; } .ds-folder-tab { position: relative; padding: 0.35rem 1.1rem 0.45rem; background: var(--color-manila); color: var(--color-ink); font-size: 0.9rem; font-weight: 700; letter-spacing: 0.04em; border-radius: 0.7rem 0.7rem 0 0; border: 1px solid var(--color-manila-deep); border-bottom: 0; transition: padding-top var(--dur-base) var(--ease-spring), background-color var(--dur-fast) ease; } .ds-folder-tab:hover, .ds-folder-tab[aria-current=\"true\"], .ds-folder-tab[aria-current=\"page\"], .ds-folder-tab[aria-pressed=\"true\"] { padding-top: 0.7rem; background: #f0d894; } .ds-folder-tab:focus-visible { outline: 3px dashed var(--color-blue-pen); outline-offset: 4px; border-radius: 4px; }"
+    },
+    {
+      "name": "Sheet",
+      "kind": "card",
+      "refersTo": "sheet",
+      "description": "The container for page content, with tape on a corner.",
+      "html": "<div class=\"ds-sheet\"><span class=\"ds-tape\" aria-hidden=\"true\"></span><p class=\"ds-sheet-text\">Your Zotero key is connected.</p></div>",
+      "css": ".ds-sheet { position: relative; background-color: var(--color-paper); background-image: var(--grain); rotate: var(--tilt, 0deg); box-shadow: 0 1px 0 rgb(0 0 0 / 0.06), 0 18px 30px -12px rgb(70 48 12 / 0.38), 0 3px 8px rgb(70 48 12 / 0.14); } .ds-tape { position: absolute; width: 5.5rem; height: 1.7rem; background: rgb(255 240 168 / 0.62); box-shadow: 0 1px 3px rgb(70 48 12 / 0.22); rotate: var(--tape-tilt, -36deg); pointer-events: none; } .ds-sheet { padding: 2.5rem 1.5rem; --tilt: -0.5deg; } .ds-tape { top: -0.5rem; left: -1.5rem; --tape-tilt: -38deg; } .ds-sheet-text { margin: 0; font-family: var(--font-serif); font-size: 1.0625rem; line-height: 1.7; color: var(--color-ink); }"
+    },
+    {
+      "name": "Drawer",
+      "kind": "custom",
+      "refersTo": "drawer",
+      "description": "The dashboard disclosure. The shut tab always shows the answer.",
+      "html": "<details class=\"ds-drawer\"><summary class=\"ds-drawer-tab\"><span class=\"ds-drawer-title\">what this key may do</span><span class=\"ds-drawer-summary\">Read only</span><svg class=\"ds-drawer-caret\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 4 L 17 12 L 8 20\"/></svg></summary><div class=\"ds-drawer-body\">Read your Zotero library</div></details>",
+      "css": ".ds-drawer { margin-top: 0.8rem; border: 2px solid var(--color-ink); border-radius: 4px; background-color: var(--color-paper-old); interpolate-size: allow-keywords; scroll-margin-top: 1.25rem; } .ds-drawer-tab { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: \"title summary caret\"; align-items: center; gap: 0.35rem 1rem; min-height: 3.25rem; padding: 0.5rem 0.9rem; cursor: pointer; list-style: none; transition: background-color var(--dur-fast) ease; } .ds-drawer-tab::-webkit-details-marker { display: none; } .ds-drawer-tab:hover { background-color: rgb(255 229 102 / 0.28); } .ds-drawer-tab:focus-visible { outline: 3px solid var(--color-blue-pen); outline-offset: 2px; } .ds-drawer-title { grid-area: title; margin: 0; padding: 0.1rem 0.7rem 0.2rem; font-family: var(--font-pen); font-size: 1.8rem; line-height: 1; font-weight: 400; color: var(--color-blue-pen); background-color: var(--color-manila); border: 2px solid var(--color-ink); border-radius: 6px 6px 2px 2px; } .ds-drawer-summary { grid-area: summary; min-width: 0; text-align: right; font-size: 0.95rem; color: var(--color-ink-soft); overflow-wrap: anywhere; } .ds-drawer-caret { grid-area: caret; width: 1.1rem; height: 1.1rem; color: var(--color-ink); transition: rotate var(--dur-fast) var(--ease-out-expo); } .ds-drawer[open] > .ds-drawer-tab { border-bottom: 2px dashed rgb(29 27 24 / 0.3); } .ds-drawer[open] > .ds-drawer-tab .ds-drawer-caret { rotate: 90deg; } .ds-drawer-body { padding: 1.1rem 0.9rem 1.2rem; } .ds-drawer { font-family: var(--font-serif); color: var(--color-ink); }"
+    },
+    {
+      "name": "Stamp",
+      "kind": "chip",
+      "refersTo": "stamp",
+      "description": "A settled fact.",
+      "html": "<p class=\"ds-stamp\">Connected</p>",
+      "css": ".ds-stamp { display: inline-block; padding: 0.15em 0.6em; border: 4px double currentColor; border-radius: 6px; font-family: var(--font-serif); font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; mix-blend-mode: multiply; opacity: 0.92; rotate: -8deg; } .ds-stamp { margin: 0; font-size: 0.8rem; color: var(--color-blue-pen); }"
+    },
+    {
+      "name": "Meter",
+      "kind": "custom",
+      "description": "A share of an allowance, with the figure in words beside it.",
+      "html": "<progress class=\"ds-meter\" max=\"100\" value=\"38\">38%</progress>",
+      "css": ".ds-meter { display: block; width: 100%; max-width: 28rem; height: 0.9rem; appearance: none; border: 2px solid var(--color-ink); border-radius: 3px; background-color: var(--color-paper-old); overflow: hidden; } .ds-meter::-webkit-progress-bar { background-color: var(--color-paper-old); } .ds-meter::-webkit-progress-value { background-color: var(--color-blue-pen); } .ds-meter::-moz-progress-bar { background-color: var(--color-blue-pen); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Returned Draft",
+    "overview": "Eisora looks like a thesis chapter an advisor has handed back. Printed serif text sits on cream paper, the paper lies on a darker desk, and someone has been through it with a pen. The audience has been handed that page and dreaded it. The product is what removes the dread, so the pen marks always lead somewhere: a red question gets a blue answer.\n\nThe world is made of things that could be on that desk: sheets, tape, folder tabs, a rubber stamp, a highlighter, a filing cabinet. An object earns its place by doing the job it does in life. A tab names a section, a strike-through removes, a stamp confirms. The dark developer-tool page was considered and rejected, because it speaks to people who already read MCP documentation and these readers do not.\n\nThe voice is plain and in the second person. It says what is true today, names what an action does and does not do, and claims nothing about Zotero's approval. It uses no exclamation marks and does not join phrases with a middle dot.",
+    "keyCharacteristics": [
+      "Cream paper on a tan desk, in light mode only.",
+      "One printed serif for everything read, one handwritten face for everything the page says in the margin.",
+      "Red pen and blue pen as the only two accents.",
+      "Sheets rest slightly crooked; text and forms stay easy to use.",
+      "Motion is quick and physical, and every bit of it can be turned off."
+    ],
+    "rules": [
+      {
+        "name": "The Two Pens Rule",
+        "body": "Red asks, blue answers. If a new element is neither a request for attention nor an answer, it is ink.",
+        "section": "colors"
+      },
+      {
+        "name": "The Red Stays on Paper Rule",
+        "body": "Red pen passes 4.5:1 on paper and old paper only. On the desk, the masthead bar or manila it is for marks and large lettering, not for small text.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Highlighter Rule",
+        "body": "The highlighter goes on the sentence that matters most. The legal pages allow one to three a page, and a test holds the count.",
+        "section": "colors"
+      },
+      {
+        "name": "The Pen Is Never Data Rule",
+        "body": "The handwritten face is for the page's own words. Anything a person reads letter by letter, such as an email address, a key or an invoice number, is set in the serif or the code face.",
+        "section": "typography"
+      },
+      {
+        "name": "The Printed Chapter Rule",
+        "body": "Serif for what is read, monospace only for what is copied or typed exactly. Monospace is not a style.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Lamp Rule",
+        "body": "Every shadow is soft, brown and falls below its object, as if from the same lamp.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Hold Still Rule",
+        "body": "A surface someone is typing into does not move. Dashboard sheets never lean toward the pointer, and a landing sheet lies flat while a field inside it has focus.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Withheld, Not Degraded Rule",
+        "body": "If a decoration cannot run well, it is absent and takes no room. The controls it decorates stay.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do take colours, fonts, easings and durations from the tokens. Where custom properties cannot be used, copy the hex from [the mail palette](packages/core/src/mail-templates/palette.ts).",
+      "Do change a shared token in the landing and dashboard stylesheets together, then in the mail palette and the consent page.",
+      "Do put page content on a sheet, and put a secondary offer in space the content does not need.",
+      "Do say what an action does and what it leaves alone, next to the action.",
+      "Do keep a tilt, delay or angle in a class (`[--tilt:-0.5deg]`). The landing page and the dashboard forbid inline `style`.",
+      "Do build new motion with its reduced-motion and no-script states in the same change."
+    ],
+    "donts": [
+      "Don't use the pen face for an address, a key, an amount or a paragraph.",
+      "Don't add a third accent colour, a dark developer-tool look, decorative gradients or a row of feature cards.",
+      "Don't set small red text on the desk, the masthead bar or manila.",
+      "Don't fade text that has to be read. Soft ink is the quiet text colour, and it passes AA on every surface above.",
+      "Don't put a middle dot between phrases, and don't use emoji or text glyphs as marks.",
+      "Don't run an animation longer than 560ms or add another loop.",
+      "Don't let a decoration's fallback take a control away with it."
+    ]
+  }
+}
