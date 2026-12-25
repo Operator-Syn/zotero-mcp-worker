@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdir, readdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { copyFile, mkdir, readdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { deleteTenantCopies, RETENTION_MS, readCopy, tenantNamespace } from '@zmcp/mcp-core';
 import { DirectoryObjectStore } from '../src/object-store';
 import { startSweeper } from '../src/sweep';
@@ -265,7 +265,9 @@ describe('retention', () => {
       await ageObject(store, 'almost', RETENTION_MS - 60_000);
       await ageObject(store, 'boundary', RETENTION_MS); // at the boundary the copy is expired
       await ageObject(store, 'expired', RETENTION_MS * 3);
-      await writeFile(join(store.locate('fresh'), '..', 'abandoned'), 'cut short');
+      // A torn file under a name the store itself writes: the only kind of unreadable file the sweep may remove.
+      await mkdir(join(store.locate('torn'), '..'), { recursive: true });
+      await writeFile(store.locate('torn'), 'cut short');
 
       const result = await store.sweepExpired();
 
@@ -273,12 +275,77 @@ describe('retention', () => {
       expect((await store.list({})).objects.map((o) => o.key).sort()).toEqual(['almost', 'fresh']);
     }));
 
+  it('leaves alone every file it did not create, in a shared or pre-populated STORE_DIR', async () =>
+    withTempDir(async (dir) => {
+      const root = join(dir, 'store');
+      const store = await DirectoryObjectStore.open(root);
+      await store.put('mine', bytes('x'));
+      await ageObject(store, 'mine', RETENTION_MS * 2);
+      const own = store.locate('mine');
+      const ownName = basename(own);
+      const ownShard = ownName.slice(0, 2);
+      const other = ownShard === 'ab' ? 'cd' : 'ab';
+
+      const foreign = [
+        join(root, 'objects', 'README.txt'),
+        join(root, 'objects', ownShard, 'notes.txt'),
+        join(root, 'objects', ownShard, ownName.slice(0, 63)), // one digit short
+        join(root, 'objects', ownShard, `${ownName.slice(0, 63)}G`), // not hexadecimal
+        join(root, 'objects', ownShard, ownName.toUpperCase()),
+        join(root, 'objects', ownShard, `${ownName}.bak`),
+        join(root, 'objects', other, ownName), // a well-formed name in the wrong shard
+        join(root, 'objects', 'zz', 'a'.repeat(64)), // not a shard directory
+        join(root, 'objects', ownShard, 'sub', ownName), // nested one level too deep
+        join(root, 'tmp', 'notes.txt'),
+        join(root, 'tmp', `${'a'.repeat(32)}.part.bak`),
+        join(root, 'tmp', `${'A'.repeat(32)}.part`),
+        join(root, 'tmp', `${'a'.repeat(31)}.part`),
+      ];
+      const longAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      for (const path of foreign) {
+        await mkdir(join(path, '..'), { recursive: true });
+        await writeFile(path, "not the store's");
+        await utimes(path, longAgo, longAgo);
+      }
+      const staging = join(root, 'tmp', `${'a'.repeat(32)}.part`);
+      await writeFile(staging, 'abandoned write');
+      await utimes(staging, longAgo, longAgo);
+
+      const result = await store.sweepExpired();
+
+      for (const path of foreign) expect(await readFile(path, 'utf8')).toBe("not the store's");
+      expect(result.removed).toBe(1); // only the expired object; the staging file is not counted
+      expect(
+        await stat(own).then(
+          () => true,
+          () => false,
+        ),
+      ).toBe(false);
+      expect(
+        await stat(staging).then(
+          () => true,
+          () => false,
+        ),
+      ).toBe(false);
+      expect((await store.list({})).objects).toEqual([]); // and none of it is listed as an object either
+    }));
+
+  it('does not list a well-formed object file that sits under a name its key does not hash to', async () =>
+    withTempDir(async (dir) => {
+      const store = await DirectoryObjectStore.open(join(dir, 'store'));
+      await store.put('real', bytes('x'));
+      const planted = store.locate('some-other-key');
+      await mkdir(join(planted, '..'), { recursive: true });
+      await copyFile(store.locate('real'), planted); // a copy of a valid object, filed under the wrong name
+      expect((await store.list({})).objects.map((o) => o.key)).toEqual(['real']);
+    }));
+
   it('removes staging files an hour old and leaves a fresh one', async () =>
     withTempDir(async (dir) => {
       const root = join(dir, 'store');
       const store = await DirectoryObjectStore.open(root);
-      const stale = join(root, 'tmp', 'stale.part');
-      const live = join(root, 'tmp', 'live.part');
+      const stale = join(root, 'tmp', `${'1'.repeat(32)}.part`);
+      const live = join(root, 'tmp', `${'2'.repeat(32)}.part`);
       await writeFile(stale, 'x');
       await writeFile(live, 'x');
       const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
