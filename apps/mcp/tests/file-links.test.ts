@@ -1,12 +1,18 @@
 import { env } from 'cloudflare:test';
 import { FILE_LINK_TTL_MS, FileLinksRepository } from '@zmcp/core';
+import {
+  asText,
+  clearLibraryCache,
+  findTool,
+  MAX_INLINE_PDF_BYTES,
+  RETENTION_MS,
+  type ToolContentBlock,
+  type ZoteroAccess,
+} from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0015 from '../../../packages/core/migrations/0015_file_links.sql?raw';
+import { fileLinkHost } from '../src/filelinks';
 import worker from '../src/index';
-import { MAX_INLINE_PDF_BYTES } from '../src/render';
-import { RETENTION_MS } from '../src/retention';
-import { asText, findTool, type ToolContentBlock } from '../src/tools';
-import { clearLibraryCache, type ZoteroAccess } from '../src/zotero';
 import { TEST_ENV } from './helpers/isolation';
 
 /**
@@ -75,6 +81,7 @@ const download = (tenantId: string | null, args: Record<string, unknown> = {}) =
     { attachmentKey: ATTACHMENT, library: GROUP, ...args },
     undefined,
     tenantId === null ? undefined : access(tenantId),
+    fileLinkHost(env as unknown as Env),
   ) as Promise<string | ToolContentBlock[]>;
 
 function blocksOf(result: string | ToolContentBlock[]): ToolContentBlock[] {
