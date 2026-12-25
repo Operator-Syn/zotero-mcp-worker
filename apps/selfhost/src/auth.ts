@@ -12,6 +12,10 @@
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { MAX_TOKEN_LENGTH } from './config';
+
+/** The same constant `config.ts` enforces at start: what it accepts is what this check can compare. */
+export { MAX_TOKEN_LENGTH };
 
 export type AuthDecision = { allowed: true } | { allowed: false; challenge: string };
 
@@ -20,8 +24,6 @@ export interface Authenticator {
 }
 
 const BEARER = /^Bearer[ \t]+(\S+)[ \t]*$/i;
-/** A longer credential is refused unread: no token this server issues is near it. */
-const MAX_PRESENTED_LENGTH = 4096;
 const CHALLENGE = 'Bearer realm="eisora"';
 
 function digest(value: string): Buffer {
@@ -42,7 +44,7 @@ export function bearerAuthenticator(token: string): Authenticator {
       const presented = BEARER.exec(header)?.[1] ?? '';
       // The digest is taken even when nothing usable arrived, so a missing header costs the same as a wrong one.
       const matched = timingSafeEqual(digest(presented), expected);
-      const usable = presented !== '' && presented.length <= MAX_PRESENTED_LENGTH;
+      const usable = presented !== '' && presented.length <= MAX_TOKEN_LENGTH;
       return matched && usable ? { allowed: true } : { allowed: false, challenge: CHALLENGE };
     },
   };
