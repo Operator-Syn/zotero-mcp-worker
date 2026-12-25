@@ -195,6 +195,12 @@ describe('no sheet passes through another', () => {
   const PHONE_ASPECTS = [0.3, 0.4, 0.46, 0.5, 0.6];
   const BLEND = Array.from({ length: 19 }, (_, index) => Number((0.7 + index * 0.05).toFixed(2)));
   const FINE = 0.025;
+  // These sweeps replay a software depth buffer over hundreds of poses: 1 to 2.5 seconds on a quiet machine, which is
+  // half of vitest's 5 second default, so a loaded machine (a parallel check, CI) tips them over. The cost is the replay
+  // itself (about 225 million point-in-triangle tests for the blend sweep); two attempts to make it cheaper (a covered-
+  // cell list for the pair comparison, a scanline span per row) did not speed it up, so the three that need the room
+  // get it and the quick ones keep the default. Assertions are unchanged.
+  const SWEEP_TIMEOUT = 60000;
 
   const sweep = (aspects: number[], step: number, edit?: (layout: Layout) => Layout) =>
     aspects.flatMap((aspect) => {
@@ -229,15 +235,15 @@ describe('no sheet passes through another', () => {
     expect(crossings(layout, 0.2, scale, FINE).length).toBeGreaterThan(0);
   });
 
-  it('has no crossing on a phone, sampled finely enough to see one', () => {
+  it('has no crossing on a phone, sampled finely enough to see one', { timeout: SWEEP_TIMEOUT }, () => {
     expect(sweep(PHONE_ASPECTS, FINE)).toEqual([]);
   });
 
-  it('has no crossing anywhere between the phone silhouette and the desktop one', () => {
+  it('has no crossing anywhere between the phone silhouette and the desktop one', { timeout: SWEEP_TIMEOUT }, () => {
     expect(sweep(BLEND, 0.05)).toEqual([]);
   });
 
-  it('holds the phone drift at the value the phone needs, and can see it when it is not', () => {
+  it('holds the phone drift at the value the phone needs, and can see it when it is not', { timeout: SWEEP_TIMEOUT }, () => {
     // The phone silhouette's own drift. At 0.5 the phone end crosses in twenty places at this step and nowhere at the
     // coarser one, which is how the first version of this test passed while the phone still crossed.
     expect(sweep(PHONE_ASPECTS, FINE, (layout) => ({ ...layout, drift: 0.5 })).length).toBeGreaterThan(0);
