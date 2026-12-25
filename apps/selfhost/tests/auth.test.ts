@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { bearerAuthenticator, secretsMatch } from '../src/auth';
+import { bearerAuthenticator, MAX_TOKEN_LENGTH, secretsMatch } from '../src/auth';
+import { MAX_TOKEN_LENGTH as CONFIG_MAX_TOKEN_LENGTH } from '../src/config';
 import { TOKEN } from './helpers';
 
 const ask = (headers: Record<string, string>) =>
@@ -24,6 +25,26 @@ describe('bearerAuthenticator', () => {
   ])('refuses %s with one generic challenge', async (_name, headers) => {
     const decision = await ask(headers as Record<string, string>);
     expect(decision).toEqual({ allowed: false, challenge: 'Bearer realm="eisora"' });
+  });
+
+  it('accepts a token of exactly the shared maximum length and refuses one character more', async () => {
+    expect(MAX_TOKEN_LENGTH).toBe(CONFIG_MAX_TOKEN_LENGTH);
+    const longest = 'a1'.repeat(MAX_TOKEN_LENGTH / 2);
+    expect(
+      (
+        await bearerAuthenticator(longest).authenticate(
+          new Request('http://localhost/mcp', { headers: { authorization: `Bearer ${longest}` } }),
+        )
+      ).allowed,
+    ).toBe(true);
+    const longer = `${longest}x`;
+    expect(
+      (
+        await bearerAuthenticator(longer).authenticate(
+          new Request('http://localhost/mcp', { headers: { authorization: `Bearer ${longer}` } }),
+        )
+      ).allowed,
+    ).toBe(false);
   });
 
   it('refuses the token in the query string', async () => {
