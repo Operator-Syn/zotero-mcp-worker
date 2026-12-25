@@ -26,19 +26,20 @@ cause is `marketing`, and giving it the `service` label does not change what it 
 
 ## The service messages
 
-All nine registered templates are `service` today.
+All ten registered templates are `service` today.
 
-| Class     | Message           | Trigger                                     | Frequency                                  |
-| --------- | ----------------- | ------------------------------------------- | ------------------------------------------ |
-| `service` | `welcome`         | the first sign-in, by account id            | once per account ever (#249)               |
-| `service` | `key-added`       | `POST /connect/key` stored or rotated a key | every time (#247)                          |
-| `service` | `key-removed`     | disconnect deleted the key                  | every time (#247)                          |
-| `service` | `token-created`   | an access token was stored                  | every time (#248)                          |
-| `service` | `token-revoked`   | an access token was deleted                 | every time (#248)                          |
-| `service` | `receipt`         | a donation was verified                     | per payment (#137)                         |
-| `service` | `allowance-spent` | the day's allowance reached its wall        | per cycle (#138)                           |
-| `service` | `boost-ending`    | a boost reached its last day                | per threshold per cycle (#138)             |
-| `service` | `policy-updated`  | the legal pages' `LAST_UPDATED` moved       | once per customer per published day (#258) |
+| Class     | Message           | Trigger                                                      | Frequency                                  |
+| --------- | ----------------- | ------------------------------------------------------------ | ------------------------------------------ |
+| `service` | `welcome`         | the first sign-in, by account id                             | once per account ever (#249)               |
+| `service` | `key-added`       | `POST /connect/key` stored or rotated a key                  | every time (#247)                          |
+| `service` | `key-removed`     | disconnect deleted the key                                   | every time (#247)                          |
+| `service` | `token-created`   | an access token was stored                                   | every time (#248)                          |
+| `service` | `token-revoked`   | an access token was deleted                                  | every time (#248)                          |
+| `service` | `receipt`         | a donation was verified                                      | per payment (#137)                         |
+| `service` | `allowance-spent` | the day's allowance reached its wall                         | per cycle (#138)                           |
+| `service` | `boost-ending`    | a boost reached its last day                                 | per threshold per cycle (#138)             |
+| `service` | `policy-updated`  | the legal pages' `LAST_UPDATED` moved                        | once per customer per published day (#258) |
+| `service` | `farewell`        | `POST /connect/account/deletion` recorded and revoked access | once per deletion request (#334)           |
 
 **Frequency does not make a message marketing.** A `key-added` mail that fires on every key is still the
 product answering a button press. It is the class most likely to be abused for announcements later, so the
