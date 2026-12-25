@@ -66,6 +66,8 @@
  */
 :root {
   --donate-inset: clamp(1.5rem, 4vw, 3rem);
+  /* The one lamp's shadow, under every sheet and under the donation panel. */
+  --sheet-shadow: 0 1px 0 rgb(0 0 0 / 0.06), 0 18px 30px -12px rgb(70 48 12 / 0.38), 0 3px 8px rgb(70 48 12 / 0.14);
 }
 
 @theme {
@@ -136,7 +138,7 @@
    * The donation panel arriving (issue #176). A sheet of paper is laid down rather than an overlay faded in: it lifts
    * from behind the button that asked for it and flattens out of a touch of the desk's tilt. Transform and opacity
    * only, so it composites on a phone; 420ms and `--ease-out-expo` because an overlay wants 300-500ms and a confident
-   * deceleration, not the elastic curve that belongs to buttons. It runs once on arrival and never loops, and the
+   * deceleration, not the overshoot of `--ease-spring`. It runs once on arrival and never loops, and the
    * universal reduced-motion reset further down zeroes it through its `*` selector in both blocks, which is why nothing
    * extra was needed for a visitor who asked for less.
    */
@@ -202,6 +204,11 @@
     outline-offset: 4px;
     border-radius: 4px;
   }
+  /* A field is a line to write on: focus thickens the line in blue pen, and its ends stay square. */
+  input:not([type="radio"]):focus-visible {
+    border-radius: 0;
+    box-shadow: 0 2px 0 var(--color-blue-pen);
+  }
   h1,
   h2,
   h3 {
@@ -228,10 +235,7 @@
     background-color: var(--color-paper);
     background-image: var(--grain);
     rotate: var(--tilt, 0deg);
-    box-shadow:
-      0 1px 0 rgb(0 0 0 / 0.06),
-      0 18px 30px -12px rgb(70 48 12 / 0.38),
-      0 3px 8px rgb(70 48 12 / 0.14);
+    box-shadow: var(--sheet-shadow);
   }
   .sheet-old {
     background-color: var(--color-paper-old);
@@ -314,10 +318,12 @@
     background-color: var(--color-blue-pen);
   }
   .pen-button-small {
+    /* 44px, the smallest a finger reliably hits; the words alone make it 38.8px. */
+    min-height: 2.75rem;
     font-size: 1.5rem;
     padding: 0.2rem 1rem 0.35rem;
-    /* The ring's radii are percentages of the box, so a long, short label scales them into a lens that
-       curves inward through the words. A small button sizes its radii for its own height instead. */
+    /* The ring's radii are lengths, not percentages: percentages of a long, low box curve the ring inward through
+       the words. The small button is lower than the full one, so its lengths are smaller. */
     border-radius: 1.5rem 1.1rem 1.3rem 1.2rem / 0.9rem 1.1rem 0.8rem 1rem;
   }
   .pen-button-small::after {
@@ -347,7 +353,7 @@
   /*
    * A drawer of the filing cabinet. The element is a native <details>; the tab is its <summary>. Opening is a height
    * transition on the content box (::details-content) where the browser has it, and plain otherwise: the drawer
-   * works either way. No spring here, the one spring belongs to buttons; the reduced-motion rules below zero every
+   * works either way. No spring here: a drawer slides and stops. The reduced-motion rules below zero every
    * duration, so this holds still for a visitor who asked for that.
    */
   .drawer {
@@ -376,10 +382,6 @@
   }
   .drawer-tab:hover {
     background-color: rgb(255 229 102 / 0.28);
-  }
-  .drawer-tab:focus-visible {
-    outline: 3px solid var(--color-blue-pen);
-    outline-offset: 2px;
   }
   .drawer-title {
     grid-area: title;
@@ -427,6 +429,8 @@
     }
     .drawer-title {
       justify-self: start;
+      /* The longest name, "what this key may do", stays on one line at 390px. */
+      font-size: 1.6rem;
     }
     .drawer-summary {
       text-align: left;
@@ -491,7 +495,7 @@
    * Opening lays the panel down rather than fading an overlay in (issue #176): it rises from behind the button that asked
    * for it and settles out of the desk's faint tilt, anchored at the button's corner through `transform-origin`. The
    * arrival is `sheet-out` on the page's own scale — 420ms, `--ease-out-expo`, transform and opacity only — and takes no
-   * spring, because the one spring here belongs to buttons; it runs once and never loops. Closing stays instant on
+   * spring, because a panel this size overshooting would read as a bounce; it runs once and never loops. Closing stays instant on
    * purpose: the panel is `hidden` whenever it is not on screen, and an exit animation would mean holding a dismissed
    * dialog in the tree, which this surface is not allowed to do. The universal reduced-motion reset flattens the arrival
    * for a visitor who asked for less, in the system block and in `data-motion="off"`, without hiding the panel.
@@ -531,14 +535,14 @@
     padding: 1.25rem 1.25rem 1rem;
     border: 2px solid var(--color-ink);
     background-color: var(--color-paper-old);
-    box-shadow: 4px 4px 0 var(--color-ink);
+    box-shadow: var(--sheet-shadow);
     /* The sheet comes out of the button's corner, not out of its own centre (issue #176). */
     transform-origin: 100% 100%;
     animation: var(--animate-sheet);
   }
+  /* Paper is cut square, focused or not; the outline itself is the page's own. */
   .donate-panel:focus-visible {
-    outline: 3px solid var(--color-blue-pen);
-    outline-offset: 2px;
+    border-radius: 0;
   }
   /* A cabinet drawer under the pointer marks its real tab, so it is plain which one it stands for. */
   .drawer[data-cabinet-hover] > .drawer-tab {
@@ -572,9 +576,9 @@
     padding: 1.15rem 1.25rem 1rem;
     border: 2px solid var(--color-ink);
     background-color: var(--color-paper-old);
-    box-shadow: inset 0 0 0 3px rgb(199 162 77 / 0.5);
+    box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--color-manila-deep) 50%, transparent);
     rotate: var(--thanks-tilt, -0.7deg);
-    outline: 3px double rgb(176 141 52);
+    outline: 3px double var(--color-manila-deep);
     outline-offset: -0.95rem;
   }
   /* The stamp: flat red ink on paper, which is what an impression is. It multiplies into the page like the other stamp. */
@@ -632,10 +636,10 @@
   .thanks-kicker {
     margin: 0;
     font-family: var(--font-serif);
-    font-size: 0.72rem;
+    font-size: 0.8rem;
     letter-spacing: 0.18em;
     text-transform: uppercase;
-    color: rgb(154 122 43);
+    color: var(--color-ink-soft);
   }
   .thanks-title {
     margin: 0.2rem 0 0;
@@ -649,7 +653,7 @@
     margin: 0.5rem 0 0;
     max-width: 34rem;
     font-family: var(--font-serif);
-    font-size: 1.02rem;
+    font-size: 1.05rem;
     color: var(--color-ink);
   }
   .thanks-body strong {
@@ -674,13 +678,13 @@
     display: inline-block;
     margin-left: 0.55rem;
     padding: 0.05rem 0.45rem;
-    border: 2px solid rgb(154 122 43);
+    border: 2px solid var(--color-manila-deep);
     border-radius: 999px;
     background-color: rgb(255 229 102 / 0.55);
     font-family: var(--font-pen);
     font-size: 1.2rem;
     line-height: 1.15;
-    color: rgb(112 86 24);
+    color: var(--color-ink);
     rotate: -3deg;
   }
   /*
