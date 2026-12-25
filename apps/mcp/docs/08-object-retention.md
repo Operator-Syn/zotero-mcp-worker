@@ -4,7 +4,7 @@ The privacy policy states one claim about stored copies:
 
 > Copies of files are deleted 7 days after they were made, including after you disconnect.
 
-`RETENTION_DAYS` in `apps/mcp/src/retention.ts` is that promise stated once. Every other
+`RETENTION_DAYS` in `packages/mcp-core/src/retention.ts` is that promise stated once. Every other
 expiry derives from it. The code carries the claim in two places, and the bucket's lifecycle
 rule is the backstop behind both.
 
