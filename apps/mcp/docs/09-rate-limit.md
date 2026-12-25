@@ -105,6 +105,10 @@ caller's decision later, not a migration.
 
 The numbers are the upstream calls the call can make, worst case, from the same constants the tool is bounded by, and a test holds the tool under them. The price is the ceiling and is never refunded: a cheaper answer when the library turns out small would be a price a caller could farm. The tool and the gate read the keys through the same parser, so they cannot disagree. A malformed argument (an over-long list, a non-string entry, both key forms at once, a flag that is not `true` or `false`) is refused by the tool before any request and is charged one, because a refusal does no upstream work. A repeated key is charged and fetched once. The sum over a JSON-RPC batch is one draw on the bucket, so a request whose keys add up to more than the bucket (360, or 720 boosted) can never fit; the refusal says to split it instead of to retry. The render weight is unchanged.
 
+## What clients are told
+
+The burst, the refill, the boost, the per-key charge and what a search can cost are said to clients in one sentence, `hostedPacingNote()` in `src/pacing.ts`, built from the constants and `toolReadUnits` that enforce them. The MCP core has no copy of it: `dispatchTenantPost` hands it to `handleMcpPost` as `McpHost.pacingNote` for both tenant credentials, and the core appends it to `zotero_search`, `zotero_list_children` and `zotero_get_annotations` in `tools/list` and to the instructions in `server/discover` and `initialize`. The deployment credential is not metered, passes no host, and reads nothing about pacing; neither does any self-hosted server.
+
 ## The refusal
 
 Status `429`, the same status as the cap because the client's move is identical —
