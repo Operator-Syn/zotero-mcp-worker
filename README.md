@@ -68,6 +68,7 @@ The repository is a bun workspace: `apps/mcp` (the MCP Worker), `apps/auth` (the
 - [apps/mcp/docs/19-tools.md](apps/mcp/docs/19-tools.md): the tool reference
 - [apps/mcp/docs/20-self-hosting.md](apps/mcp/docs/20-self-hosting.md): run your own deployment on Cloudflare
 - [apps/selfhost/README.md](apps/selfhost/README.md): run your own server on Bun, with no Cloudflare
+- [apps/selfhost/docs/sign-in/01-connect-claude-and-chatgpt.md](apps/selfhost/docs/sign-in/01-connect-claude-and-chatgpt.md): connect the claude.ai and ChatGPT web connectors to it with your own Google sign-in
 - [packages/core/docs/01-schema-and-migrations.md](packages/core/docs/01-schema-and-migrations.md): the schema and migrations
 - [docs/planning/01-milestones.md](docs/planning/01-milestones.md): what is planned
 

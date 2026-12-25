@@ -3,7 +3,17 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import manifest from '../package.json';
-import { directToolRuns, forbidden, nonLiteralLoads, scanTree, sourceFiles, specifiersOf } from './helpers/scan';
+import {
+  directToolRuns,
+  forbidden,
+  nonLiteralLoads,
+  OAUTH_PROVIDER_FILE,
+  OAUTH_PROVIDER_PACKAGE,
+  scanTree,
+  sourceFiles,
+  specifiersOf,
+  WORKERS_RUNTIME_MODULE,
+} from './helpers/scan';
 
 /**
  * A single-user server has no accounts, no D1, no donations, no mail and no quotas, and it must start on a machine that
@@ -37,7 +47,7 @@ describe('the self-hosted server imports no business code', () => {
   it('imports only the MCP core, Node and Bun built-ins and its own files', () => {
     const offences = sources.flatMap(({ name, text }) =>
       specifiersOf(text).flatMap((specifier) => {
-        const why = forbidden(specifier);
+        const why = forbidden(specifier, name);
         return why === null ? [] : [`${name} imports "${specifier}": ${why}`];
       }),
     );
@@ -55,10 +65,30 @@ describe('the self-hosted server imports no business code', () => {
     for (const { name, text } of sources) expect(`${name}:${/zotero_[a-z_]+/.test(text)}`).toBe(`${name}:false`);
   });
 
-  it('declares the MCP core as its only workspace dependency, and no Cloudflare package', () => {
+  it('declares the MCP core as its only workspace dependency, and no Cloudflare package but the OAuth provider', () => {
     const declared = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
     expect(declared.filter((name) => name.startsWith('@zmcp/'))).toEqual(['@zmcp/mcp-core']);
-    expect(declared.filter((name) => name.includes('cloudflare') || name === 'wrangler')).toEqual([]);
+    // One named exception (docs/security/02-oauth.md): the library apps/auth runs, which needs no Cloudflare account.
+    expect(declared.filter((name) => name.includes('cloudflare') || name === 'wrangler')).toEqual([
+      OAUTH_PROVIDER_PACKAGE,
+    ]);
+  });
+
+  it('lets one file, and only that file, import the OAuth provider library', () => {
+    const importers = sources
+      .filter(({ text }) => specifiersOf(text).includes(OAUTH_PROVIDER_PACKAGE))
+      .map(({ name }) => name);
+    expect(importers).toEqual([OAUTH_PROVIDER_FILE]);
+  });
+
+  it('names the Workers-only module the library imports in one file and imports it from none', () => {
+    // The stand-in that lets the library load on Bun is registered, never imported: no source file may import the
+    // Workers runtime, and exactly one may even name it.
+    const naming = sources.filter(({ text }) => text.includes(WORKERS_RUNTIME_MODULE)).map(({ name }) => name);
+    expect(naming).toEqual([OAUTH_PROVIDER_FILE]);
+    for (const { name, text } of sources) {
+      expect(`${name}:${specifiersOf(text).includes(WORKERS_RUNTIME_MODULE)}`).toBe(`${name}:false`);
+    }
   });
 });
 
@@ -107,6 +137,74 @@ describe('the scanner reaches every source file and every way of loading code', 
       expect(forbidden(specifier)).not.toBeNull();
     }
     for (const specifier of ['@zmcp/mcp-core', './auth', 'node:fs', 'bun']) expect(forbidden(specifier)).toBeNull();
+  });
+
+  it("reads a relative import from the importing file's own folder: inside src/ is the app's own file, outside is not", () => {
+    for (const [specifier, file] of [
+      ['./store', 'oauth/authenticator.ts'],
+      ['../auth', 'oauth/authenticator.ts'],
+      ['../config', 'oauth/registration.ts'],
+      ['../../auth', 'a/b/c.ts'],
+      ['./auth', 'server.ts'],
+    ] as const) {
+      expect(`${file} ${specifier}: ${forbidden(specifier, file)}`).toBe(`${file} ${specifier}: null`);
+    }
+    for (const [specifier, file] of [
+      // One step too far from a nested file, and any step up from a top-level one, leaves src/.
+      ['../../auth', 'oauth/authenticator.ts'],
+      ['../auth', 'server.ts'],
+      ['../../../x', 'a/b/c.ts'],
+      ['../../apps/mcp/src/index', 'oauth/authenticator.ts'],
+      ['../../../packages/core/src/index', 'oauth/authenticator.ts'],
+      // Climbing out and back in by name is still a path that leaves the tree.
+      ['../../src/oauth/store', 'oauth/authenticator.ts'],
+    ] as const) {
+      expect(forbidden(specifier, file)).not.toBeNull();
+    }
+  });
+
+  it('allows the OAuth provider library from its one file and from nowhere else', () => {
+    expect(forbidden(OAUTH_PROVIDER_PACKAGE, OAUTH_PROVIDER_FILE)).toBeNull();
+    for (const file of [
+      undefined,
+      'server.ts',
+      'oauth/authenticator.ts',
+      'oauth/runtime.tsx',
+      'nested/oauth/runtime.ts',
+    ]) {
+      expect(forbidden(OAUTH_PROVIDER_PACKAGE, file)).not.toBeNull();
+    }
+  });
+
+  it('keeps every other Cloudflare package, the Workers runtime and wrangler out, wherever they are imported', () => {
+    for (const specifier of [
+      WORKERS_RUNTIME_MODULE,
+      'cloudflare:sockets',
+      '@cloudflare/workers-types',
+      '@cloudflare/workers-oauth-provider/dist/oauth-provider.js',
+      '@cloudflare/vitest-plugin',
+      'wrangler',
+    ]) {
+      expect(forbidden(specifier, OAUTH_PROVIDER_FILE)).not.toBeNull();
+      expect(forbidden(specifier, 'server.ts')).not.toBeNull();
+    }
+  });
+
+  it('applies the one-file rule to a scanned tree', () => {
+    const root = fixture({
+      [OAUTH_PROVIDER_FILE]: `const library = await import('${OAUTH_PROVIDER_PACKAGE}');\n`,
+      'oauth/other.ts': `import type * as Library from '${OAUTH_PROVIDER_PACKAGE}';\n`,
+      'server.ts': `export { WorkerEntrypoint } from '${WORKERS_RUNTIME_MODULE}';\n`,
+    });
+    try {
+      const offences = scanTree(root);
+      expect(offences.length).toBe(2);
+      expect(offences.join('\n')).toContain('oauth/other.ts');
+      expect(offences.join('\n')).toContain('server.ts');
+      expect(offences.join('\n')).not.toContain(`${OAUTH_PROVIDER_FILE}:`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each([
