@@ -466,4 +466,56 @@ describe('authorization server hardening', () => {
     expect((await refreshWith(material, c.refresh_token)).status).toBe(400);
     await expect(worker.validateToken(MCP_RESOURCE, c.access_token)).resolves.toBeNull();
   });
+
+  it('documents the residual race: two concurrent refreshes with the same current token both succeed (issue #388)', async () => {
+    const material = await authorizeToCode();
+    const exchanged = await exchangeCode(material);
+    const a = (await exchanged.json()) as { refresh_token: string };
+
+    // Workers KV has no compare-and-set, so the provider's read-modify-write of the grant cannot be made
+    // atomic here. Hold the first grant write until both requests have read the grant, which forces the
+    // interleaving rather than hoping for it. This pins current behaviour; a fix would flip these asserts.
+    let grantReads = 0;
+    let release: () => void = () => {};
+    const bothRead = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const racingKv = new Proxy(env.OAUTH_KV, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target) as unknown;
+        if (typeof value !== 'function') return value;
+        if (property === 'get') {
+          return async (key: string, ...rest: unknown[]) => {
+            const result = await (value as (...args: unknown[]) => Promise<unknown>).call(target, key, ...rest);
+            if (key.startsWith('grant:') && ++grantReads >= 2) release();
+            return result;
+          };
+        }
+        if (property === 'put') {
+          return async (key: string, ...rest: unknown[]) => {
+            if (key.startsWith('grant:')) await bothRead;
+            return (value as (...args: unknown[]) => Promise<unknown>).call(target, key, ...rest);
+          };
+        }
+        return value.bind(target);
+      },
+    }) as unknown as KVNamespace;
+    const racingWorker = new AuthWorker({} as ExecutionContext, { ...env, OAUTH_KV: racingKv } as unknown as Env);
+    const refresh = () =>
+      racingWorker.fetch(
+        new Request('https://auth.syn-forge.com/oauth/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'refresh_token',
+            refresh_token: a.refresh_token,
+            client_id: material.clientId,
+          }).toString(),
+        }),
+      );
+
+    const [first, second] = await Promise.all([refresh(), refresh()]);
+    expect(grantReads).toBeGreaterThanOrEqual(2);
+    expect([first.status, second.status]).toEqual([200, 200]);
+  });
 });
