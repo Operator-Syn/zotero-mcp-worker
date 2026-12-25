@@ -157,7 +157,10 @@ Removing the connector in Claude or ChatGPT only removes it there: it does not r
 
 ## If you change Google accounts
 
-The first sign-in of an address pins Google's account id for it. If the same address later belongs to a different Google account (you deleted and recreated the account, or the address was given to someone else), the sign-in is refused with "That address is on the list, but it belongs to a different Google account than the one first used here". That is the protection working. To reset it **on purpose**, stop the server and delete the one file for that address in `OAUTH_STATE_DIR`:
+The first sign-in of an address pins Google's account id for it. If the same address later belongs to a different Google account (you deleted and recreated the account, or the address was given to someone else), the sign-in is refused with "That address is on the list, but it belongs to a different Google account than the one first used here". That is the protection working. The pin only guards **new** sign-ins, though: the old Google account's access and refresh tokens are not touched by it, and keep working for as long as the address is on the list (an access token for up to an hour, a refresh for up to thirty days from the day that sign-in was made). So to reset it **on purpose**, cut the old account off first, in this order:
+
+1. Take the address off `OAUTH_ALLOWED_EMAILS` and restart the server. The old account's next call to `/mcp` is refused, and its next refresh gets `invalid_grant`, which also revokes that grant. The grant is revoked only when that refresh actually arrives, so a holder who never refreshes leaves it standing, and it works again once the address is allowed back. If you cannot wait for that, or cannot tell, stop the server and delete the whole `OAUTH_STATE_DIR` instead: it removes every grant and forgets every pin, so you can skip the next step.
+2. Stop the server and delete the one pin file for that address in `OAUTH_STATE_DIR`:
 
 ```sh
 email=you@example.com
@@ -165,7 +168,11 @@ key="pin:$(printf %s "$email" | sha256sum | cut -d' ' -f1)"
 rm "$OAUTH_STATE_DIR/$(printf %s "$key" | sha256sum | cut -d' ' -f1).json"
 ```
 
-(`sha256sum` is GNU coreutils; on macOS use `shasum -a 256`.) The address is lower-case. Then start the server and sign in again. The file is read at start, so it has to be removed while the server is stopped.
+(`sha256sum` is GNU coreutils; on macOS use `shasum -a 256`.) The address is lower-case. The file is read at start, so it has to be removed while the server is stopped.
+
+3. Put the address back on `OAUTH_ALLOWED_EMAILS`, start the server and sign in again with the new account.
+
+Do not delete the pin and sign in again without step 1: the new account would work, but the old one's tokens would too.
 
 ## Troubleshooting
 
