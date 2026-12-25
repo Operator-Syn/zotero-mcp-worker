@@ -1,11 +1,11 @@
 import { env } from 'cloudflare:test';
+import { RETENTION_DAYS } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0021 from '../migrations/0021_email_log.sql?raw';
 import { EmailLogRepository } from '../src/email-log';
 import { MAILJET_SEND_URL, sendMail } from '../src/mail';
 import { keyAdded } from '../src/mail-templates/key-added';
 import { welcome } from '../src/mail-templates/welcome';
-import { RETENTION_DAYS } from '../src/retention';
 
 /**
  * Issue #249: the welcome. The copy is checked against the constants it is
