@@ -43,7 +43,7 @@ Because the whole batch is one weight in one statement, a refusal moves nothing:
 a batch the daily cap cannot cover leaves both counter rows exactly where they
 were, and a batch the bucket cannot cover leaves its tokens and instant exactly
 where they were. The calls before the refused entry are not charged. A batch
-heavier than the whole bucket — more than 120 read-equivalents unboosted, six
+heavier than the whole bucket — more than 360 read-equivalents unboosted, eighteen
 renders — can never fit a single draw and is refused `rate_limit` outright; a
 client that large has to split it. The pricing constants and the cap of four
 renders per tenant are unchanged.
@@ -75,12 +75,13 @@ would hand the next request a free refill.
 
 | Constant                 | Value | Meaning                                 |
 | ------------------------ | ----- | --------------------------------------- |
-| `RATE_BURST`             | 120   | read-equivalents spendable at once      |
+| `RATE_BURST`             | 360   | read-equivalents spendable at once      |
 | `RATE_REFILL_PER_SECOND` | 1     | 60 read-equivalents a minute, sustained |
 
 An assistant making a handful of calls per turn never meets it. A loop that would
-spend 10,000 in a minute is stopped at 120 and then paced at 60 a minute. A
-render's burst is six and its sustained ceiling three a minute, which is the
+spend 10,000 in a minute is stopped at 360 and then paced at 60 a minute; an
+empty bucket takes six minutes to refill. A
+render's burst is eighteen and its sustained ceiling three a minute, which is the
 intended consequence of charging a single-flight renderer its own weight.
 
 Both numbers are arguments to `consumeRate`, and the `usage_rate` table is one
@@ -130,7 +131,7 @@ paced. Only `TENANCY_MODE=on` paths reach `consumeRate`.
 
 ## A boosted tenant
 
-A tenant with a donation boost gets double the bucket: a burst of **240** that
+A tenant with a donation boost gets double the bucket: a burst of **720** that
 refills at **2 per second**. `continueWithTenant` passes
 `limits.rateBurst` and `limits.rateRefillPerSecond` from
 `effectiveLimits(tenant.boostUntil, now)` into `consumeRate`; the numbers come
