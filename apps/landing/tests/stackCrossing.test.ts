@@ -243,7 +243,9 @@ describe('no sheet passes through another', () => {
     expect(sweep(BLEND, 0.05)).toEqual([]);
   });
 
-  it('holds the phone drift at the value the phone needs, and can see it when it is not', { timeout: SWEEP_TIMEOUT }, () => {
+  it('holds the phone drift at the value the phone needs, and can see it when it is not', {
+    timeout: SWEEP_TIMEOUT,
+  }, () => {
     // The phone silhouette's own drift. At 0.5 the phone end crosses in twenty places at this step and nowhere at the
     // coarser one, which is how the first version of this test passed while the phone still crossed.
     expect(sweep(PHONE_ASPECTS, FINE, (layout) => ({ ...layout, drift: 0.5 })).length).toBeGreaterThan(0);
