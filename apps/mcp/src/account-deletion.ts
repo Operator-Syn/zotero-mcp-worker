@@ -10,7 +10,7 @@
  */
 
 import { AccountDeletionRepository, newAccountDeletionPlaceholder } from '@zmcp/core';
-import { deleteTenantCopies, tenantNamespace } from './retention';
+import { deleteTenantCopies, tenantNamespace } from '@zmcp/mcp-core';
 
 /** The authorization Worker's RPCs this module uses. */
 export interface AccountDeletionAuthBinding {
