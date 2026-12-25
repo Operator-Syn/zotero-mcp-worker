@@ -42,6 +42,7 @@ import {
   encryptKey,
   FileLinksRepository,
   hashDonationCodeInput,
+  longDate,
   type MasterKeyring,
   SQL,
   sendMail,
@@ -50,6 +51,7 @@ import {
   USAGE_RENDER_WEIGHT,
   usageReset,
   usageToday,
+  utcDate,
   withDashboardCors,
 } from '@zmcp/core';
 import { revokeConnectedAccess } from './account-deletion';
@@ -1608,6 +1610,18 @@ async function handleAccountDeletion(request: Request, env: Env): Promise<Respon
         502,
       );
     }
+
+    // The farewell goes out only once the request is recorded and access is revoked: the letter
+    // reports that state, and a 502 above must not claim it. `sendMail` never throws and its result
+    // is unread, like the key and token mails. The key is the request instant, so a repeat POST and
+    // a concurrent retry answer `duplicate` with no fetch while a later 7-day request is a new event.
+    await sendMail(env.DB, env, {
+      tenantId: `account:${accountId}`,
+      to: await accountEmail(env, accountId),
+      template: 'farewell',
+      vars: { deletedOn: longDate(utcDate(state.scheduledFor)) },
+      idempotencyKey: `farewell:${state.requestedAt}`,
+    });
 
     const response = json({
       pendingDeletion: true,
