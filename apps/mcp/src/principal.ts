@@ -387,10 +387,11 @@ export type GateOutcome =
       /** Returns the per-tenant render slot. */
       release?: () => Promise<void>;
       /**
-       * Refreshes both render leases so a long sequential batch stays admitted
-       * past the TTL; present exactly when `releaseHost` is.
+       * Refreshes both render leases so a long sequential batch stays admitted past the TTL; present
+       * exactly when `releaseHost` is. Returns false when a lease was already reclaimed; rejects when
+       * either refresh fails, so the caller can fail closed before dispatching the next batch entry.
        */
-      renew?: () => Promise<void>;
+      renew?: () => Promise<boolean>;
       /** What the daily charge left behind; present exactly when a tool call was charged. */
       charge?: UsageCharge;
       /**
@@ -598,19 +599,10 @@ async function continueWithTenant(
       releaseHost: () => releaseHostSlot(env, reservation.host),
       renew: async () => {
         const [slot, host] = await Promise.all([
-          renewRender(env, tenant.id, reservation.lease).catch((failure) => {
-            // The alarm is the backstop; a failed renewal must not abort a
-            // render that is already running under the lease.
-            console.error('render slot renewal failed; the alarm will reclaim it', failure);
-            return false;
-          }),
-          renewHostSlot(env, reservation.host).catch((failure) => {
-            console.error('render host slot renewal failed; the alarm will reclaim it', failure);
-            return false;
-          }),
+          renewRender(env, tenant.id, reservation.lease),
+          renewHostSlot(env, reservation.host),
         ]);
-        if (!slot) console.error('render slot renewal refused; the slot was already reclaimable');
-        if (!host) console.error('render host slot renewal refused; the host was already reclaimable');
+        return slot && host;
       },
     };
   } finally {
