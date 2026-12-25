@@ -181,6 +181,33 @@ def check_retention_schedule():
             "workflows/kofi-100-workflow-log-prune has no Postgres node calling prune_log_rows() — "
             "the scheduled workflow deletes nothing"
         )
+    prepare = next((node for node in nodes if node.get("name") == "Prepare Prune"), None)
+    if prepare is None:
+        problems.append(
+            "workflows/kofi-100-workflow-log-prune has no Prepare Prune validation node — a missing "
+            "or below-floor retention window would reach SQL unopened"
+        )
+    elif prepare.get("onError") != "continueRegularOutput":
+        problems.append(
+            "workflows/kofi-100-workflow-log-prune Prepare Prune must set onError "
+            "continueRegularOutput — a failed validation must still reach Log Prune Failed and "
+            "write a workflow_log row"
+        )
+    if not any(
+        node.get("type") == "n8n-nodes-base.executeWorkflow"
+        and ((node.get("parameters") or {}).get("workflowId") or {}).get("value") == "eIs0rAK0fI090Wf1"
+        and node.get("onError") == "continueRegularOutput"
+        for node in nodes
+    ):
+        problems.append(
+            "workflows/kofi-100-workflow-log-prune has no onError-safe call to kofi-090-workflow-log "
+            "— prune outcomes would be invisible with execution storage off"
+        )
+    if "KOFI_100_RETENTION_DAYS" not in json.dumps(wf):
+        problems.append(
+            "workflows/kofi-100-workflow-log-prune never reads KOFI_100_RETENTION_DAYS — the "
+            "documented retention window is not applied"
+        )
     return problems
 
 
