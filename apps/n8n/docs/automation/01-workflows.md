@@ -14,8 +14,11 @@ Paths here are relative to `apps/n8n`.
 
 The n8n workflow name is **identical** to the directory name, so `workflows.sh run` takes the
 folder name verbatim and a `$('Node')` reference, a DB row and a directory all agree. Environment
-variables follow the same tag: `<CATEGORY>_<NNN>_<SETTING>` (`KOFI_010_WORKER_URL`), which keeps
-them traceable to the directory and unique across workflows sharing one container namespace.
+variables follow the same tag: `<CATEGORY>_<NNN>_<SETTING>` (`KOFI_010_CODE_TOKEN`), which keeps
+them traceable to the directory and unique across workflows sharing one container namespace. The
+one legacy name is `KOFI_010_WORKER_URL`: the forward moved to `kofi-060-worker-record`, but the
+variable keeps its `010` tag so an existing host `.env` keeps working (its template is
+`kofi-060-worker-record/.env.example`).
 
 ## Git is the source of truth, not the n8n volume
 
@@ -101,35 +104,35 @@ workflows/kofi-001-webhook-intake/
 line. The reference checker expands markers too, which is how `$('Node Name')` typos inside
 `code/*.js` are still caught before import.
 
-## Every workflow owns its logging (SOP)
+## Every workflow logs through the shared logger (SOP)
 
 n8n's own execution storage is off by design, not a diagnostic record: the raw Ko-fi delivery
 carries `verification_token` and the donor's address and the rendered email carries a live redeem
 code, so saving it is a liability, and `console.error` only reaches container logs that rotate away.
-So **every workflow writes its own terminal log to the stack's Postgres `workflow_log` table**, and
-every new workflow follows this before its first import:
+So **every workflow writes its terminal rows to the stack's Postgres `workflow_log` table by calling
+`kofi-090-workflow-log`**, and every new workflow follows this before its first import:
 
-- **One shared table, one shared credential.** `infra/postgres/01-workflow-log.sql` creates
-  `workflow_log` (applied once per host: `docker compose exec -T postgres psql -U n8n -d n8n <
-  infra/postgres/01-workflow-log.sql`). The n8n credential is **`Eisora Log DB`** (type Postgres,
-  host `postgres`, port `5432`, database `n8n`, user `n8n`, password `POSTGRES_PASSWORD` from the
-  stack `.env`), created once in the UI over NetBird; workflow nodes reference it by name and import
-  remaps the id. Never drop, rename or add secret columns to the table.
-- **One row per terminal outcome, before the response.** Each branch ends in a Postgres node named
-  `Log <What>` running the workflow's `sql/workflow-log-insert.sql` (`INSERT … VALUES ($1 … $9)`,
-  `$8::jsonb`), and its `Respond …` node takes input only from that log node. Branches to log:
-  malformed input, downstream rejection/failure (status + body/detail), skipped/ignored/replay,
-  action sent, action failed (via the provider node's error output). A scheduled or outbound
-  workflow with no webhook response still ends every branch at a `Log <Outcome>` node. A webhook
-  receiver that hands its delivery to a sub-workflow writes its intake row BEFORE the handoff call
-  and a `handoff` row after the child returns; the child ends every branch at a `Result …` Code node
-  returning the answer the receiver relays, so every branch still ends with its log row and the
-  receiver stays the only node that answers Ko-fi.
-- **Payload goes in the node's query parameters, not string interpolation.** Set
-  `parameters.options.queryReplacement` to one n8n array expression of exactly nine values, with
-  `?? null` on every optional slot (an `undefined` is dropped by the node and shifts every later
-  `$n`). Log the diagnostic facts — HTTP status, Worker/service body, `created`, amount,
-  provider message id, attempt counts, error message — in `detail` and `error`.
+- **One table, one insert, one credential.** `kofi-090-workflow-log` owns the only
+  `workflow_log` insert (`workflow_log-insert.sql`); no other workflow declares a Postgres log node.
+  `infra/postgres/01-workflow-log.sql` creates the table (applied once per host: `docker compose exec
+  -T postgres psql -U n8n -d n8n < infra/postgres/01-workflow-log.sql`). The n8n credential is
+  **`Eisora Log DB`** (type Postgres, host `postgres`, port `5432`, database `n8n`, user `n8n`,
+  password `POSTGRES_PASSWORD` from the stack `.env`), created once in the UI over NetBird; the
+  shared workflow references it by name and import remaps the id. Never drop, rename or add secret
+  columns to the table.
+- **One row per terminal outcome, before the response.** Each branch ends in a call to
+  `kofi-090-workflow-log` fed by a `Row <What>` Code node that builds the nine values, and its
+  `Respond …` node takes input only from that call. Branches to log: malformed input, downstream
+  rejection/failure (status + body/detail), skipped/ignored/replay, action sent, action failed (via
+  the provider node's error output). A scheduled or outbound workflow with no webhook response still
+  ends every branch at a logging call. A webhook receiver that hands its delivery to a sub-workflow
+  writes its intake row BEFORE the handoff call and a `handoff` row after the child returns; the
+  child ends every branch at a `Result …` Code node returning the answer the receiver relays, so
+  every branch still ends with its log row and the receiver stays the only node that answers Ko-fi.
+- **Payload goes in the row object, not string interpolation.** The caller's `Row …` node sets all
+  nine values, with `?? null` on every optional slot so none shifts; the shared logger passes that
+  array into the insert (`$8::jsonb`). Log the diagnostic facts — HTTP status, Worker/service body,
+  `created`, amount, provider message id, attempt counts, error message — in `detail` and `error`.
 - **Shape of a row.** `workflow` = directory name; `stage` = pipeline step in lowercase
   (`parse`, `intake`, `handoff`, `forward`, `decision`, `email`, …); `level` = `info` | `warn` |
   `error`; `outcome` = a short machine string (`webhook_received`, `handed_off`, `handoff_retry`,
@@ -141,26 +144,27 @@ every new workflow follows this before its first import:
 - **Never log secrets or the donor's address/name.** No redeem code, bearer token, password, API
   key, full recipient email or person name. Log `codeStatus`/`codeError`, `emailPresent: boolean`,
   and error messages instead; a log that leaks a secret becomes a second incident.
-- **A log failure must not break the workflow.** Every `Log …` node sets
-  `onError: continueRegularOutput`; a provider node whose failure must be visible (Gmail, HTTP)
-  uses `continueErrorOutput` and routes its error output to a `Log … Failed` node. Most branches
-  still answer `200`; the claim-email path deliberately answers a retryable `500` when the Worker's
-  claim state is `in_progress` or errors, or when Gmail fails after marking the claim `failed`, so
-  Ko-fi retries can recover the unsent mail. A delivery with **no row** means the execution died
-  before a terminal log node — never read silence as success.
+- **A log failure must not break the workflow.** Every call to `kofi-090-workflow-log` sets
+  `onError: continueRegularOutput` and nothing after it reads its result; a provider node whose
+  failure must be visible (Gmail, HTTP) uses `continueErrorOutput` and routes its error output to a
+  logging call. Most branches still answer `200`; the claim-email path deliberately answers a
+  retryable `500` when the Worker's claim state is `in_progress` or errors, or when Gmail fails after
+  marking the claim `failed`, so Ko-fi retries can recover the unsent mail. A delivery with **no row**
+  means the execution died before a terminal log call — never read silence as success.
 - **Execution storage stays off, and regular mode is what makes it true.** Queue-mode n8n 2.44.5
   persists webhook execution data despite save-off; the stack runs `EXECUTIONS_MODE=regular` with
   `EXECUTIONS_DATA_PRUNE=false` (hard delete at completion), `EXECUTIONS_DATA_SAVE_ON_SUCCESS/ERROR=none`,
   `EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false`, and the workflow's `settings` set
   `saveDataSuccessExecution`/`saveDataErrorExecution` to `none` and
   `saveManualExecutions`/`saveExecutionProgress` to false. `check-instance-env.py` pins the mode and
-  flags; `check-workflow-layout.py` fails a workflow whose Log node reads `verification_token`,
+  flags; `check-workflow-layout.py` fails a workflow whose Row code reads `verification_token`,
   `from_name`, or a bare `code`. `workflow_log` is the only record: read it in Postgres, not the n8n
   UI, and never add the raw webhook body to a log row.
-- **`check-workflow-layout.py` enforces it:** a workflow with no Postgres node inserting into
-  `workflow_log`, a `Respond to Webhook` node not fed by one, execution storage not pinned off, a
-  Log node reading a secret field, n8n `staticData`, or a Gmail workflow missing the three
-  `KOFI_010_EMAIL_*` env references/definitions fails the gate.
+- **`check-workflow-layout.py` enforces it:** a workflow with no logging call through
+  `kofi-090-workflow-log`, any other workflow owning a `workflow_log` insert, a `Respond to Webhook`
+  node not fed by a logging call, a logging call without `onError: continueRegularOutput`, execution
+  storage not pinned off, a Row node reading a secret field, n8n `staticData`, or a Gmail workflow
+  missing the three `KOFI_010_EMAIL_*` env references/definitions fails the gate.
 
 ## The claim email's durable state belongs to the Worker, not n8n
 
@@ -195,9 +199,10 @@ declared once as an anchor and applied to the n8n service. Name variables
 - `check-workflow-refs.py` — every `$('Name')` resolves, connections point at real nodes and real
   outputs, and a workflow has an `id`;
 - `check-workflow-layout.py` — every workflow has a README, an `.env.example` when it reads env,
-  defines every `$env.NAME`, names every credential it declares, carries a Postgres `workflow_log`
-  sink, sends no `Respond to Webhook` without a log node before it, sets execution storage off, bans
-  `staticData` and Log-node secret fields, and gives a Gmail workflow the three `KOFI_010_EMAIL_*`
+  defines every `$env.NAME`, names every credential it declares, logs through
+  `kofi-090-workflow-log` with `onError` (the shared logger is the only `workflow_log` insert),
+  sends no `Respond to Webhook` without a logging call before it, sets execution storage off, bans
+  `staticData` and Row-code secret fields, and gives a Gmail workflow the three `KOFI_010_EMAIL_*`
   URLs;
 - `check-js-lint.py` — Biome (the repository root's config and binary) on the Code-node bodies as
   n8n runs them (wrapped, so top-level `return` and `await` parse). The root `biome.json` excludes
