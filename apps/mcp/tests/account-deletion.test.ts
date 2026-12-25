@@ -592,4 +592,57 @@ describe('the scheduled purge (issue #324)', () => {
     await expect(count('SELECT COUNT(*) AS count FROM email_log WHERE tenant_id = ?', 'tenant-a')).resolves.toBe(0);
     expect(await bucket().head(r2Key)).toBeNull();
   });
+
+  it('refuses a cancel that arrives mid-sweep with 409 and still purges, so a 200 can never be followed by a purge (#379)', async () => {
+    const { accountId, scheduledFor, r2Key } = await seedDueAccount();
+    const sessions = new Map<string, StubSession>([[SESSION_PENDING, { accountId, pending: true }]]);
+    const { env } = stubEnv(sessions);
+    let cancelStatus = 0;
+    let cancelBody: unknown = null;
+    // The cancel lands while the sweep is revoking: after the snapshot and the claim, before the R2 delete.
+    (env.AUTH as unknown as { revokeAccountGrants: (id: number) => Promise<number> }).revokeAccountGrants =
+      async () => {
+        const response = await worker.fetch(request('/connect/account/deletion', 'DELETE', SESSION_PENDING), env, CTX);
+        cancelStatus = response.status;
+        cancelBody = await response.json();
+        return 1;
+      };
+
+    await expect(purgeDueAccountDeletions(env, scheduledFor)).resolves.toEqual({ purged: 1, failed: 0 });
+    expect(cancelStatus).toBe(409);
+    expect(cancelBody).toHaveProperty('error');
+    await expect(count('SELECT COUNT(*) AS count FROM accounts WHERE id = ?', accountId)).resolves.toBe(0);
+    expect(await bucket().head(r2Key)).toBeNull();
+  });
+
+  it('does not claim, revoke or delete an account whose request was cancelled (#379)', async () => {
+    const { accountId, scheduledFor, r2Key } = await seedDueAccount();
+    const { env, calls } = stubEnv(new Map());
+    // A cancel after the snapshot is a claim that finds no request: the repository refuses it and the sweep moves on.
+    await new AccountDeletionRepository(env.DB).cancel(accountId);
+    const repository = new AccountDeletionRepository(env.DB);
+    await expect(repository.claimPurge(accountId, scheduledFor)).resolves.toBe(false);
+    await expect(purgeDueAccountDeletions(env, scheduledFor)).resolves.toEqual({ purged: 0, failed: 0 });
+    expect(calls.revoked).toEqual([]);
+    expect(await bucket().head(r2Key)).not.toBeNull();
+    await expect(count('SELECT COUNT(*) AS count FROM accounts WHERE id = ?', accountId)).resolves.toBe(1);
+  });
+
+  it('gives the claim back when R2 fails, so the account can still be cancelled and is swept again (#379)', async () => {
+    const { accountId, scheduledFor } = await seedDueAccount();
+    const sessions = new Map<string, StubSession>([[SESSION_PENDING, { accountId, pending: true }]]);
+    const { env } = stubEnv(sessions);
+    const refusing = withBucket(env, refusingBucket());
+    await expect(purgeDueAccountDeletions(refusing, scheduledFor)).resolves.toEqual({ purged: 0, failed: 1 });
+    await expect(
+      count('SELECT COUNT(*) AS count FROM accounts WHERE id = ? AND deletion_purge_started_at IS NULL', accountId),
+    ).resolves.toBe(1);
+
+    // The failed sweep ended every session; the person signs in again (a pending session) and cancels.
+    sessions.set(SESSION_PENDING, { accountId, pending: true });
+    const cancel = await worker.fetch(request('/connect/account/deletion', 'DELETE', SESSION_PENDING), env, CTX);
+    expect(cancel.status).toBe(200);
+    await expect(purgeDueAccountDeletions(env, scheduledFor + 1)).resolves.toEqual({ purged: 0, failed: 0 });
+    await expect(count('SELECT COUNT(*) AS count FROM accounts WHERE id = ?', accountId)).resolves.toBe(1);
+  });
 });
