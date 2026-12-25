@@ -65,6 +65,45 @@ describe('the consent page', () => {
       expect(html).toContain('an app on this computer');
     }));
 
+  // Claude Code is a native app: it declares `http://localhost/callback` and `http://127.0.0.1/callback` and then sends
+  // the port it happens to have (RFC 8252 section 7.3), so the port is ignored for those two names and for nothing else.
+  it.each([
+    ['localhost', 'http://localhost/callback', 'http://localhost:3118/callback'],
+    ['127.0.0.1', 'http://127.0.0.1/callback', 'http://127.0.0.1:53682/callback'],
+  ])(
+    'matches a loopback app on %s whatever port it was given, and sends the access to that port',
+    (_name, registered, used) =>
+      withHarness(async (h) => {
+        const { query, browser, clientId } = await ready(h, { redirect_uri: used }, { redirect_uris: [registered] });
+        const { html } = await h.openConsent(browser, query);
+        expect(html).toContain('an app on this computer');
+        const signed = await h.signIn({ clientId, pkce: pkce(), browser, query: { redirect_uri: used } });
+        expect(signed.location?.origin).toBe(new URL(used).origin);
+        expect(signed.location?.pathname).toBe('/callback');
+        expect(signed.code).not.toBeNull();
+      }),
+  );
+
+  it.each([
+    ['another path', 'http://localhost:3118/other'],
+    ['another host that starts with the same name', 'http://localhost.evil.example:3118/callback'],
+    ['a name that only ends with it', 'http://evil-localhost:3118/callback'],
+    ['https on the same name', 'https://localhost:3118/callback'],
+    ['credentials in front of the name', 'http://localhost:3118@evil.example/callback'],
+  ])('does not take %s for the loopback app that registered', (_name, used) =>
+    withHarness(async (h) => {
+      const { query, browser } = await ready(
+        h,
+        { redirect_uri: used },
+        { redirect_uris: ['http://localhost/callback'] },
+      );
+      const { response, html } = await h.openConsent(browser, query);
+      expect(html).not.toContain('name="handle"');
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.status).toBeGreaterThanOrEqual(400);
+    }),
+  );
+
   it('cannot be put in a frame or cached, gives no referrer to another site, and binds itself to this browser', () =>
     withHarness(async (h) => {
       const { query, browser } = await ready(h);
