@@ -163,7 +163,7 @@
     },
     {
       "parameters": {
-        "sendTo": "={{ $json.delivery.email }}",
+        "sendTo": "={{ $json.recipient }}",
         "subject": "={{ $json.emailSubject }}",
         "emailType": "html",
         "message": "={{ $json.emailHtml }}",
