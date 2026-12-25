@@ -34,6 +34,40 @@
       "position": [
         220,
         0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "retention-ok",
+              "leftValue": "={{ $json.retentionDays != null }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c2b0d0f2-0100-4222-8222-000000000009",
+      "name": "Retention Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        440,
+        0
       ]
     },
     {
@@ -50,7 +84,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.7,
       "position": [
-        440,
+        660,
         0
       ],
       "credentials": {
@@ -90,7 +124,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        660,
+        880,
         0
       ]
     },
@@ -103,8 +137,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        880,
-        -100
+        1100,
+        -140
       ]
     },
     {
@@ -122,8 +156,8 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
-        1100,
-        -100
+        1320,
+        -140
       ],
       "onError": "continueRegularOutput"
     },
@@ -136,7 +170,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        880,
+        1100,
         140
       ]
     },
@@ -155,7 +189,7 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
-        1100,
+        1320,
         140
       ],
       "onError": "continueRegularOutput"
@@ -177,7 +211,25 @@
       "main": [
         [
           {
+            "node": "Retention Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retention Valid?": {
+      "main": [
+        [
+          {
             "node": "Prune Old Rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Row Prune Failed",
             "type": "main",
             "index": 0
           }
