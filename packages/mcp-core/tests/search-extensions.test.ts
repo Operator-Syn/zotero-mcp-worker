@@ -229,6 +229,127 @@ describe('the tag filter and tags on child notes', () => {
   });
 });
 
+describe('Zotero tag and itemType syntax', () => {
+  // A paper with the tag itself, one whose child note has it, and one with neither.
+  const fixture = (): FakeItem[] => [
+    paper(1, { tags: ['foo'] }),
+    paper(2),
+    note(1, 2, { tags: ['foo'] }),
+    paper(3),
+    paper(4, { tags: ['-foo'] }),
+  ];
+
+  it('keeps a negated tag on /items/top: Zotero filters the items own tags, and a child note must not match it', async () => {
+    library = installFakeLibrary(fixture());
+
+    const out = await run({ tag: '-foo' });
+
+    expect(library.calls).toHaveLength(1);
+    expect(library.calls[0]?.path).toBe('/items/top');
+    expect(library.calls[0]?.url.searchParams.get('tag')).toBe('-foo');
+    // Paper 2 has a note tagged foo but no foo of its own, so it is listed exactly as it was before this change.
+    expect(out).toContain(`${keyOf('PAR', 2)} |`);
+    expect(out).toContain(`${keyOf('PAR', 3)} |`);
+    expect(out).not.toContain(`${keyOf('PAR', 1)} |`);
+    // The reader is told the scope of a negation, and the resolving sentence is not shown.
+    expect(out).toContain('applies to the own tags of top-level items');
+    expect(out).toContain('not considered');
+    expect(out).not.toContain('carries the tag itself');
+  });
+
+  it('never fans a negation out to every note: nothing is looked up by key', async () => {
+    library = installFakeLibrary([...Array.from({ length: 30 }, (_, i) => paper(i + 1)), note(1, 1, { tags: ['x'] })]);
+    await run({ tag: '-foo', limit: 50 });
+    expect(library.calls.filter((call) => call.url.searchParams.has('itemKey'))).toHaveLength(0);
+    expect(library.calls.every((call) => call.path === '/items/top')).toBe(true);
+  });
+
+  it.each(['foo || -bar', 'foo||-bar', '-bar || foo', ' -foo'])(
+    'treats %j as negated: any negated term keeps the old path',
+    async (tag) => {
+      library = installFakeLibrary(fixture());
+      await run({ tag });
+      expect(library.calls.map((call) => call.path)).toEqual(['/items/top']);
+    },
+  );
+
+  it('sends a literal leading hyphen (\\-foo) through the resolving path and passes the escape to Zotero as written', async () => {
+    library = installFakeLibrary([paper(1), note(1, 1, { tags: ['-foo'] }), paper(2, { tags: ['foo'] })]);
+
+    const out = await run({ tag: '\\-foo' });
+
+    expect(library.calls[0]?.path).toBe('/items');
+    expect(library.calls[0]?.url.searchParams.get('tag')).toBe('\\-foo');
+    expect(out).toContain(`${keyOf('PAR', 1)} |`);
+    expect(out).not.toContain(`${keyOf('PAR', 2)} |`);
+    expect(out).toContain('carries the tag itself');
+  });
+
+  it('sends an OR of positive tags through the resolving path', async () => {
+    library = installFakeLibrary([paper(1), note(1, 1, { tags: ['b'] }), paper(2, { tags: ['a'] }), paper(3)]);
+
+    const out = await run({ tag: 'a || b' });
+
+    expect(library.calls[0]?.path).toBe('/items');
+    expect(out).toContain(`${keyOf('PAR', 1)} |`);
+    expect(out).toContain(`${keyOf('PAR', 2)} |`);
+    expect(out).not.toContain(`${keyOf('PAR', 3)} |`);
+  });
+
+  describe('itemType combined with a tag', () => {
+    const typed = (): FakeItem[] => [
+      { ...paper(1), itemType: 'book' },
+      { ...paper(2), itemType: 'journalArticle' },
+      { ...paper(3), itemType: 'thesis' },
+      note(1, 1, { tags: ['t'] }),
+      note(2, 2, { tags: ['t'] }),
+      note(3, 3, { tags: ['t'] }),
+    ];
+
+    it('accepts an OR of types', async () => {
+      library = installFakeLibrary(typed());
+      const out = await run({ tag: 't', itemType: 'book || journalArticle' });
+      expect(out).toContain(`${keyOf('PAR', 1)} |`);
+      expect(out).toContain(`${keyOf('PAR', 2)} |`);
+      expect(out).not.toContain(`${keyOf('PAR', 3)} |`);
+    });
+
+    it('accepts a negated type', async () => {
+      library = installFakeLibrary(typed());
+      const out = await run({ tag: 't', itemType: '-book' });
+      expect(out).not.toContain(`${keyOf('PAR', 1)} |`);
+      expect(out).toContain(`${keyOf('PAR', 2)} |`);
+      expect(out).toContain(`${keyOf('PAR', 3)} |`);
+    });
+
+    it('still filters by one type, and never sends the type upstream while the children are being matched', async () => {
+      library = installFakeLibrary(typed());
+      const out = await run({ tag: 't', itemType: 'thesis' });
+      expect(library.calls[0]?.url.searchParams.has('itemType')).toBe(false);
+      expect(out).toContain(`${keyOf('PAR', 3)} |`);
+      expect(out).not.toContain(`${keyOf('PAR', 1)} |`);
+    });
+
+    it('sends the type to Zotero as written on the negated-tag path, where the items are asked for directly', async () => {
+      library = installFakeLibrary(typed());
+      const out = await run({ tag: '-x', itemType: 'book || thesis' });
+      expect(library.calls).toHaveLength(1);
+      expect(library.calls[0]?.url.searchParams.get('itemType')).toBe('book || thesis');
+      expect(out).toContain(`${keyOf('PAR', 1)} |`);
+      expect(out).toContain(`${keyOf('PAR', 3)} |`);
+      expect(out).not.toContain(`${keyOf('PAR', 2)} |`);
+    });
+
+    it('works the same without a tag, where Zotero does the filtering', async () => {
+      library = installFakeLibrary(typed());
+      const out = await run({ itemType: 'book || journalArticle' });
+      expect(library.calls[0]?.url.searchParams.get('itemType')).toBe('book || journalArticle');
+      expect(out).toContain(`${keyOf('PAR', 2)} |`);
+      expect(out).not.toContain(`${keyOf('PAR', 3)} |`);
+    });
+  });
+});
+
 describe('hasNotes and hasAnnotations', () => {
   it('keeps only items with a child note, from one library-wide note scan', async () => {
     library = installFakeLibrary([paper(1), paper(2), paper(3), note(1, 2), note(2, 2)]);
