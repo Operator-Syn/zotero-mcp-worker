@@ -29,7 +29,7 @@ describe('bearerAuthenticator', () => {
 
   it('accepts a token of exactly the shared maximum length and refuses one character more', async () => {
     expect(MAX_TOKEN_LENGTH).toBe(CONFIG_MAX_TOKEN_LENGTH);
-    const longest = 'a1'.repeat(MAX_TOKEN_LENGTH / 2);
+    const longest = '0123456789abcdef'.repeat(MAX_TOKEN_LENGTH / 16);
     expect(
       (
         await bearerAuthenticator(longest).authenticate(
