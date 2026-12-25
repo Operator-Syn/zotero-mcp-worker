@@ -354,16 +354,22 @@ describe('connect sign-in', () => {
     const id = 'forged-state-id-0001';
     const nonce = 'forged-nonce';
     const browserNonce = 'forged-browser-nonce';
+    const expiresAt = Math.floor(Date.now() / 1000) + 600;
+    const nonceHash = await hashNonce(browserNonce);
     nonceForToken = nonce;
     await env.OAUTH_KV.put(
       `connect_state:${id}`,
       JSON.stringify({
         returnTo: 'https://evil.example/',
-        nonceHash: await hashNonce(browserNonce),
-        expiresAt: Math.floor(Date.now() / 1000) + 600,
+        nonceHash,
+        expiresAt,
       }),
       { expirationTtl: 600 },
     );
+    await db
+      .prepare('INSERT INTO connect_states (id_hash, return_to, nonce_hash, expires_at) VALUES (?, ?, ?, ?)')
+      .bind(await hashNonce(id), 'https://evil.example/', nonceHash, expiresAt)
+      .run();
     const state = await signValue(STATE_SECRET, 'connect_session', {
       id,
       nonce,
@@ -547,6 +553,123 @@ describe('connect sign-in', () => {
 
       await expect(worker.validateConnectSession(id)).resolves.toBeNull();
     });
+
+    it('makes sign-out win against a renewal already in flight (issue #389)', async () => {
+      const id = await seeded(10, 5 * DAY);
+      let releaseRenewal: () => void = () => {};
+      const renewalGate = new Promise<void>((resolve) => {
+        releaseRenewal = resolve;
+      });
+      let signalRenewal: () => void = () => {};
+      const renewalStarted = new Promise<void>((resolve) => {
+        signalRenewal = resolve;
+      });
+      const gatedDb = new Proxy(env.DB, {
+        get(target, property) {
+          if (property === 'prepare') {
+            return (sql: string) => {
+              const statement = target.prepare(sql);
+              if (!sql.includes('INSERT INTO connect_sessions') || !sql.includes('ON CONFLICT')) return statement;
+              const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
+                new Proxy(stmt, {
+                  get(inner, prop) {
+                    const pause = async (execute: () => Promise<unknown>) => {
+                      signalRenewal();
+                      await renewalGate;
+                      return execute();
+                    };
+                    if (prop === 'all') return async () => pause(() => inner.all());
+                    if (prop === 'run') return async () => pause(() => inner.run());
+                    if (prop === 'bind') {
+                      return (...args: unknown[]) =>
+                        wrap((inner.bind as (...values: unknown[]) => D1PreparedStatement)(...args));
+                    }
+                    const value = Reflect.get(inner, prop) as unknown;
+                    return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(inner) : value;
+                  },
+                });
+              return wrap(statement);
+            };
+          }
+          const value = Reflect.get(target, property) as unknown;
+          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      });
+      const gatedWorker = new AuthWorker(
+        {} as ExecutionContext,
+        {
+          ...env,
+          DB: gatedDb,
+        } as unknown as Env,
+      );
+
+      // The validation pauses on its renewal write; sign-out runs and completes while it is paused.
+      const validating = gatedWorker.validateConnectSession(id);
+      await renewalStarted;
+      await expect(gatedWorker.endConnectSession(id)).resolves.toBeUndefined();
+      await expect(gatedWorker.validateConnectSession(id)).resolves.toBeNull();
+
+      releaseRenewal();
+      await expect(validating).resolves.toBeNull();
+
+      // Neither store gets the session back: the D1 ledger holds a revocation tombstone and KV has no copy.
+      await expect(env.OAUTH_KV.get(`connect_session:${id}`)).resolves.toBeNull();
+      const row = await d1Session(id);
+      expect(row?.expires_at).toBe(0);
+    });
+
+    it('makes sign-out win when a renewal has written D1 and is paused before its KV put (issue #389)', async () => {
+      const id = await seeded(10, 5 * DAY);
+      const sessionKey = `connect_session:${id}`;
+      let releaseKvPut: () => void = () => {};
+      const kvPutGate = new Promise<void>((resolve) => {
+        releaseKvPut = resolve;
+      });
+      let signalKvPut: () => void = () => {};
+      const kvPutStarted = new Promise<void>((resolve) => {
+        signalKvPut = resolve;
+      });
+      const gatedKv = new Proxy(env.OAUTH_KV, {
+        get(target, property) {
+          if (property === 'put') {
+            return async (
+              key: string,
+              value: string,
+              options?: { expiration?: number; expirationTtl?: number; metadata?: unknown },
+            ) => {
+              if (key === sessionKey) {
+                signalKvPut();
+                await kvPutGate;
+              }
+              return target.put(key, value, options);
+            };
+          }
+          const value = Reflect.get(target, property) as unknown;
+          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      });
+      const gatedWorker = new AuthWorker(
+        {} as ExecutionContext,
+        {
+          ...env,
+          OAUTH_KV: gatedKv,
+        } as unknown as Env,
+      );
+
+      // The renewal's D1 upsert has landed; it pauses before writing KV, and sign-out completes meanwhile.
+      const validating = gatedWorker.validateConnectSession(id);
+      await kvPutStarted;
+      await expect(gatedWorker.endConnectSession(id)).resolves.toBeUndefined();
+
+      releaseKvPut();
+      await expect(validating).resolves.toBeNull();
+
+      // The delayed KV put is cleaned up: the old cookie no longer validates and no live copy survives.
+      await expect(env.OAUTH_KV.get(sessionKey)).resolves.toBeNull();
+      await expect(gatedWorker.validateConnectSession(id)).resolves.toBeNull();
+      const row = await d1Session(id);
+      expect(row?.expires_at).toBe(0);
+    });
   });
 
   it('endConnectSession makes a live id unknown at once, and ending it again or an unknown id is quiet', async () => {
@@ -677,17 +800,41 @@ describe('connect sign-in', () => {
     expect(tokenCalls).toHaveLength(0);
   });
 
+  it('does not burn the state when a callback carries a foreign connect_nonce cookie (issue #378)', async () => {
+    const { state, nonceCookie, browserNonce } = await startSignIn();
+    const wrongFirst = browserNonce[0] === 'A' ? 'B' : 'A';
+    const wrong = await SELF.fetch(callbackUrl(state), {
+      headers: { cookie: `connect_nonce=${wrongFirst}${browserNonce.slice(1)}` },
+      redirect: 'manual',
+    });
+    expect(wrong.status).toBe(400);
+    expect(wrong.headers.get('set-cookie')).toBeNull();
+    await expect(accountCount()).resolves.toBe(0);
+
+    // The legitimate browser can still complete the same sign-in after the refused attempt.
+    const right = await SELF.fetch(callbackUrl(state), { headers: { cookie: nonceCookie }, redirect: 'manual' });
+    expect(right.status).toBe(302);
+    expect(right.headers.get('set-cookie')).toMatch(/^connect_session=/);
+    await expect(accountCount()).resolves.toBe(1);
+  });
+
   it('refuses a connect_state record that is expired or absent', async () => {
     const expiredStart = await startSignIn();
     const expiredId = decodeState(expiredStart.state).id;
+    const expiredAt = Math.floor(Date.now() / 1000) - 1;
+    const expiredHash = await hashNonce(expiredStart.browserNonce);
     await env.OAUTH_KV.put(
       `connect_state:${expiredId}`,
       JSON.stringify({
         returnTo: null,
-        nonceHash: await hashNonce(expiredStart.browserNonce),
-        expiresAt: Math.floor(Date.now() / 1000) - 1,
+        nonceHash: expiredHash,
+        expiresAt: expiredAt,
       }),
     );
+    await db
+      .prepare('UPDATE connect_states SET expires_at = ? WHERE id_hash = ?')
+      .bind(expiredAt, await hashNonce(expiredId))
+      .run();
     const expired = await SELF.fetch(callbackUrl(expiredStart.state), {
       headers: { cookie: expiredStart.nonceCookie },
       redirect: 'manual',
@@ -696,9 +843,14 @@ describe('connect sign-in', () => {
     expect(expired.headers.get('set-cookie')).toBeNull();
     await expect(accountCount()).resolves.toBe(0);
 
-    // The same absence the replay path relies on, refused on its own.
+    // The same absence the replay path relies on, refused on its own: both the KV copy and the D1 ledger are gone.
     const missingStart = await startSignIn();
-    await env.OAUTH_KV.delete(`connect_state:${decodeState(missingStart.state).id}`);
+    const missingId = decodeState(missingStart.state).id;
+    await env.OAUTH_KV.delete(`connect_state:${missingId}`);
+    await db
+      .prepare('DELETE FROM connect_states WHERE id_hash = ?')
+      .bind(await hashNonce(missingId))
+      .run();
     const absent = await SELF.fetch(callbackUrl(missingStart.state), {
       headers: { cookie: missingStart.nonceCookie },
       redirect: 'manual',
@@ -840,9 +992,11 @@ describe('KV is the fast path and D1 answers when KV cannot (issue #79)', () => 
       const account = await db.prepare('SELECT id FROM accounts').first<{ id: number }>();
       await expect(down.validateConnectSession(sessionId)).resolves.toEqual({ accountId: account?.id });
 
-      // Sign-out removes the D1 row but cannot reach KV, so it says so instead of claiming it ended the session.
+      // Sign-out replaces the D1 row with a revocation tombstone and cannot reach KV, so it says so instead of
+      // claiming it ended the session.
       await expect(down.endConnectSession(sessionId)).rejects.toThrow();
-      expect(await d1Session(sessionId)).toBeNull();
+      const revoked = await d1Session(sessionId);
+      expect(revoked?.expires_at).toBe(0);
       await expect(down.validateConnectSession(sessionId)).resolves.toBeNull();
     });
 
@@ -987,17 +1141,54 @@ describe('KV is the fast path and D1 answers when KV cannot (issue #79)', () => 
 
       const foreign = await taken('someone-elses-browser-nonce');
       expect(foreign.result).toBeNull();
-      await expect(rowCount('connect_states')).resolves.toBe(0);
+      // A foreign cookie does not burn the state: the legitimate browser can still complete it (issue #378).
+      await expect(rowCount('connect_states')).resolves.toBe(1);
+      await expect(consumeConnectState(stores, foreign.id, foreign.own)).resolves.toEqual({ returnTo });
 
       const late = await taken(null, nowSeconds() + 601);
       expect(late.result).toBeNull();
     });
 
-    it('is refused when KV had it but could not delete it, because one use can no longer be promised', async () => {
-      const { state, browserNonce } = await createConnectState({ kv: env.OAUTH_KV, db: env.DB }, STATE_SECRET, null);
+    it('is taken exactly once when two callbacks race with the KV fast path too (issue #377)', async () => {
+      const stores = { kv: env.OAUTH_KV, db: env.DB };
+      const returnTo = 'https://dash.eisora.syn-forge.com/connect';
+      const { state, browserNonce } = await createConnectState(stores, STATE_SECRET, returnTo);
+      const id = (await verifyConnectState(STATE_SECRET, state))?.id ?? '';
+      await expect(env.OAUTH_KV.get(`connect_state:${id}`)).resolves.not.toBeNull();
+
+      const results = await Promise.all([
+        consumeConnectState(stores, id, browserNonce),
+        consumeConnectState(stores, id, browserNonce),
+      ]);
+
+      expect(results.filter((result) => result !== null)).toHaveLength(1);
+      expect(results.find((result) => result !== null)).toEqual({ returnTo });
+      await expect(rowCount('connect_states')).resolves.toBe(0);
+      await expect(env.OAUTH_KV.get(`connect_state:${id}`)).resolves.toBeNull();
+    });
+
+    it('refuses a foreign or missing browser nonce without burning the state (issue #378)', async () => {
+      const stores = { kv: env.OAUTH_KV, db: env.DB };
+      const { state, browserNonce } = await createConnectState(stores, STATE_SECRET, null);
       const id = (await verifyConnectState(STATE_SECRET, state))?.id ?? '';
 
-      await expect(consumeConnectState({ kv: flakyKv(['delete']), db: env.DB }, id, browserNonce)).resolves.toBeNull();
+      await expect(consumeConnectState(stores, id, 'someone-elses-browser-nonce')).resolves.toBeNull();
+      await expect(consumeConnectState(stores, id, null)).resolves.toBeNull();
+      await expect(rowCount('connect_states')).resolves.toBe(1);
+
+      // The legitimate browser can still complete the sign-in after both refusals, once.
+      await expect(consumeConnectState(stores, id, browserNonce)).resolves.toEqual({ returnTo: null });
+      await expect(consumeConnectState(stores, id, browserNonce)).resolves.toBeNull();
+    });
+
+    it('succeeds when KV could not delete the copy, because D1 owns the one use', async () => {
+      const stores = { kv: flakyKv(['delete']), db: env.DB };
+      const { state, browserNonce } = await createConnectState(stores, STATE_SECRET, null);
+      const id = (await verifyConnectState(STATE_SECRET, state))?.id ?? '';
+
+      await expect(consumeConnectState(stores, id, browserNonce)).resolves.toEqual({ returnTo: null });
+      // The dead KV copy is still there, but the D1 ledger refuses the replay.
+      await expect(consumeConnectState(stores, id, browserNonce)).resolves.toBeNull();
     });
 
     it('is unavailable, not a refusal, when KV had nothing and D1 cannot be asked', async () => {

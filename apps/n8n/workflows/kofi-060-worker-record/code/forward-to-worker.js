@@ -1,6 +1,7 @@
 // Post the exact form body to the Worker so it records the payment: the Worker's token check,
 // mutex (one row per kofi_transaction_id) and classification stay the only authority. Its 200
-// carries `outcome` and `created`, which is how this workflow knows whether to email the donor.
+// carries `received: true`, `outcome` and `created`; `Worker Accepted?` requires that JSON contract
+// (issue #393) as well as HTTP 200, so a proxy or maintenance 200 is a `worker_failed` failure.
 const delivery = $input.first().json;
 // n8n 2.44's Code-node sandbox has no fetch; helpers.httpRequest is the RPC it exposes.
 let response;

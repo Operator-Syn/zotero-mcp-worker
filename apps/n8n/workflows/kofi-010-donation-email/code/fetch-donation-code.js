@@ -1,10 +1,15 @@
 // Fetch the redeemable code the Worker derived for this Ko-fi payment so the email can carry it. The
 // Worker holds the HMAC key and stores only the code's hash; this node sees the plaintext once for the
-// mail. A 5xx is retried once inside this node; if the code still cannot be fetched the mail is sent
-// without the code paragraph (a recorded donation never loses its email) and the failure is logged so it
-// appears in the n8n execution log.
-const delivery = $input.first().json.delivery;
-const attempt = $input.first().json.attempt ?? null;
+// mail. The stored recipient and amount the claim returned (issue #391) travel with the item so the
+// render and send nodes never read them from the replay's delivery fields. A 5xx is retried once
+// inside this node; if the code still cannot be fetched the mail is sent without the code paragraph
+// (a recorded donation never loses its email) and the failure is logged so it appears in the n8n
+// execution log.
+const input = $input.first().json;
+const delivery = input.delivery;
+const attempt = input.attempt ?? null;
+const recipient = input.recipient ?? null;
+const amount = input.amount ?? null;
 const url = $env.KOFI_010_CODE_URL;
 const token = $env.KOFI_010_CODE_TOKEN;
 let code = null;
@@ -64,4 +69,4 @@ if (code === null) {
   );
 }
 
-return [{ json: { delivery, attempt, code, codeStatus: code === null ? 'unavailable' : 'ok', codeError, attempts } }];
+return [{ json: { delivery, attempt, recipient, amount, code, codeStatus: code === null ? 'unavailable' : 'ok', codeError, attempts } }];
