@@ -311,6 +311,24 @@ describe('refreshing', () => {
       expect(error(stale)).toBe('invalid_grant');
     }));
 
+  it('keeps the previous refresh token working as retry grace, and re-arms it on every replay', () =>
+    withHarness(async (h) => {
+      // Rotation is not an enforced revocation property: the library keeps the immediately-previous refresh token
+      // alive so a lost response can be retried, and a replay of it re-arms that grace.
+      const { clientId, tokens } = await h.connect();
+      const b = await h.refresh(clientId, tokens.refresh);
+      expect(b.status).toBe(200);
+      const c = await h.refresh(clientId, tokens.refresh);
+      expect(c.status).toBe(200);
+      expect(c.refresh).not.toBe(b.refresh);
+      // B is now the previous-of-previous, so it is refused.
+      const refusedB = await h.refresh(clientId, b.refresh);
+      expect(refusedB.status).toBe(400);
+      expect(error(refusedB)).toBe('invalid_grant');
+      // A is still the previous token of the live one and can be replayed again, as many times as the caller likes.
+      expect((await h.refresh(clientId, tokens.refresh)).status).toBe(200);
+    }));
+
   it('is refused for a different client than the one the token was given to', () =>
     withHarness(async (h) => {
       const { tokens } = await h.connect();
