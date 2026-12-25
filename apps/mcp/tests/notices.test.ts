@@ -1,6 +1,6 @@
 import { TenantsRepository } from '@zmcp/core';
+import { clearLibraryCache } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearLibraryCache } from '../src/zotero';
 import {
   captureConsole,
   db,
