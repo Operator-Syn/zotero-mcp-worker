@@ -99,6 +99,17 @@ const STYLES = `
   }
 `;
 
+/**
+ * The page may not be framed, so nobody can lay a transparent frame over the one button and have the reader press it.
+ * The policy names only what the page uses: its inline `<style>` and its own form post. Every response carries it,
+ * including the 405 and 503 plain-text answers, so no path is the exception.
+ */
+const ANTI_FRAMING_HEADERS = {
+  'x-frame-options': 'DENY',
+  'content-security-policy':
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+} as const;
+
 function page(title: string, text: string, withButton: boolean): Response {
   const button = withButton
     ? `<form method="post" action=""><button type="submit">${escapeHtml(UNSUBSCRIBE_CONFIRM_ACTION)}</button></form>`
@@ -129,6 +140,7 @@ ${button}
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
+      ...ANTI_FRAMING_HEADERS,
     },
   });
 }
@@ -148,6 +160,7 @@ function unavailable(): Response {
       'content-type': 'text/plain; charset=utf-8',
       'cache-control': 'no-store',
       'retry-after': '5',
+      ...ANTI_FRAMING_HEADERS,
     },
   });
 }
@@ -161,6 +174,7 @@ export async function handleEmailUnsubscribe(request: Request, env: Env): Promis
         allow: 'GET, POST',
         'content-type': 'text/plain; charset=utf-8',
         'cache-control': 'no-store',
+        ...ANTI_FRAMING_HEADERS,
       },
     });
   }

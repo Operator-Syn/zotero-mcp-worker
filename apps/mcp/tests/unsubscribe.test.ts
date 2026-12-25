@@ -326,6 +326,32 @@ describe('the unsubscribe route is sessionless and not an oracle for an address'
     expect(html).toContain('<form method="post" action=""><button type="submit">Stop these emails</button></form>');
   });
 
+  it('forbids framing on every response path: confirmation, done, 405 and 503', async () => {
+    const token = `${UNSUBSCRIBE_PATH}zmcpu_${'A'.repeat(43)}`;
+    const policy = [
+      "default-src 'none'",
+      "style-src 'unsafe-inline'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'none'",
+    ].join('; ');
+    const responses = {
+      confirmation: await worker.fetch(unsubscribeRequest(token, 'GET'), env(), CTX),
+      done: await worker.fetch(unsubscribeRequest(token, 'POST'), env(), CTX),
+      methodNotAllowed: await worker.fetch(new Request(new URL(token, ORIGIN), { method: 'PUT' }), env(), CTX),
+    };
+    await DB.prepare('DROP TABLE IF EXISTS email_unsubscribe_tokens').run();
+    const unavailable = await worker.fetch(unsubscribeRequest(token, 'POST'), env(), CTX);
+    expect(responses.confirmation.status).toBe(200);
+    expect(responses.done.status).toBe(200);
+    expect(responses.methodNotAllowed.status).toBe(405);
+    expect(unavailable.status).toBe(503);
+    for (const response of [...Object.values(responses), unavailable]) {
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.get('content-security-policy')).toBe(policy);
+    }
+  });
+
   it('keeps the first withdrawal on a repeated click and allows only GET and POST', async () => {
     await grant();
     await expect(marketing('marketing:repeat')).resolves.toMatchObject({ status: 'sent' });

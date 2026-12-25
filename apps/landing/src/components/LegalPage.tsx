@@ -125,7 +125,7 @@ function Rail({ path }: { readonly path: LegalPath }) {
                 <a
                   href={document.href}
                   aria-current={document.href === path ? 'page' : undefined}
-                  className="folder-tab inline-block no-underline"
+                  className="folder-tab no-underline"
                 >
                   {document.tab}
                 </a>

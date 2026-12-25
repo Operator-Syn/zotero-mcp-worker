@@ -460,9 +460,13 @@
 
   /* A folder tab. Every tab ends on the same baseline: an inactive one is shorter, the active one stands taller.
      Never translate a tab down to look inactive: a translate does not move the layout box, so the tab's bottom
-     overhangs the rule it should sit on and floats over the page below. The parent aligns bottoms (items-end). */
+     overhangs the rule it should sit on and floats over the page below. The parent aligns bottoms (items-end).
+     A tab is at least 2.75rem (44px) tall, the active one 0.35rem taller; the label sits on the bottom edge. */
   .folder-tab {
     position: relative;
+    display: inline-flex;
+    align-items: flex-end;
+    min-height: 2.75rem;
     padding: 0.35rem 1.1rem 0.45rem;
     background: var(--color-manila);
     color: var(--color-ink);
@@ -473,14 +477,14 @@
     border: 1px solid var(--color-manila-deep);
     border-bottom: 0;
     transition:
-      padding-top var(--dur-base) var(--ease-spring),
+      min-height var(--dur-base) var(--ease-spring),
       background-color var(--dur-fast) ease;
   }
   .folder-tab:hover,
   .folder-tab[aria-current="true"],
   .folder-tab[aria-current="page"],
   .folder-tab[aria-pressed="true"] {
-    padding-top: 0.7rem;
+    min-height: 3.1rem;
     background: #f0d894;
   }
 

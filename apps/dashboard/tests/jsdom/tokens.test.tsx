@@ -160,6 +160,16 @@ describe('making a token', () => {
     expect(window.location.href).not.toContain(SECRET);
   });
 
+  it('offers a dismiss button that is never disabled, so it carries no disabled style', async () => {
+    const { api } = stub({ 'GET /connect/tokens': () => list([]), 'POST /connect/tokens/create': made });
+    await makeOne(api);
+    await screen.findByRole('group', { name: /Copy this token now/ });
+
+    const dismiss = screen.getByRole('button', { name: 'I have copied it' });
+    expect((dismiss as HTMLButtonElement).disabled).toBe(false);
+    expect(dismiss.className).not.toContain('disabled:');
+  });
+
   it('removes the token from the page when it is dismissed, and it cannot be brought back', async () => {
     const { api, sent } = stub({ 'GET /connect/tokens': () => list([]), 'POST /connect/tokens/create': made });
     await makeOne(api);

@@ -9,8 +9,6 @@ import { SignInLink } from './SignInLink';
 const FACTS = [
   'The service is open to anyone with a Google account and a Zotero key.',
   'There is no charge for using it.',
-  'It is unofficial: not affiliated with, or endorsed by, Zotero.',
-  'Every author, title, key and library on this page is invented.',
 ] as const;
 
 /** The close: the sign-in link, and the plain facts a visitor should know before starting. */
