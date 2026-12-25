@@ -120,14 +120,14 @@ then publish/activate in this order:
    `kofi-070-other-type` (the type workflows)
 4. `kofi-001-webhook-intake` (the intake, **last**: it carries `/webhook/kofi`)
 
-| id                                                             | workflow                  |
-| -------------------------------------------------------------- | ------------------------- |
-| `eIs0rAK0fI090Wf1`                                             | `kofi-090-workflow-log`   |
+| id                                                             | workflow                      |
+| -------------------------------------------------------------- | ----------------------------- |
+| `eIs0rAK0fI090Wf1`                                             | `kofi-090-workflow-log`       |
 | `eIs0rAK0fI100Wf1`                                             | `kofi-100-workflow-log-prune` |
-| `eIs0rAK0fI060Wf1`                                             | `kofi-060-worker-record`  |
-| `eIs0rAK0fI010Wf1`                                             | `kofi-010-donation-email` |
-| `eIs0rAK0fI020Wf1`, `…030Wf1`, `…040Wf1`, `…050Wf1`, `…070Wf1` | the type workflows        |
-| `eIs0rAK0fI001Wf1`                                             | `kofi-001-webhook-intake` |
+| `eIs0rAK0fI060Wf1`                                             | `kofi-060-worker-record`      |
+| `eIs0rAK0fI010Wf1`                                             | `kofi-010-donation-email`     |
+| `eIs0rAK0fI020Wf1`, `…030Wf1`, `…040Wf1`, `…050Wf1`, `…070Wf1` | the type workflows            |
+| `eIs0rAK0fI001Wf1`                                             | `kofi-001-webhook-intake`     |
 
 `./scripts/workflows.sh status` must read `armed` for all ten. Publishing the intake last means no
 delivery can reach a route whose workflow is not yet armed; during the window before it is armed the
