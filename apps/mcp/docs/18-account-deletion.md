@@ -3,8 +3,10 @@
 A signed-in person can schedule their account for deletion from the Connect page. The request records a durable
 7-day grace period on the account, signs out every browser and ends every connected agent at once, and leaves the
 Zotero key, tenant, usage counts and money rows in place until the grace period ends. A later Google sign-in during
-the grace period can cancel the deletion. After 7 days the Worker's 15-minute cron purges the account's personal
-data and stored file copies, while kept money and audit rows are anonymised under one per-account placeholder.
+the grace period can cancel the deletion. A successful request also sends a `farewell` service email naming the
+scheduled date and the cancellation path; a failed revocation sends nothing until the retry succeeds. After 7
+days the Worker's 15-minute cron purges the account's personal data and stored file copies, while kept money and
+audit rows are anonymised under one per-account placeholder.
 
 ## Schema and core
 
@@ -18,7 +20,7 @@ the due lookup, `connect_sessions.pending` (0 by default), and rebuilds `audit_e
   grace period; the schedule is always `requestedAt + ACCOUNT_DELETION_GRACE_MS` (7 days).
 - `state(accountId)` / `cancel(accountId)`: read the pending state and clear both columns.
 - `dueAccounts(nowMs, limit)` / `tenantsForAccount(accountId)` / `deleteTenantTokens(accountId)`.
-- `purge(accountId, placeholder, email)`: one `db.batch()` that anonymises `email_log`, `kofi_donations`,
+- `purge(accountId, placeholder, email)`: one `db.batch()` that anonymises `email_log` (including the `account:<id>` farewell row), `kofi_donations`,
   `donation_invoices` and `audit_events` under `deleted-user-<16 hex>`; deletes `email_consent` and
   `email_unsubscribe_tokens` for the account email (lowercased and trimmed); then deletes `file_links`,
   `zotero_credentials`, `tenant_tokens`, `usage_daily`, `usage_rate`, `usage_notices`, `tenant_admissions`,
@@ -29,13 +31,13 @@ the due lookup, `connect_sessions.pending` (0 by default), and rebuilds `audit_e
 
 ## Routes on the MCP Worker
 
-| Route                              | Behaviour                                                                                                                                                                                                                                                                    |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /connect/account/deletion`   | Signed in: records the schedule idempotently, calls `AUTH.revokeAccountGrants(accountId)` and `AUTH.endAccountSessions(accountId)`, deletes the account's `tenant_tokens`, clears the Connect cookie and answers `200 { pendingDeletion: true, requestedAt, scheduledFor }`. |
-| `DELETE /connect/account/deletion` | Signed in pending session: clears both columns, calls `AUTH.clearAccountPending(accountId)` and answers `200 { pendingDeletion: false }`. Old sessions, grants and tokens stay dead.                                                                                         |
-| `GET /connect/state`               | While pending, answers the pending shape with `pendingDeletion: true`, `requestedAt`, `scheduledFor`, the account email and no connected details; every other Connect route refuses with `403 { error: PENDING_DELETION_REFUSAL }`.                                          |
-| `/authorize` and consent           | The authorization Worker refuses a pending account at the Google callback and at consent with `access_denied`.                                                                                                                                                               |
-| `/connect/signout`                 | Remains available on the pending notice; it ends the pending session like any other.                                                                                                                                                                                         |
+| Route                              | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /connect/account/deletion`   | Signed in: records the schedule idempotently, calls `AUTH.revokeAccountGrants(accountId)` and `AUTH.endAccountSessions(accountId)`, deletes the account's `tenant_tokens`, sends `farewell` once per `requestedAt` under `account:<id>` (only after revocation succeeds; a `502` sends nothing until retry), clears the Connect cookie and answers `200 { pendingDeletion: true, requestedAt, scheduledFor }`. |
+| `DELETE /connect/account/deletion` | Signed in pending session: clears both columns, calls `AUTH.clearAccountPending(accountId)` and answers `200 { pendingDeletion: false }`. Old sessions, grants and tokens stay dead.                                                                                                                                                                                                                           |
+| `GET /connect/state`               | While pending, answers the pending shape with `pendingDeletion: true`, `requestedAt`, `scheduledFor`, the account email and no connected details; every other Connect route refuses with `403 { error: PENDING_DELETION_REFUSAL }`.                                                                                                                                                                            |
+| `/authorize` and consent           | The authorization Worker refuses a pending account at the Google callback and at consent with `access_denied`.                                                                                                                                                                                                                                                                                                 |
+| `/connect/signout`                 | Remains available on the pending notice; it ends the pending session like any other.                                                                                                                                                                                                                                                                                                                           |
 
 `validateConnectSession` checks the account's pending state: a session created before the request (`pending = 0`)
 is refused while the account is pending even if a stale KV or D1 copy still exists. A sign-in during the grace
@@ -69,7 +71,8 @@ R2 copies, and a run that fails R2 is retried.
   cancel, and grant revocation through the provider API.
 - `apps/auth/tests/oauth.test.ts` — pending refusal at the Google callback and consent.
 - `apps/mcp/tests/account-deletion.test.ts` — request, cross-device revocation and pending refusals, cancel, the
-  scheduled purge before/at the due instant, and retry after an auth RPC or R2 failure.
+  `farewell` mail once per request (duplicate/cancel silent, failed revocation silent until retry), the scheduled
+  purge before/at the due instant, and retry after an auth RPC or R2 failure.
 - `apps/dashboard/tests/jsdom/account-deletion.test.tsx` and `accountDeletionMotion.test.ts` — the Delete account
   control and confirmation, the notice and Cancel flow, and the motion rules.
 - `apps/landing/tests/legal.test.tsx` — privacy and terms copy held to this code.
