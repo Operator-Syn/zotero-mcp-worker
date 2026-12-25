@@ -111,7 +111,7 @@ describe('the scanner reaches every source file and every way of loading code', 
 
   it.each([
     ['a computed import', "const name = 'x'; await import(name);"],
-    ['a template import', 'await import(`./${name}.ts`);'],
+    ['a template import', 'await import(`./' + '${name}.ts`);'],
     ['a concatenated require', "require('./' + name);"],
     ['a computed require', 'require(specifier);'],
     [
