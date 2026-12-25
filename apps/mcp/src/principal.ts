@@ -53,8 +53,8 @@ import {
   type ZoteroAccess,
   ZoteroError,
 } from '@zmcp/mcp-core';
-import { acquireRender, concurrencyRefused, type RenderLease, releaseRender } from './rendergate';
-import { acquireHostSlot, type HostLease, releaseHostSlot } from './renderqueue';
+import { acquireRender, concurrencyRefused, type RenderLease, releaseRender, renewRender } from './rendergate';
+import { acquireHostSlot, type HostLease, releaseHostSlot, renewHostSlot } from './renderqueue';
 
 export type TenancyMode = 'off' | 'on';
 
@@ -371,11 +371,12 @@ export interface UsageCharge {
 }
 
 /**
- * `release` and `releaseHost` are present only for a render that reserved the
- * per-tenant slot and the global host slot. The caller that dispatches the
- * request must call both in a `finally`, host slot first; the gate returns
- * them itself on every refusal after the acquire, and never hands either out
- * on a failed admission.
+ * `release`, `releaseHost` and `renew` are present only for a render that
+ * reserved the per-tenant slot and the global host slot. The caller that
+ * dispatches the request must call both releases in a `finally`, host slot
+ * first, and `renew` before each tool entry while the batch is still running;
+ * the gate returns them itself on every refusal after the acquire, and never
+ * hands either out on a failed admission.
  */
 export type GateOutcome =
   | {
@@ -385,6 +386,11 @@ export type GateOutcome =
       releaseHost?: () => Promise<void>;
       /** Returns the per-tenant render slot. */
       release?: () => Promise<void>;
+      /**
+       * Refreshes both render leases so a long sequential batch stays admitted
+       * past the TTL; present exactly when `releaseHost` is.
+       */
+      renew?: () => Promise<void>;
       /** What the daily charge left behind; present exactly when a tool call was charged. */
       charge?: UsageCharge;
       /**
@@ -590,6 +596,22 @@ async function continueWithTenant(
       boostUntil: tenant.boostUntil,
       release: () => releaseRender(env, tenant.id, reservation.lease),
       releaseHost: () => releaseHostSlot(env, reservation.host),
+      renew: async () => {
+        const [slot, host] = await Promise.all([
+          renewRender(env, tenant.id, reservation.lease).catch((failure) => {
+            // The alarm is the backstop; a failed renewal must not abort a
+            // render that is already running under the lease.
+            console.error('render slot renewal failed; the alarm will reclaim it', failure);
+            return false;
+          }),
+          renewHostSlot(env, reservation.host).catch((failure) => {
+            console.error('render host slot renewal failed; the alarm will reclaim it', failure);
+            return false;
+          }),
+        ]);
+        if (!slot) console.error('render slot renewal refused; the slot was already reclaimable');
+        if (!host) console.error('render host slot renewal refused; the host was already reclaimable');
+      },
     };
   } finally {
     if (reservation !== null && !handedOff) {
