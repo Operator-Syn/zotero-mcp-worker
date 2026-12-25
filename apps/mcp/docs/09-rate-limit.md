@@ -92,16 +92,16 @@ caller's decision later, not a migration.
 
 `zotero_list_children` and `zotero_get_annotations` take up to 25 keys, and `zotero_search` can fetch several upstream pages when a tag, `hasNotes` or `hasAnnotations` is set. A request that spends several Zotero calls cannot cost one, or batching would be a way round the limit, so the gate prices each `tools/call` from its arguments with `toolReadUnits` (`@zmcp/mcp-core`, `src/batch.ts`) **before anything upstream**, and charges that many read units on the bucket and on the daily cap together:
 
-| Call                                                              | Read units                                        |
-| ----------------------------------------------------------------- | ------------------------------------------------- |
-| any other read                                                    | 1                                                 |
-| `zotero_list_children` / `zotero_get_annotations`, one key        | 1                                                 |
-| the same with a list                                              | one per distinct key, at most 25                  |
-| `zotero_search` with a `tag`                                      | 3 (the search and up to two parent lookups)       |
-| `zotero_search` with `hasNotes: true`                             | 9                                                 |
-| with `hasAnnotations: true`                                       | 13                                                |
-| with both                                                         | 18                                                |
-| with a tag as well                                                | 4 pages × 3 calls + the scans, up to 26           |
+| Call                                                       | Read units                                  |
+| ---------------------------------------------------------- | ------------------------------------------- |
+| any other read                                             | 1                                           |
+| `zotero_list_children` / `zotero_get_annotations`, one key | 1                                           |
+| the same with a list                                       | one per distinct key, at most 25            |
+| `zotero_search` with a `tag`                               | 3 (the search and up to two parent lookups) |
+| `zotero_search` with `hasNotes: true`                      | 9                                           |
+| with `hasAnnotations: true`                                | 13                                          |
+| with both                                                  | 18                                          |
+| with a tag as well                                         | 4 pages × 3 calls + the scans, up to 26     |
 
 The numbers are the upstream calls the call can make, worst case, from the same constants the tool is bounded by, and a test holds the tool under them. The price is the ceiling and is never refunded: a cheaper answer when the library turns out small would be a price a caller could farm. The tool and the gate read the keys through the same parser, so they cannot disagree. A malformed argument (an over-long list, a non-string entry, both key forms at once, a flag that is not `true` or `false`) is refused by the tool before any request and is charged one, because a refusal does no upstream work. A repeated key is charged and fetched once. The sum over a JSON-RPC batch is one draw on the bucket, so a request whose keys add up to more than the bucket (360, or 720 boosted) can never fit; the refusal says to split it instead of to retry. The render weight is unchanged.
 
