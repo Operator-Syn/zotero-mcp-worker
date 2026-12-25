@@ -40,7 +40,7 @@ Evidence it works: the whole suite runs the library through this store, and `tes
 | `GET /oauth/google/callback`                    | browser   | Google's answer; the allow-list and the pin; then a code for the connector                                               |
 | `POST /oauth/token`                             | connector | Code exchange and refresh                                                                                                |
 
-Every other path is unchanged. The bare `/.well-known/oauth-protected-resource` is deliberately a `404`: the metadata is for the resource `<base>/mcp`, the challenge above names its exact address, and RFC 9728 puts the path after the well-known prefix.
+Every other path is unchanged. The resource metadata is also served at the bare `/.well-known/oauth-protected-resource`, as the same document: OpenAI's guide names that path, and a client that has no challenge to follow may try it first. This server has one resource, so there is no other document the bare path could mean. Any other path under `/.well-known/` is a `404` that says nothing, so a client goes on to the next one it knows.
 
 The server publishes only `PUBLIC_BASE_URL`. Every request is handed to the library under that address, whatever name it arrived under, so the metadata, the issuer and the redirects never depend on how the proxy forwards the scheme or the host. `X-Forwarded-*` is never read.
 
