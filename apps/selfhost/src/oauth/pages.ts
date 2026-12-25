@@ -131,9 +131,14 @@ export function errorPage(input: { title: string; message: string; returnTo?: st
 }
 
 /**
- * A page as a response: not framed, cached, sniffed or given a referrer, and with a policy that allows its own
- * styling and nothing else. Headers already set (the consent cookie the provider library adds) are kept; the policy
- * is this file's, replacing the library's, which only forbade framing.
+ * A page as a response: not framed, cached or sniffed, given no referrer to any other site, and with a policy that
+ * allows its own styling and nothing else. Headers already set (the consent cookie the provider library adds) are
+ * kept; the policy is this file's, replacing the library's, which only forbade framing.
+ *
+ * The referrer policy is `same-origin`, not `no-referrer`: with `no-referrer` a browser serialises the `Origin` of the
+ * consent form's POST as `null` (Fetch, "append a request `Origin` header"), and `guard.ts` rightly refuses `null`, so
+ * the person could never approve. `same-origin` sends nothing to Google or to the app the person is sent back to, and
+ * leaves `Origin` as this server's own name on a form posted back to it.
  */
 export function htmlResponse(html: string, status: number, headers?: Headers): Response {
   const out = new Headers(headers);
@@ -145,6 +150,6 @@ export function htmlResponse(html: string, status: number, headers?: Headers): R
   out.set('X-Frame-Options', 'DENY');
   out.set('Cache-Control', 'no-store');
   out.set('X-Content-Type-Options', 'nosniff');
-  out.set('Referrer-Policy', 'no-referrer');
+  out.set('Referrer-Policy', 'same-origin');
   return new Response(html, { status, headers: out });
 }
