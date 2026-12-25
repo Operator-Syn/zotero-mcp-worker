@@ -1,0 +1,89 @@
+{
+  "name": "kofi-090-workflow-log",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "c2b0d0f2-0090-4222-8222-000000000001",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "@file:sql/workflow-log-insert.sql",
+        "options": {
+          "queryReplacement": "={{ [ $json.workflow ?? null, $json.executionId ?? null, $json.stage ?? null, $json.level ?? 'info', typeof $json.kofiTransactionId === 'string' ? $json.kofiTransactionId.slice(0, 100) : null, typeof $json.messageId === 'string' ? $json.messageId.slice(0, 100) : null, $json.outcome ?? null, $json.detail ?? null, $json.error ?? null ] }}"
+        }
+      },
+      "id": "c2b0d0f2-0090-4222-8222-000000000002",
+      "name": "Insert Log Row",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ON_IMPORT",
+          "name": "Eisora Log DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { logged: true } }];"
+      },
+      "id": "c2b0d0f2-0090-4222-8222-000000000003",
+      "name": "Result Logged",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Insert Log Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Log Row": {
+      "main": [
+        [
+          {
+            "node": "Result Logged",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "active": false,
+  "id": "eIs0rAK0fI090Wf1"
+}

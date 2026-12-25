@@ -67,7 +67,16 @@ claim-state URLs the workflow reads (`KOFI_010_EMAIL_CLAIM_URL`, `KOFI_010_EMAIL
 ```sh
 cp workflows/kofi-010-donation-email/.env.example workflows/kofi-010-donation-email/.env
 chmod 600 workflows/kofi-010-donation-email/.env   # then set KOFI_010_CODE_TOKEN
+cp workflows/kofi-060-worker-record/.env.example workflows/kofi-060-worker-record/.env
+chmod 600 workflows/kofi-060-worker-record/.env    # the Worker URL; no secret in it
 ```
+
+The forward step moved to `kofi-060-worker-record`, so `KOFI_010_WORKER_URL` is now read from that
+workflow's `.env` (the variable keeps its name; `compose.yaml` lists both files, each
+`required: false`, so a missing file fails closed: the forward answers `worker_unreachable` and Ko-fi
+gets `500`, never a `200`). The existing `kofi-010-donation-email/.env` is not renamed or moved; its
+`KOFI_010_WORKER_URL` line is no longer read and can stay until the next edit. Recreate the `n8n`
+service afterwards (`docker compose up -d n8n`) so the new `env_file` is injected.
 
 Before the Worker that adds `/kofi/email/claim|sent|failed` deploys, apply migration `0026` to the
 remote D1 from `apps/mcp` (`0026_kofi_claim_email_state.sql` is additive — the old Worker keeps
@@ -81,8 +90,8 @@ bunx wrangler d1 migrations apply zotero-mcp-tenants --remote
 
 Create the workflow log table once on the host and create the **`Eisora Log DB`** credential in the
 n8n UI (over NetBird): Credentials → New → Postgres, host `postgres`, port `5432`, database `n8n`,
-user `n8n`, password the stack `.env`'s `POSTGRES_PASSWORD`, SSL disabled. All `Log …` nodes name
-that credential; import remaps the id by name.
+user `n8n`, password the stack `.env`'s `POSTGRES_PASSWORD`, SSL disabled. Only `kofi-090-workflow-log` names that credential (its one
+Postgres node); import remaps the id by name.
 
 ```sh
 docker compose exec -T postgres psql -U n8n -d n8n < infra/postgres/01-workflow-log.sql
@@ -93,11 +102,31 @@ docker compose exec -T postgres psql -U n8n -d n8n < infra/postgres/01-workflow-
 ./scripts/workflows.sh import
 ```
 
-Import creates or updates both workflows and disarms them. Then in the n8n UI (over NetBird), open
-`kofi-001-webhook-intake` and `kofi-010-donation-email`: confirm `kofi-001`'s Postgres nodes name
-`Eisora Log DB`, confirm `kofi-010`'s `Send Claim Email` still names `Eisora Gmail` and its `Log …`
-nodes name `Eisora Log DB`, and publish/activate **both**. `./scripts/workflows.sh status` must read
-`armed` for both; the intake must be the one carrying `/webhook/kofi`.
+Import creates or updates all nine workflows and disarms them. Import order does not matter (it
+upserts by id), but **publish order does**, because each workflow calls the ones below it by id and a
+call to a workflow that is not published fails. In the n8n UI (over NetBird), confirm
+`kofi-090-workflow-log`'s `Insert Log Row` names `Eisora Log DB` and `kofi-010`'s `Send Claim Email`
+still names `Eisora Gmail`, then publish/activate in this order:
+
+1. `kofi-090-workflow-log` (the logger; every other workflow calls it)
+2. `kofi-060-worker-record` and `kofi-010-donation-email` (the shared steps)
+3. `kofi-020-tip`, `kofi-030-monthly`, `kofi-040-membership`, `kofi-050-shop-order`,
+   `kofi-070-other-type` (the type workflows)
+4. `kofi-001-webhook-intake` (the intake, **last**: it carries `/webhook/kofi`)
+
+| id                                                             | workflow                  |
+| -------------------------------------------------------------- | ------------------------- |
+| `eIs0rAK0fI090Wf1`                                             | `kofi-090-workflow-log`   |
+| `eIs0rAK0fI060Wf1`                                             | `kofi-060-worker-record`  |
+| `eIs0rAK0fI010Wf1`                                             | `kofi-010-donation-email` |
+| `eIs0rAK0fI020Wf1`, `…030Wf1`, `…040Wf1`, `…050Wf1`, `…070Wf1` | the type workflows        |
+| `eIs0rAK0fI001Wf1`                                             | `kofi-001-webhook-intake` |
+
+`./scripts/workflows.sh status` must read `armed` for all nine. Publishing the intake last means no
+delivery can reach a route whose workflow is not yet armed; during the window before it is armed the
+public webhook answers `404` as it does today. An unpublished workflow later is safe too: the intake
+answers Ko-fi `500` (retry) when a child or shared step is down, and a down logger loses rows only.
+After any import, all nine are disarmed again: republish in the same order.
 
 Finally set Ko-fi's webhook URL (`https://ko-fi.com/manage/webhooks`) to:
 
@@ -107,7 +136,7 @@ https://eisora-n8n.yashindo.syn-forge.com/webhook/kofi
 
 Ko-fi allows one webhook URL per page, so this replaces the Worker URL directly. The verification
 token stays in the Worker's `KOFI_WEBHOOK_TOKEN` secret: `kofi-001-webhook-intake` owns this path,
-logs the delivery, and passes Ko-fi's body through `kofi-010-donation-email` to the Worker, which is
+logs the delivery, routes it, and `kofi-060-worker-record` passes Ko-fi's body to the Worker, which is
 the one that checks it. The body is unchanged except for Ko-fi's test sample (below).
 
 ## 5. Checking a delivery
@@ -117,7 +146,7 @@ the one that checks it. The body is unchanged except for Ko-fi's test sample (be
   sample mints a real redeem code and mails it to Ko-fi's `example.com` address, so the mail bounces
   into the sending mailbox. The Worker's test rows are the ones whose id starts with `kofi-test-`.
 - A real delivery writes an `intake` row with the payload's claimed `type`, `amount`, `currency`
-  and subscription flags BEFORE the handoff, then the processing workflow's terminal rows, so the
+  and subscription flags BEFORE it is routed, then the type workflow's `route` and `result` rows and the shared steps' rows, so the
   delivery is diagnosable without n8n's execution retention window:
 
   ```sh
