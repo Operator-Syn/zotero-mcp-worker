@@ -8,7 +8,7 @@
 
 import { type Config, ConfigError, loadConfig } from './config';
 import { DirectoryObjectStore } from './object-store';
-import { listen, MCP_PATH } from './server';
+import { listen, MCP_PATH, type RunningServer } from './server';
 import { startSweeper } from './sweep';
 
 export async function main(env: Record<string, string | undefined> = process.env): Promise<number> {
@@ -21,9 +21,19 @@ export async function main(env: Record<string, string | undefined> = process.env
     return 1;
   }
 
-  const store = await DirectoryObjectStore.open(config.storeDir);
+  // Everything past the configuration check can still fail for an ordinary reason: the store path is a file, the port
+  // is taken, the directory is not writable. One line naming the cause and exit 1, never a stack trace.
+  let store: DirectoryObjectStore;
+  let server: RunningServer;
+  try {
+    store = await DirectoryObjectStore.open(config.storeDir);
+    server = listen({ config, store });
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    console.error(`eisora-selfhost: failed to start: ${cause}`);
+    return 1;
+  }
   const sweeper = startSweeper(store);
-  const server = listen({ config, store });
 
   console.log(
     [
