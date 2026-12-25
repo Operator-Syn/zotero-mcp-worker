@@ -50,12 +50,15 @@ same `KOFI_010_CODE_TOKEN` bearer as `/kofi/code`:
 
 | route | body | answer | meaning |
 |---|---|---|---|
-| `POST /kofi/email/claim` | `{ kofi_transaction_id }` | `200 { send: true, attempt }` | this execution may send; `attempt` is the claim number it carries back |
+| `POST /kofi/email/claim` | `{ kofi_transaction_id }` | `200 { send: true, attempt, recipient, amount }` | this execution may send; `attempt` is the claim number, and `recipient`/`amount` are the stored payment row's values the workflow renders and sends to |
+| | | `500 { error: 'internal' }` | a stored pending row with no address or amount is refused closed, never granted |
 | | | `200 { send: false, state: 'sent' }` | the email was already sent; skip |
 | | | `200 { send: false, state: 'in_progress' }` | another execution holds a live claim; answer `500` so Ko-fi retries |
 | | | `200 { send: false, state: 'not_claimable' }` | the payment is not `pending`/unclaimed; skip |
 | `POST /kofi/email/sent` | `{ kofi_transaction_id, attempt }` | `200 { marked: boolean }` | Gmail accepted the message; `false` means the claim was stale or already settled |
 | `POST /kofi/email/failed` | `{ kofi_transaction_id, attempt }` | `200 { marked: boolean }` | Gmail failed; the next Ko-fi retry may claim the email again |
+
+A granted claim returns the stored `recipient` and `amount` from the `kofi_donations` row; the workflow renders and sends to those values only, never the replayed delivery's fields. A stored pending row missing either is refused rather than granted (issue #391).
 
 A claim is a lease of ten minutes (`KOFI_EMAIL_CLAIM_LEASE_MS` in `@zmcp/core`): a `sending` row older
 than that may be claimed again, so an execution that died after claiming cannot strand the email. A
@@ -126,25 +129,29 @@ answer.
 - `Should Email?` — `body.outcome === 'pending'` (a replay is included: the claim decides whether the
   email is still unsent). Any other outcome (`no_email`, `ignored:*`) is logged and answered `ok`.
 - `Claim Email Send` — Code node (`code/claim-email-send.js`). `POST`s `{ kofi_transaction_id }` to
-  `KOFI_010_EMAIL_CLAIM_URL` with the bearer and returns `{ ...input, claim, attempt, claimStatus,
-  claimError }`, where `claim` is `granted`, `sent`, `in_progress`, `not_claimable` or `error`. It
-  never throws; a transport or Worker failure becomes `claim: 'error'`.
+  `KOFI_010_EMAIL_CLAIM_URL` with the bearer and returns `{ ...input, claim, attempt, recipient, amount, claimStatus,
+  claimError }`, where `claim` is `granted`, `sent`, `in_progress`, `not_claimable` or `error`. A granted
+  answer must carry the stored `recipient` and `amount`; without either it is treated as an error rather than
+  sending to a field from the replayed delivery. It never throws; a transport or Worker failure becomes
+  `claim: 'error'`.
 - `Claim Granted?` — `claim === 'granted'`.
 - `Claim Retryable?` — `claim === 'in_progress' || claim === 'error'`; those return
   `{ respond: 'email_retry' }` so the caller answers Ko-fi `500` and the retry is meaningful. `sent`
   and `not_claimable` return `{ respond: 'ok' }`.
 - `Fetch Donation Code` — `POST`s `{ kofi_transaction_id: delivery.kofiTransactionId }` to
   `KOFI_010_CODE_URL` with `Authorization: Bearer $env.KOFI_010_CODE_TOKEN`, retrying once on a 5xx
-  inside the node. Returns `{ delivery, attempt, code, codeStatus, codeError, attempts }`; a
+  inside the node. Returns `{ delivery, attempt, recipient, amount, code, codeStatus, codeError, attempts }`,
+  carrying the stored recipient and amount forward; a
   still-failed fetch sets `code: null`, `codeStatus: 'unavailable'` and the reason in `codeError` so
   the email still goes out and the log records why.
 - `Render Claim Email` — Code node (`code/render-claim-email.js`). Builds `emailSubject` and
   `emailHtml` in the same branded inline-styled shell as `packages/core/src/mail-templates/shared.ts`
-  and `palette.ts`, escapes every dynamic value, formats the amount to two decimals, and returns the
-  input fields plus `emailSubject`/`emailHtml`. The redeem code appears only in the HTML body slip,
-  never in the subject, logs or console. It also reads `delivery.emailHint` (see "The email").
+  and `palette.ts`, escapes every dynamic value, formats the stored `amount` to two decimals, and returns the
+  input fields plus `emailSubject`/`emailHtml`. It fails closed if the stored `recipient` or `amount` is
+  missing, and reads the delivery only for `emailHint` (see "The email"). The redeem code appears only in
+  the HTML body slip, never in the subject, logs or console.
 - `Send Claim Email` — Gmail, HTML (`emailType: html`) with `appendAttribution: false`, sending
-  `{{ $json.emailSubject }}` and `{{ $json.emailHtml }}` to `$json.delivery.email`.
+  `{{ $json.emailSubject }}` and `{{ $json.emailHtml }}` to `$json.recipient`.
   `onError: continueErrorOutput`: a Gmail failure takes the error output to `Mark Email Failed`.
 - `Mark Email Sent` — Code node (`code/mark-email-sent.js`). `POST`s `{ kofi_transaction_id,
   attempt }` to `KOFI_010_EMAIL_SENT_URL` (one retry on a transient failure) and returns
@@ -203,7 +210,7 @@ check `./scripts/workflows.sh status` first.
 Subject: "Your Ko-fi donation to Eisora", the same for every route (the tier name never goes in a
 subject or a header). Body: a branded HTML card matching every Eisora template (desk background,
 centered 560px paper card, manila `Eisora` band, red pen rule, serif body) with inline styles only (no
-`<style>` block, no CSS variables). It states the amount in USD; when the code was fetched, the
+`<style>` block, no CSS variables). It states the amount in USD from the stored payment row; when the code was fetched, the
 instruction to enter the code on the payments page at `KOFI_010_DASHBOARD_URL` and the code itself on
 a monospace slip at the bottom; when the fetch failed, it says the code could not be included and asks
 the donor to reply. It ends with the boost doubling the daily allowance and request pace for thirty

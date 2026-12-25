@@ -50,6 +50,14 @@ refused `503` `render_queue_timeout` and its entry is removed from the queue, so
 it cannot be granted later and cannot hold a place against another tenant. The
 refusal says what happened and when to retry.
 
+A live batch keeps its host lease by `renewHostSlot` before each `tools/call`
+entry (through the same `renewLease` hook that refreshes the per-tenant slot). A
+holder already past `RENDER_QUEUE_TTL_MS` is not revived: `renew` returns false,
+and a throw is treated the same; either way the current and remaining batch
+entries are refused closed with `503`, JSON-RPC `-32000`, `render_concurrency`
+and `Retry-After: 1`, and nothing further is dispatched. A dead Worker's lease
+still ages out on the same TTL.
+
 ## The limits
 
 | Constant                          | Value     | Meaning                                                 |
@@ -122,7 +130,10 @@ a second tenant waits and is granted on release (FIFO order), a tenant is held
 to two waiters so a quiet tenant is served, the ninth waiter is refused
 immediately at the depth cap, a waiter is refused and removed at the budget
 (asserting the queue is empty, not just the error), exactly one lease exists
-under three in-flight acquires, and the alarm reclaims an abandoned lease and
-serves the request behind it. Two more cases hold admission and ordering apart
-through the real Worker: the fifth render is `render_concurrency` and never
-reaches the queue, and a queue refusal returns the per-tenant slot.
+under three in-flight acquires, the alarm reclaims an abandoned lease and
+serves the request behind it, and renewal keeps a live holder counted while a
+lease past the TTL cannot be revived. Two more cases hold admission and ordering
+apart through the real Worker: the fifth render is `render_concurrency` and never
+reaches the queue, and a queue refusal returns the per-tenant slot. The live
+batch's mid-request renewal and fail-closed refusal of the remaining entries live
+in `apps/mcp/tests/two-tenant-render.test.ts`.

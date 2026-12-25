@@ -126,6 +126,16 @@ delete and can hold the `deleted-user-<random hex>` placeholder (the capture and
 this file records only the schema. Not idempotent, like the rest, and applied to production by hand before the
 Worker that reads these columns deploys.
 
+## `0029_account_deletion_purge_claim.sql`: the purge claim
+
+Adds `accounts.deletion_purge_started_at` (nullable epoch milliseconds) so the 15-minute purge sweep can claim a
+due account atomically before revoking and deleting its files and rows. `cancel` clears nothing once the column
+is set (`DELETE /connect/account/deletion` answers `409`), the claim is released on a failure before the row
+batch, and a claim left by a dead Worker is taken over after `ACCOUNT_DELETION_CLAIM_LEASE_MS` (15 minutes).
+The behaviour is owned by `apps/mcp` (`docs/18-account-deletion.md`) and
+`packages/core/src/account-deletion.ts`; this file records only the schema. Not idempotent, like the rest, and
+applied to production by hand before the Worker that uses the claim deploys.
+
 ## Naming, and what happens when two files take the same number
 
 A migration is `NNNN_name.sql`, four digits, `snake_case`, and **the prefix is the applied order**. D1 replays by name, so it sorts these filenames and runs them; nothing in the repository says "run this one first" other than the number. A new migration takes the next free number. Gaps are legal — a number is spent, not borrowed — and filling one later reorders history that has already run somewhere.

@@ -47,6 +47,20 @@ The dispatch boundary in `apps/mcp/src/index.ts` releases the slot in a
 Every refusal between the acquire and that hand-off returns the slot inside the
 gate itself. A release for a slot that is not held is a no-op.
 
+## A live batch renews before each entry
+
+A request may carry a batch of sequential `tools/call` entries, each able to run up
+to the renderer's 90-second bound. `continueWithTenant` attaches a `renew` function
+to the granted outcome when it holds both leases, `dispatchTenantPost` passes it as
+the host's `McpHost.renewLease` hook (not a fifth positional argument), and
+`handleMcpPost` calls it before every `tools/call` entry. `renewRender` refreshes
+the per-tenant slot's acquired-at and `renewHostSlot` refreshes the global host
+lease. A lease already past its TTL is not revived: `renewRender`/`renewHostSlot`
+return false, and a thrown failure is treated the same. Either way the current and
+remaining entries are refused without dispatch: JSON-RPC error `-32000` with
+`code: 'render_concurrency'`, HTTP `503` and `Retry-After: 1`; the entries before
+the failure are kept.
+
 ## The alarm is the backstop
 
 A Worker killed mid-render cannot run its `finally`. The gate therefore arms an
@@ -84,11 +98,15 @@ directions are machine-distinguishable.
 ## Tests
 
 - `apps/mcp/tests/rendergate.test.ts` — the Durable Object against the real
-  binding: four then refuse, release, two tenants independently, and the alarm
-  reclaiming an abandoned slot. The ceiling is pinned as a literal `4`, so
+  binding: four then refuse, release, two tenants independently, the alarm
+  reclaiming an abandoned slot, and renewal keeping a live slot counted while a
+  lease past the TTL cannot be revived. The ceiling is pinned as a literal `4`, so
   raising it fails the test rather than moving its expectation.
 - `apps/mcp/tests/render.test.ts` — the request boundary: `503` shape, no
   renderer call and no counter movement on a refusal, slot release after
   success and after a tool error, alarm recovery through the Worker, and the
   `429`/`daily_cap` versus `503`/`render_concurrency` distinction in both
   directions.
+- `apps/mcp/tests/two-tenant-render.test.ts` — the live batch: renewal before
+  each entry, and fail-closed refusal of the current and remaining entries when
+  renewal returns false or throws, without dispatching them.

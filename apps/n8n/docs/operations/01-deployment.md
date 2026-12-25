@@ -90,43 +90,50 @@ bunx wrangler d1 migrations apply zotero-mcp-tenants --remote
 
 Create the workflow log table once on the host and create the **`Eisora Log DB`** credential in the
 n8n UI (over NetBird): Credentials → New → Postgres, host `postgres`, port `5432`, database `n8n`,
-user `n8n`, password the stack `.env`'s `POSTGRES_PASSWORD`, SSL disabled. Only `kofi-090-workflow-log` names that credential (its one
-Postgres node); import remaps the id by name.
+user `n8n`, password the stack `.env`'s `POSTGRES_PASSWORD`, SSL disabled. Only `kofi-090-workflow-log` and
+`kofi-100-workflow-log-prune` name that credential (their Postgres nodes); import remaps the id by name.
 
 ```sh
 docker compose exec -T postgres psql -U n8n -d n8n < infra/postgres/01-workflow-log.sql
 ```
+
+Re-apply the same file on a host upgrading from an earlier revision so `prune_log_rows()` exists before
+`kofi-100-workflow-log-prune` is armed (it is idempotent: `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE
+FUNCTION`). The retention window is `KOFI_100_RETENTION_DAYS` (default 90, optional in the stack `.env`,
+floor 7 days).
 
 ```sh
 ./scripts/workflows.sh check
 ./scripts/workflows.sh import
 ```
 
-Import creates or updates all nine workflows and disarms them. Import order does not matter (it
+Import creates or updates all ten workflows and disarms them. Import order does not matter (it
 upserts by id), but **publish order does**, because each workflow calls the ones below it by id and a
 call to a workflow that is not published fails. In the n8n UI (over NetBird), confirm
-`kofi-090-workflow-log`'s `Insert Log Row` names `Eisora Log DB` and `kofi-010`'s `Send Claim Email`
-still names `Eisora Gmail`, then publish/activate in this order:
+`kofi-090-workflow-log`'s `Insert Log Row` names `Eisora Log DB`, `kofi-100-workflow-log-prune`'s
+`Prune Old Rows` names `Eisora Log DB` and `kofi-010`'s `Send Claim Email` still names `Eisora Gmail`,
+then publish/activate in this order:
 
 1. `kofi-090-workflow-log` (the logger; every other workflow calls it)
-2. `kofi-060-worker-record` and `kofi-010-donation-email` (the shared steps)
+2. `kofi-060-worker-record`, `kofi-010-donation-email` and `kofi-100-workflow-log-prune` (the shared steps and the scheduled retention job)
 3. `kofi-020-tip`, `kofi-030-monthly`, `kofi-040-membership`, `kofi-050-shop-order`,
    `kofi-070-other-type` (the type workflows)
 4. `kofi-001-webhook-intake` (the intake, **last**: it carries `/webhook/kofi`)
 
-| id                                                             | workflow                  |
-| -------------------------------------------------------------- | ------------------------- |
-| `eIs0rAK0fI090Wf1`                                             | `kofi-090-workflow-log`   |
-| `eIs0rAK0fI060Wf1`                                             | `kofi-060-worker-record`  |
-| `eIs0rAK0fI010Wf1`                                             | `kofi-010-donation-email` |
-| `eIs0rAK0fI020Wf1`, `…030Wf1`, `…040Wf1`, `…050Wf1`, `…070Wf1` | the type workflows        |
-| `eIs0rAK0fI001Wf1`                                             | `kofi-001-webhook-intake` |
+| id                                                             | workflow                      |
+| -------------------------------------------------------------- | ----------------------------- |
+| `eIs0rAK0fI090Wf1`                                             | `kofi-090-workflow-log`       |
+| `eIs0rAK0fI100Wf1`                                             | `kofi-100-workflow-log-prune` |
+| `eIs0rAK0fI060Wf1`                                             | `kofi-060-worker-record`      |
+| `eIs0rAK0fI010Wf1`                                             | `kofi-010-donation-email`     |
+| `eIs0rAK0fI020Wf1`, `…030Wf1`, `…040Wf1`, `…050Wf1`, `…070Wf1` | the type workflows            |
+| `eIs0rAK0fI001Wf1`                                             | `kofi-001-webhook-intake`     |
 
-`./scripts/workflows.sh status` must read `armed` for all nine. Publishing the intake last means no
+`./scripts/workflows.sh status` must read `armed` for all ten. Publishing the intake last means no
 delivery can reach a route whose workflow is not yet armed; during the window before it is armed the
 public webhook answers `404` as it does today. An unpublished workflow later is safe too: the intake
 answers Ko-fi `500` (retry) when a child or shared step is down, and a down logger loses rows only.
-After any import, all nine are disarmed again: republish in the same order.
+After any import, all ten are disarmed again: republish in the same order.
 
 Finally set Ko-fi's webhook URL (`https://ko-fi.com/manage/webhooks`) to:
 

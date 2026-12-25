@@ -18,6 +18,8 @@ issue #315.
 - `workflows/kofi-060-worker-record/` — the shared forward-to-Worker step.
 - `workflows/kofi-010-donation-email/` — the shared claim, code, send and settle path, and its README.
 - `workflows/kofi-090-workflow-log/` — the one shared `workflow_log` writer, called by all the others.
+- `workflows/kofi-100-workflow-log-prune/` — the daily `workflow_log` retention job: deletes rows older
+  than `KOFI_100_RETENTION_DAYS` (default 90, floor 7) and logs one `prune` row through the shared logger.
 - `compose.yaml` — n8n in regular mode (not queue), PostgreSQL 18, on loopback port 5690; no Redis
   and no worker container. Regular mode is what lets the save policy remove the run at completion;
   the queue-mode worker persisted webhook execution data despite the policy.
@@ -26,6 +28,7 @@ issue #315.
 - `infra/postgres/01-workflow-log.sql` — the `workflow_log` table every workflow writes to (the
   stack's durable logging; see the `kofi-090-workflow-log` README).
 - `scripts/workflows.sh` — check, import, export, run and status.
+- `scripts/prune-workflow-log.sh` — run one `workflow_log` prune by hand (or `--dry-run`) on the host.
 - `docs/operations/01-deployment.md` — the host steps, the Gmail credential, the Ko-fi webhook URL.
 - `AGENTS.md` — the map and the invariants.
 

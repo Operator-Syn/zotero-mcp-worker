@@ -7,8 +7,8 @@ another workflow executes it.
 ## Why it exists
 
 n8n execution storage is off by design (the raw delivery carries a verification token and the
-donor's address), so `workflow_log` is the only record of what a delivery did. With nine workflows
-writing to it, one copy of the insert and one credential beat nine. A change to the table touches
+donor's address), so `workflow_log` is the only record of what a delivery did. With ten workflows in
+the stack relying on it, one copy of the insert and one credential beat ten. A change to the table touches
 this workflow and `infra/postgres/01-workflow-log.sql`, nothing else.
 
 ## Contract
