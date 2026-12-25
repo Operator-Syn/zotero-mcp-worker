@@ -7,7 +7,7 @@
  * (the optional `library` argument) and passes it explicitly to each client call.
  */
 
-import { HOSTED_PACING_NOTE, MAX_ITEM_KEYS, parseKeyArguments, toolReadUnits } from './batch';
+import { MAX_ITEM_KEYS, parseKeyArguments } from './batch';
 import type { McpCoreEnv, McpHost, StoredObject } from './env';
 import {
   DEFAULT_RENDER_DPI,
@@ -496,12 +496,7 @@ const searchItems: ToolDefinition<ReadToolAnnotations> = {
     'The `tag` filter matches a tag on the item itself or on one of its notes, attachments or annotations (as ' +
     'zotero_tags counts it) and lists the item it belongs to. hasNotes: true keeps only items that have a child note, ' +
     'hasAnnotations: true only items with PDF annotations; both scan the library by itemType in bounded pages rather ' +
-    'than one request per item, and say so when a scan was cut short. ' +
-    HOSTED_PACING_NOTE +
-    ` A plain search costs one unit, a tag search up to ${toolReadUnits('zotero_search', { tag: 'x' })}, and a ` +
-    `hasNotes or hasAnnotations search ${toolReadUnits('zotero_search', { hasNotes: true })} to ` +
-    `${toolReadUnits('zotero_search', { hasNotes: true, hasAnnotations: true, tag: 'x' })} depending on the filters, ` +
-    'charged in full up front.',
+    'than one request per item, and say so when a scan was cut short.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -515,13 +510,17 @@ const searchItems: ToolDefinition<ReadToolAnnotations> = {
       },
       itemType: {
         type: 'string',
-        description: 'Restrict to one Zotero item type, e.g. journalArticle, conferencePaper, book.',
+        description:
+          'Restrict to one Zotero item type, e.g. journalArticle, conferencePaper, book. "book || thesis" allows ' +
+          'either and "-attachment" excludes a type.',
       },
       tag: {
         type: 'string',
         description:
           'Restrict to items carrying this exact tag, on the item itself or on one of its child notes, attachments or ' +
-          'annotations. The item is listed, not the child.',
+          'annotations. The item is listed, not the child. Zotero syntax applies: "a || b" is either tag, and a leading ' +
+          '- ("-draft") means items without the tag, judged on the own tags of top-level items only; "\\-x" is a tag ' +
+          'that really starts with a hyphen.',
       },
       collection: { type: 'string', description: 'Restrict to a collection key (see zotero_collections).' },
       limit: {
@@ -1067,7 +1066,7 @@ const listChildren: ToolDefinition<ReadToolAnnotations> = {
     'it has children but no attachments, so "no PDF is held" never comes back as an empty answer. ' +
     `Pass \`itemKey\` for one item, or \`itemKeys\` for up to ${MAX_ITEM_KEYS} items in one call (not both): the answer ` +
     'has one block per key, a key that fails is reported beside the ones that worked, and any block left out for size ' +
-    `is named. ${HOSTED_PACING_NOTE}`,
+    'is named.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1229,7 +1228,7 @@ const getAnnotations: ToolDefinition<ReadToolAnnotations> = {
     'the attachment carries no annotations, the answer says so in words. ' +
     `Pass \`attachmentKey\` for one attachment, or \`attachmentKeys\` for up to ${MAX_ITEM_KEYS} in one call (not both): ` +
     'the answer has one block per key, a key that fails is reported beside the ones that worked, and any block left ' +
-    `out for size is named. ${HOSTED_PACING_NOTE}`,
+    'out for size is named.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -2372,18 +2371,37 @@ export function changesZotero(name: string): boolean {
   return tool.annotations.readOnlyHint !== true;
 }
 
-/** Exported for the tool listing: everything a host needs, nothing internal. */
-export function toolCatalog(): {
+/** The tools whose cost a host's pacing note describes: the ones that batch keys or can fetch several pages. */
+const PACING_TOOLS: ReadonlySet<string> = new Set(['zotero_search', 'zotero_list_children', 'zotero_get_annotations']);
+
+/** The most characters of a host's note a client is shown; a runaway note must not swamp a description. */
+const MAX_PACING_NOTE_CHARS = 1000;
+
+/** The host's pacing note as it will be shown: trimmed and bounded, or null when there is none. */
+export function pacingNoteOf(host: McpHost | undefined): string | null {
+  const note = host?.pacingNote;
+  if (typeof note !== 'string') return null;
+  const trimmed = note.trim();
+  return trimmed === '' ? null : trimmed.slice(0, MAX_PACING_NOTE_CHARS);
+}
+
+/**
+ * Exported for the tool listing: everything a host needs, nothing internal. A host that meters its callers passes
+ * itself, and its pacing note joins the descriptions it applies to; with no host, or none that supplies one, the
+ * catalogue carries no deployment's limits.
+ */
+export function toolCatalog(host?: McpHost): {
   name: string;
   title: string;
   description: string;
   annotations: ToolAnnotations;
   inputSchema: Record<string, unknown>;
 }[] {
+  const note = pacingNoteOf(host);
   return TOOLS.map(({ name, title, description, annotations, inputSchema }) => ({
     name,
     title,
-    description,
+    description: note !== null && PACING_TOOLS.has(name) ? `${description} ${note}` : description,
     annotations,
     inputSchema,
   }));
