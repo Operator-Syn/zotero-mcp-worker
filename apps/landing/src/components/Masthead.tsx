@@ -3,7 +3,7 @@ import { useActiveSection } from '~/hooks/useActiveSection';
 
 const SECTION_IDS: readonly SectionId[] = SECTIONS.map((section) => section.id);
 
-/** The folder rail across the top: a wordmark, one manila tab per section, and the honest "not open yet". */
+/** The folder rail across the top: a wordmark, one manila tab per section, and the honest "open now". */
 export function Masthead() {
   const active = useActiveSection(SECTION_IDS, 'draft');
 
@@ -41,7 +41,7 @@ export function Masthead() {
         </nav>
 
         {/* One line always. The row is only wide enough for nav and stamp together from 1280px, so the stamp steps aside between 1024 and 1279. */}
-        <p className="stamp mb-4 whitespace-nowrap text-[0.7rem] text-red-pen lg:max-xl:hidden">Not open yet</p>
+        <p className="stamp mb-4 whitespace-nowrap text-[0.7rem] text-red-pen lg:max-xl:hidden">Open now</p>
       </div>
     </header>
   );

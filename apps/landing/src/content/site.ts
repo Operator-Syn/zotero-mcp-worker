@@ -15,7 +15,7 @@ export const PRODUCT_HOST = 'eisora.syn-forge.com';
 /** The homepage's title and description: the tab, the search result and the share card all say these words. */
 export const SITE_TITLE = `${PRODUCT_NAME}: give your advisor the source before they ask`;
 export const SITE_DESCRIPTION =
-  'Connect your Zotero library to your AI assistant. It finds the paper, reads the record and builds the citation. Not open to everyone yet, but you can already sign in with Google and connect a library.';
+  'Connect your Zotero library to your AI assistant. It finds the paper, reads the record and builds the citation. Open now: sign in with Google and connect a library.';
 
 export const SECTIONS = [
   { id: 'draft', label: 'The draft' },

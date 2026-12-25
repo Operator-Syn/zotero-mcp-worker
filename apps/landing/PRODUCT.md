@@ -16,7 +16,7 @@ Researchers and thesis students who already work with an AI assistant (a chat cl
 
 ## Product Purpose
 
-An MCP server on Cloudflare Workers that exposes a Zotero library, the account's own and every group the key reaches, to a cloud-hosted assistant, through the Zotero Web API. Zotero's local API answers only on the machine running Zotero, so a cloud assistant cannot see it; this server sits in the middle and speaks MCP over Streamable HTTP. The planned service is multi-tenant: each customer's assistant reads that customer's own library. The first surface's job is to earn an interest-list signup, because the service is not yet open.
+An MCP server on Cloudflare Workers that exposes a Zotero library, the account's own and every group the key reaches, to a cloud-hosted assistant, through the Zotero Web API. Zotero's local API answers only on the machine running Zotero, so a cloud assistant cannot see it; this server sits in the middle and speaks MCP over Streamable HTTP. The service is multi-tenant: each customer's assistant reads that customer's own library. The public page explains the product and sends the visitor to Google sign-in on the dashboard; it keeps no interest-list form.
 
 ## Positioning
 
@@ -30,11 +30,11 @@ Visitors arrive from a thesis or research workflow, often from an advisor's or p
 
 Twenty tools, twelve read and eight write. Read: `zotero_libraries`, `zotero_search`, `zotero_get_item`, `zotero_list_children`, `zotero_get_note`, `zotero_get_annotations`, `zotero_download_pdf`, `zotero_pdf_pages`, `zotero_citation`, `zotero_fulltext`, `zotero_collections`, `zotero_tags`. Write: `zotero_create_item`, `zotero_update_item`, `zotero_trash_item`, `zotero_restore_item`, `zotero_delete_item`, `zotero_create_collection`, `zotero_update_collection`, `zotero_delete_collection`. Every tool takes an optional `library` argument. A key's reach is the server's reach, so a customer chooses what the key can touch at zotero.org.
 
-Built since this was written: sign-in with Google, a Connect page that validates the pasted key (`apps/dashboard`), read-only enforcement and usage caps in the service, and donations through PayPal invoicing — **not** prepaid terms; that model was replaced (M6). Existing in code is not permission to advertise it: what this page says about any of it is still a copy decision, and a sentence here may only describe behaviour that has been exercised in production.
+Built since this was written: sign-in with Google, a Connect page that validates the pasted key (`apps/dashboard`), read-only enforcement and usage caps in the service, and optional donations through PayPal and Ko-fi — **not** prepaid terms; that model was replaced (M6). Existing in code is not permission to advertise it: what this page says about any of it is still a copy decision, and a sentence here may only describe behaviour that has been exercised in production.
 
-Open, not to be invented: price, launch date, tier names, numeric limits, and whether Zotero's terms permit commercial access (the question is open with Zotero; see `docs/planning/01-milestones.md`). This is not a Zotero product and implies no affiliation with Zotero.
+Do not invent: price, launch date, tier names, numeric limits, customers or testimonials. The legal copy says there is no charge and no paid plan because the code establishes that. This is not a Zotero product and implies no affiliation with Zotero; never claim Zotero has agreed to anything.
 
-The privacy policy and terms (`/privacy`, `/terms`) describe the service as it is meant to run once it is open: a person pastes their own Zotero key and the service uses it. As of 2026-12-20 the committed MCP Worker config answers from one fixed library instead, so the pages must not be published before that changes. This is a statement about another workspace, recorded here and not enforced here. The operator's name and the 7-day expiry rule on the file bucket are settled (`apps/landing/src/content/legal.ts`); `bun run check:legal` now passes. The operator name is taken from the GitHub account name; change it there if the contract name differs.
+The privacy policy and terms (`/privacy`, `/terms`) describe the running multi-tenant service: a person pastes their own Zotero key and the service uses it. The pages are published and held by `tests/legal.test.tsx`; the operator's name and the 7-day expiry rule on the file bucket are settled (`apps/landing/src/content/legal.ts`), and `bun run check:legal` passes. The operator name is taken from the GitHub account name; change it there if the contract name differs.
 
 ## Brand Commitments
 
@@ -46,7 +46,7 @@ The tool catalogue and behaviour in the repository README and `apps/mcp/AGENTS.m
 
 ## Product Principles
 
-1. Say only what is true today; the service is not open to everyone, and the page says so plainly.
+1. Say only what is true today; the service is open to anyone with a Google account and a Zotero key, and the page says so plainly.
 2. The library belongs to the researcher: safety of the records outranks convenience.
 3. Show the tools doing the job, not a description of an integration.
 4. Speak to a researcher mid-thesis, not to an infrastructure engineer.

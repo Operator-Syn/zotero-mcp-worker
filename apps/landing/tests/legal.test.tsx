@@ -549,7 +549,11 @@ describe('the sentences a mutation once changed without a test noticing', () => 
       'A redeem code can be spent once, and a Ko-fi donation can be linked to one account only.',
     ],
     ['terms', 'the trash is reversible', 'the trash can be undone'],
-    ['terms', 'the service is not open to everyone', 'not open to everyone yet'],
+    [
+      'terms',
+      'the service is open to anyone with a Google account',
+      'open to anyone with a Google account and a Zotero key',
+    ],
   ];
   it.each(pinned)('%s page keeps: %s', (page, _why, fragment) => {
     const text = (page === 'privacy' ? privacy : terms).replace(/\s+/g, ' ');

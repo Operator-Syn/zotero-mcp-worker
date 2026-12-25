@@ -40,11 +40,11 @@ describe('the call to action', () => {
     expect(markup).not.toMatch(/<form|<input|<button/);
   });
 
-  it('says it is not open to everyone, and says an assistant can use a connected library now', () => {
+  it('says the service is open now, and says an assistant can use a connected library', () => {
     const text = renderToStaticMarkup(<SignInLink variant="hero" />).replace(/<[^>]*>/g, ' ');
-    expect(text).toMatch(/Not open to everyone yet/);
-    expect(text).toMatch(/add it to your assistant now/);
-    expect(text).not.toMatch(/once the service opens/);
+    expect(text).toMatch(/Open now/);
+    expect(text).toMatch(/add it to your assistant/);
+    expect(text).not.toMatch(/not open to everyone|once the service opens/);
   });
 
   it('is what both places on the homepage render', () => {
