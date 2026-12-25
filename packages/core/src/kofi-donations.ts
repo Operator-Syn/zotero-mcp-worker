@@ -98,11 +98,15 @@ RETURNING kofi_transaction_id`,
   /**
    * The claim email's send mutex (migration 0026): `?1` the instant, `?2` the transaction, `?3` the
    * lease cutoff. Only a pending, unclaimed payment with no send yet, a failed send, or a `sending`
-   * claim older than the lease matches; the UPDATE increments the attempt and returns it.
+   * claim older than the lease matches; the UPDATE increments the attempt and returns it. A row
+   * with no stored recipient or amount is refused here (issue #391), so the claim email can never
+   * be rendered or sent to an address taken from a request payload.
    */
   claimEmail: `UPDATE kofi_donations
 SET email_status = 'sending', email_attempts = email_attempts + 1, email_claimed_at = ?1, email_updated_at = ?1
 WHERE kofi_transaction_id = ?2 AND outcome = 'pending' AND claimed_at IS NULL
+  AND email IS NOT NULL AND email <> ''
+  AND amount IS NOT NULL AND amount <> ''
   AND (email_status IN ('none', 'failed') OR (email_status = 'sending' AND email_claimed_at <= ?3))
 RETURNING email_attempts`,
   /** Settle a claimed send as sent; `?3` is the attempt number the claim returned. */

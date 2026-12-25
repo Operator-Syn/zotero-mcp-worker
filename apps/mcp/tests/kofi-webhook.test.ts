@@ -270,6 +270,7 @@ describe('the Ko-fi webhook: a recording, not a mint', () => {
     const raw = (await response.json()) as Record<string, unknown>;
     const sample = await deriveKofiDonationCode('kofi-webhook-sample-key', TX);
     expect(raw).toEqual({ received: true, outcome: 'pending', created: true });
+    expect(JSON.stringify(raw)).not.toContain(ADDRESS);
     expect(JSON.stringify(raw)).not.toContain(sample.code);
     expect(JSON.stringify(raw)).not.toContain(sample.code.replaceAll('-', ''));
     expect(JSON.stringify(raw)).not.toContain(sample.hash);
