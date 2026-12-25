@@ -28,11 +28,7 @@ export function Masthead() {
           <ul className="flex items-end gap-1">
             {SECTIONS.map((section) => (
               <li key={section.id}>
-                <a
-                  href={`#${section.id}`}
-                  aria-current={active === section.id}
-                  className="folder-tab no-underline"
-                >
+                <a href={`#${section.id}`} aria-current={active === section.id} className="folder-tab no-underline">
                   {section.label}
                 </a>
               </li>
