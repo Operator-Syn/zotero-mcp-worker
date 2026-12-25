@@ -149,7 +149,7 @@ describe('zotero_list_children, batched', () => {
 
   it('bounds its output and names every key it left out', async () => {
     const owners = Array.from({ length: 10 }, (_, i) => parent(i + 1));
-    const notes = owners.flatMap((owner, index) =>
+    const notes = owners.flatMap((_owner, index) =>
       Array.from({ length: 30 }, (_, n) => note(index * 30 + n, index + 1, 'x'.repeat(180))),
     );
     library = installFakeLibrary([...owners, ...notes]);
