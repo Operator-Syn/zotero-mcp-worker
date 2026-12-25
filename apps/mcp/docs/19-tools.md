@@ -4,20 +4,20 @@ Twenty tools: twelve read, eight write. Every tool takes one optional `library` 
 
 ## Read
 
-| Tool                     | What it does                                                                                                                             |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `zotero_libraries`       | List every library the key can reach: the account's own first, then each group, with id, name and the key's permissions                  |
+| Tool                     | What it does                                                                                                                                                                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zotero_libraries`       | List every library the key can reach: the account's own first, then each group, with id, name and the key's permissions                                                                                                                               |
 | `zotero_search`          | Search titles, creators and years (or full text with `qmode: everything`); returns `KEY \| Author (Year) \| Title \| type` lines, the total, and the `start` of the next page; `tag` also matches child notes; `hasNotes` and `hasAnnotations` filter |
-| `zotero_get_item`        | Full record: creators, venue, DOI, abstract, tags, collections, attachments, in-text citation                                            |
-| `zotero_list_children`   | Child items of one item (`itemKey`) or of up to 25 (`itemKeys`): attachments by key, filename, type and link mode; notes by key plus the first 200 characters of text |
-| `zotero_get_note`        | A note's full text: readable plain text by default (`format: text`), or the stored HTML untouched (`format: html`)                       |
-| `zotero_get_annotations` | A PDF attachment's (`attachmentKey`) or up to 25 attachments' (`attachmentKeys`) highlights and page notes: type, colour, page label and index, quoted text and comment |
-| `zotero_download_pdf`    | Store a copy of a PDF attachment in the server's own R2 bucket; returns the object key and size; `inline` also attaches a PDF up to 8 MB |
-| `zotero_pdf_pages`       | Render up to 5 pages of a PDF attachment to PNGs in the server's R2 bucket; `inline` attaches the pages as images                        |
-| `zotero_citation`        | Render bibliography entries and in-text citations in any CSL style, from the records                                                     |
-| `zotero_fulltext`        | Read Zotero's indexed PDF text: the whole text by default, or a window via `maxChars`/`offset`                                           |
-| `zotero_collections`     | List collections with keys and item counts                                                                                               |
-| `zotero_tags`            | List tags with item counts, most used first                                                                                              |
+| `zotero_get_item`        | Full record: creators, venue, DOI, abstract, tags, collections, attachments, in-text citation                                                                                                                                                         |
+| `zotero_list_children`   | Child items of one item (`itemKey`) or of up to 25 (`itemKeys`): attachments by key, filename, type and link mode; notes by key plus the first 200 characters of text                                                                                 |
+| `zotero_get_note`        | A note's full text: readable plain text by default (`format: text`), or the stored HTML untouched (`format: html`)                                                                                                                                    |
+| `zotero_get_annotations` | A PDF attachment's (`attachmentKey`) or up to 25 attachments' (`attachmentKeys`) highlights and page notes: type, colour, page label and index, quoted text and comment                                                                               |
+| `zotero_download_pdf`    | Store a copy of a PDF attachment in the server's own R2 bucket; returns the object key and size; `inline` also attaches a PDF up to 8 MB                                                                                                              |
+| `zotero_pdf_pages`       | Render up to 5 pages of a PDF attachment to PNGs in the server's R2 bucket; `inline` attaches the pages as images                                                                                                                                     |
+| `zotero_citation`        | Render bibliography entries and in-text citations in any CSL style, from the records                                                                                                                                                                  |
+| `zotero_fulltext`        | Read Zotero's indexed PDF text: the whole text by default, or a window via `maxChars`/`offset`                                                                                                                                                        |
+| `zotero_collections`     | List collections with keys and item counts                                                                                                                                                                                                            |
+| `zotero_tags`            | List tags with item counts, most used first                                                                                                                                                                                                           |
 
 Every tool that takes one Zotero key accepts it under any of `key`, `itemKey`, `attachmentKey` or `noteKey`, whichever name that tool's schema uses. The schemas keep the precise name — a key addressing an attachment is still called `attachmentKey` — but a caller that has just used another tool is not punished for reaching for the name it typed a moment ago.
 
