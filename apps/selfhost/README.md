@@ -25,6 +25,10 @@ curl -s http://127.0.0.1:8765/mcp \
 
 The Claude app's custom-connector screen connects from Anthropic's servers and cannot reach `localhost`; use a local agent (Hermes, Claude Code, Codex), or wait for the public-HTTPS path in #358.
 
+Behind a reverse proxy, set `ALLOWED_HOSTS` to the public name and make the proxy preserve the public `Host` header; `X-Forwarded-Host` is not trusted (see [docs/security/01-request-path.md](docs/security/01-request-path.md#behind-a-reverse-proxy)).
+
+`zotero_download_pdf` stores the PDF copy and returns its summary, but no download link: links are made by the hosted service's `McpHost`, which this server does not provide. The tool's own description still mentions a link, because that text is the shared catalogue's.
+
 ## Configuration
 
 | Variable                                                    | Required | Default       | Meaning                                                                                              |
