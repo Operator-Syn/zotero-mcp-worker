@@ -137,12 +137,30 @@ function answer(items: FakeItem[], url: URL, path: string): Response {
   return new Response(`unrouted ${path}`, { status: 500 });
 }
 
+/**
+ * Zotero's boolean search syntax for `tag` and `itemType` (https://www.zotero.org/support/dev/web_api/v3/basics):
+ * `a || b` is OR, a leading `-` negates a term and a leading `\-` is a literal hyphen. A value matches when it is
+ * one of the positive terms (or there are none) and none of the negated ones.
+ */
+function matchesSyntax(values: string[], expression: string): boolean {
+  const positive: string[] = [];
+  const negative: string[] = [];
+  for (const raw of expression.split('||')) {
+    const term = raw.trim();
+    if (term.startsWith('\\-')) positive.push(term.slice(1));
+    else if (term.startsWith('-')) negative.push(term.slice(1));
+    else positive.push(term);
+  }
+  const hit = positive.length === 0 || positive.some((term) => values.includes(term));
+  return hit && !negative.some((term) => values.includes(term));
+}
+
 function page(source: FakeItem[], params: URLSearchParams): Response {
   let matched = source;
   const tag = params.get('tag');
-  if (tag) matched = matched.filter((item) => item.tags?.includes(tag));
+  if (tag) matched = matched.filter((item) => matchesSyntax(item.tags ?? [], tag));
   const itemType = params.get('itemType');
-  if (itemType) matched = matched.filter((item) => item.itemType === itemType);
+  if (itemType) matched = matched.filter((item) => matchesSyntax([item.itemType], itemType));
   const keys = params.get('itemKey');
   if (keys) {
     const wanted = new Set(keys.split(','));
