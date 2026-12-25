@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import {
+  ACCOUNT_DELETION_CLAIM_LEASE_MS,
   ACCOUNT_DELETION_GRACE_DAYS,
   ACCOUNT_DELETION_GRACE_MS,
   AccountDeletionRepository,
@@ -35,6 +36,7 @@ import migration0025 from '../migrations/0025_donation_codes_kofi.sql?raw';
 import migration0026 from '../migrations/0026_kofi_claim_email_state.sql?raw';
 import migration0027 from '../migrations/0027_email_consent.sql?raw';
 import migration0028 from '../migrations/0028_account_deletion.sql?raw';
+import migration0029 from '../migrations/0029_account_deletion_purge_claim.sql?raw';
 
 /**
  * Account deletion against the real schema (issue #324): the grace columns, idempotent request, due lookup, and the
@@ -106,6 +108,7 @@ async function applySchema(): Promise<void> {
     migration0026,
     migration0027,
     migration0028,
+    migration0029,
   ];
   await db.batch(files.flatMap((sql) => statements(sql)).map((sql) => db.prepare(sql)));
 }
@@ -209,6 +212,49 @@ describe('the account deletion schema and repository (issue #324)', () => {
     await expect(repository.dueAccounts(now + ACCOUNT_DELETION_GRACE_MS + 1)).resolves.toEqual([]);
     const fresh = await repository.request(accountId, now + 10 * ACCOUNT_DELETION_GRACE_MS);
     expect(fresh.requestedAt).toBe(now + 10 * ACCOUNT_DELETION_GRACE_MS);
+  });
+
+  it('claims a due account once: cancel is refused after the claim, a lost claim purges nothing, a release re-opens it (#379)', async () => {
+    const accountId = await createAccount('reader@example.com');
+    const repository = new AccountDeletionRepository(db);
+    const now = 1_800_000_000_000;
+    const due = now + ACCOUNT_DELETION_GRACE_MS;
+    await repository.request(accountId, now);
+
+    // Not due yet: no claim.
+    await expect(repository.claimPurge(accountId, due - 1)).resolves.toBe(false);
+    await expect(repository.claimPurge(accountId, due)).resolves.toBe(true);
+    // A second sweep cannot claim it, and the claimed account leaves the due list.
+    await expect(repository.claimPurge(accountId, due + 1)).resolves.toBe(false);
+    await expect(repository.dueAccounts(due + 1)).resolves.toEqual([]);
+
+    // Cancel is refused and clears nothing.
+    await expect(repository.cancel(accountId)).resolves.toBe(false);
+    await expect(repository.state(accountId)).resolves.toMatchObject({ requestedAt: now });
+
+    // A purge that does not hold the claim changes nothing and throws.
+    await expect(repository.purge(accountId, 'deleted-user-0000000000000000', null, due + 5)).rejects.toThrow(
+      /claim was lost/,
+    );
+    await expect(count('SELECT COUNT(*) AS count FROM accounts WHERE id = ?', accountId)).resolves.toBe(1);
+
+    // Releasing it puts the account back in the due list and makes cancel work again.
+    await repository.releasePurge(accountId, due);
+    await expect(repository.dueAccounts(due + 1)).resolves.toHaveLength(1);
+    await expect(repository.cancel(accountId)).resolves.toBe(true);
+    await expect(repository.state(accountId)).resolves.toBeNull();
+    await expect(repository.claimPurge(accountId, due + 2)).resolves.toBe(false);
+  });
+
+  it('lets a later sweep take over a claim older than the lease (#379)', async () => {
+    const accountId = await createAccount('reader@example.com');
+    const repository = new AccountDeletionRepository(db);
+    const now = 1_800_000_000_000;
+    const due = now + ACCOUNT_DELETION_GRACE_MS;
+    await repository.request(accountId, now);
+    await expect(repository.claimPurge(accountId, due)).resolves.toBe(true);
+    await expect(repository.claimPurge(accountId, due + ACCOUNT_DELETION_CLAIM_LEASE_MS - 1)).resolves.toBe(false);
+    await expect(repository.claimPurge(accountId, due + ACCOUNT_DELETION_CLAIM_LEASE_MS)).resolves.toBe(true);
   });
 
   it('mints a fresh deleted-user-<hex> placeholder on every call', () => {
@@ -325,7 +371,11 @@ describe('the account deletion schema and repository (issue #324)', () => {
         )
         .bind('hash-other', 'other@example.com', 'marketing', 1000),
     ]);
-    await new AccountDeletionRepository(db).purge(accountId, placeholder, 'Person@Example.com');
+    const repository = new AccountDeletionRepository(db);
+    await repository.request(accountId, 1000);
+    const claimedAt = 1000 + ACCOUNT_DELETION_GRACE_MS;
+    await expect(repository.claimPurge(accountId, claimedAt)).resolves.toBe(true);
+    await repository.purge(accountId, placeholder, 'Person@Example.com', claimedAt);
 
     // Personal rows for both tenants are gone; the other account's tenant and rows remain.
     await expect(count('SELECT COUNT(*) AS count FROM tenants WHERE account_id = ?', accountId)).resolves.toBe(0);

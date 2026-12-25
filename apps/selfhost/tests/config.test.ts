@@ -151,3 +151,47 @@ describe('.env.example', () => {
     expect(refusal(env)).toContain('MCP_AUTH_TOKEN looks like a placeholder');
   });
 });
+
+describe('the sign-in settings, where an operator looks for them', () => {
+  const SIGN_IN_SETTINGS = [
+    'MCP_AUTH_MODE',
+    'PUBLIC_BASE_URL',
+    'GOOGLE_CLIENT_ID',
+    'GOOGLE_CLIENT_SECRET',
+    'OAUTH_ALLOWED_EMAILS',
+    'OAUTH_REDIRECT_HOSTS',
+    'OAUTH_STATE_DIR',
+  ];
+  const read = (path: string) => Bun.file(new URL(path, import.meta.url)).text();
+
+  it('are in .env.example only as comments, so the template still starts in bearer mode and still cannot be run as it is', async () => {
+    const lines = (await read('../.env.example')).split('\n');
+    for (const name of SIGN_IN_SETTINGS) {
+      expect(lines.some((line) => line.startsWith(`# ${name}=`))).toBe(true);
+      expect(lines.some((line) => line.startsWith(`${name}=`))).toBe(false);
+    }
+  });
+
+  it('make a block an operator can switch on by removing the comments and adding the two Google values', async () => {
+    const env: Record<string, string> = {};
+    for (const line of (await read('../.env.example')).split('\n')) {
+      const match = /^(?:# )?([A-Z_]+)=(.*)$/.exec(line);
+      if (match?.[1] !== undefined && SIGN_IN_SETTINGS.includes(match[1])) env[match[1]] = match[2] ?? '';
+    }
+    env.ZOTERO_API_KEY = 'dummy_key_for_the_test';
+    env.GOOGLE_CLIENT_ID = 'client-id-for-the-test.apps.googleusercontent.com';
+    env.GOOGLE_CLIENT_SECRET = 'secret-for-the-test';
+    const config = loadConfig(env);
+    expect(config.authMode).toBe('oauth');
+    expect(config.token).toBeNull();
+    expect(config.oauth?.publicBaseUrl).toMatch(/^https:\/\/[a-z.]+$/);
+    expect(config.oauth?.allowedEmails.length).toBeGreaterThan(0);
+    // Left blank in the template, so a copy of it adds no redirect host and moves no state.
+    expect(config.oauth?.redirectHosts).toEqual(['claude.ai', 'chatgpt.com']);
+  });
+
+  it('are each named in the environment page', async () => {
+    const page = await read('../docs/configuration/01-environment.md');
+    for (const name of SIGN_IN_SETTINGS) expect(page).toContain(`\`${name}\``);
+  });
+});
