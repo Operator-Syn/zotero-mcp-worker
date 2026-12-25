@@ -1,10 +1,12 @@
 import { env as testEnv } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0021 from '../migrations/0021_email_log.sql?raw';
+import { ACCOUNT_DELETION_GRACE_DAYS } from '../src/account-deletion';
 import { EmailLogRepository } from '../src/email-log';
 import { isMailAddress, MAIL_FROM, MAILJET_SEND_URL, type MailEnv, type SendMailInput, sendMail } from '../src/mail';
 import { allowanceSpent } from '../src/mail-templates/allowance-spent';
 import { boostEnding } from '../src/mail-templates/boost-ending';
+import { farewell } from '../src/mail-templates/farewell';
 import { keyAdded } from '../src/mail-templates/key-added';
 import { keyRemoved } from '../src/mail-templates/key-removed';
 import {
@@ -447,6 +449,58 @@ describe('the notice that the legal pages changed', () => {
   });
 });
 
+describe('the account-deletion farewell (#334)', () => {
+  const rendered = farewell.render({ deletedOn: '1 January 2027' });
+
+  it('is a service message that declares exactly its one var', () => {
+    expect(farewell.class).toBe('service');
+    expect(farewell.vars).toEqual(['deletedOn']);
+  });
+
+  it('says the date once, the grace days from the constant, what stays and how to cancel', () => {
+    expect(rendered.subject).toBe('Your Eisora account is scheduled for deletion');
+    expect(rendered.text).toContain('1 January 2027');
+    expect(rendered.text).toContain(`${ACCOUNT_DELETION_GRACE_DAYS}-day grace period`);
+    expect(rendered.text).toContain('choose Cancel deletion');
+    expect(rendered.text).toContain('stay anonymously');
+    expect(rendered.text).toContain('goodbye for now');
+  });
+
+  it('marks the line for a request the reader did not make', () => {
+    expect(rendered.html).toMatch(/If this was not you/);
+    expect(rendered.html.match(new RegExp(`background-color:${marker}`, 'g'))).toHaveLength(1);
+  });
+
+  it('is warm without a shout, an unsubscribe line, a footer or a reply invitation', () => {
+    for (const part of [rendered.subject, rendered.text, rendered.html.replace('<!doctype html>', '')]) {
+      expect(part).not.toContain('!');
+      expect(part).not.toMatch(
+        /unsubscribe|manage (your )?(email|preferences)|\breply\b|get in touch|write to us|donate again|upgrade/i,
+      );
+    }
+    expect(rendered.html).not.toMatch(/<img|<link|<script|url\(/i);
+    expect(rendered.html).not.toMatch(/<footer/i);
+    expect(rendered.text).toContain('We’re sorry to see you go.');
+    expect(rendered.text).toContain('Take care');
+  });
+
+  it('refuses an empty or machine-form date before anything is claimed', async () => {
+    expect(() => farewell.render({ deletedOn: '' })).toThrow();
+    expect(() => farewell.render({ deletedOn: '2027-01-01' })).toThrow();
+    await expect(
+      sendMail(db, SECRETS, {
+        tenantId: 'account:42',
+        to: 'person@example.com',
+        template: 'farewell',
+        vars: { deletedOn: '2027-01-01' },
+        idempotencyKey: 'farewell:1',
+      }),
+    ).resolves.toMatchObject({ status: 'failed', reason: 'config' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
+  });
+});
+
 describe('the two notices that are also mailed (#138)', () => {
   // `notice-mail.ts` holds the instant and spells it; these fixtures are what the template
   // receives, which is words. The ISO form stays here as the thing that gets refused.
@@ -565,7 +619,8 @@ describe('the paper every message is written on', () => {
   const created = tokenCreated.render({ label: 'Claude Desktop' });
   const revoked = tokenRevoked.render({});
   const policy = policyUpdated.render({ changedOn: '21 December 2026' });
-  const messages = [added, removed, created, revoked, policy];
+  const goodbye = farewell.render({ deletedOn: '1 January 2027' });
+  const messages = [added, removed, created, revoked, policy, goodbye];
   const theMark = new RegExp(
     `background-color:${marker}[^>]*>(If this was not you|The key itself stays valid|If you did not revoke it|Nothing here needs doing)`,
   );
