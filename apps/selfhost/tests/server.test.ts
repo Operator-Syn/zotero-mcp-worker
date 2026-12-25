@@ -389,7 +389,7 @@ describe('over a real socket', () => {
           },
         });
       };
-      const post = (body: Uint8Array | ReadableStream<Uint8Array>, headers: Record<string, string> = {}) =>
+      const post = (body: string | Uint8Array | ReadableStream<Uint8Array>, headers: Record<string, string> = {}) =>
         fetch(`${base}/mcp`, {
           method: 'POST',
           headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', ...headers },
