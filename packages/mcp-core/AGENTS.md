@@ -20,7 +20,7 @@ Shared rules — take your own worktree before you write, claim your paths in `.
 ## What it does not own
 
 - No routing, no authentication, no tenants, no D1, no OAuth, no accounts, no quotas or caps, no render gate or queue, no download-link route, no donations, no mail, no cron. Those belong to an app, and `docs/boundary/01-what-stays-out.md` lists the seams where an app plugs in.
-- No deployment: there is no `wrangler.jsonc` and nothing here is published by itself. An app that imports it is deployed by its own workflow, and every such workflow watches `packages/mcp-core/**`, so a change here deploys the apps it reaches.
+- No deployment: there is no `wrangler.jsonc` and nothing here is published by itself. An app that imports it is deployed by its own workflow, and every workflow that deploys such an app watches `packages/mcp-core/**`, so a change here deploys the apps it reaches. `landing.yml` watches only the two files its tests read.
 - No tests of an app's behaviour. The gate, the isolation suite and the file-link route are tested in `apps/mcp/tests`, which calls this package through its public surface.
 
 ## Invariants
