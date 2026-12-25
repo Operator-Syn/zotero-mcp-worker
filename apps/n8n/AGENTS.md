@@ -31,7 +31,8 @@ file owns what this stack enforces.
   `apps/mcp/src/kofi.ts` still verifies Ko-fi's `verification_token`, classifies the payment and is
   the mutex on `kofi_transaction_id`; it also derives the payment's redeem code statelessly from
   `KOFI_CODE_KEY` and stores only its hash (`POST /kofi/code`). The workflow forwards the form body
-  unchanged, treats any `outcome === 'pending'` as eligible (first delivery or Ko-fi replay) and
+  unchanged (the one exception: the intake gives Ko-fi's test sample a per-press
+  `kofi_transaction_id`, `kofi-test-<message_id>`, so repeated tests are not replays), treats any `outcome === 'pending'` as eligible (first delivery or Ko-fi replay) and
   asks the Worker's `POST /kofi/email/claim` for the one send before fetching the code with the
   `KOFI_CODE_TOKEN` bearer in the `Authorization` header (never in a URL) and emailing it. A granted
   claim carries an `attempt` number that settles the send through `/kofi/email/sent` or
