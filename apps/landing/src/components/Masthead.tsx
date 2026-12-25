@@ -31,7 +31,7 @@ export function Masthead() {
                 <a
                   href={`#${section.id}`}
                   aria-current={active === section.id}
-                  className="folder-tab inline-block no-underline"
+                  className="folder-tab no-underline"
                 >
                   {section.label}
                 </a>
