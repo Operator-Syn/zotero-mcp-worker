@@ -62,11 +62,12 @@ bun run check     # typecheck, lint, tests, map, links
 bun run dev       # local MCP Worker on http://127.0.0.1:8787
 ```
 
-The repository is a bun workspace: `apps/mcp` (the MCP Worker), `apps/auth` (the OAuth server), `apps/dashboard` (the Connect page), `apps/landing` (the public page), `packages/core` (shared crypto, tenancy and the D1 schema), `packages/mcp-core` (the MCP protocol and tools, with no hosted business code), plus `apps/render` and `apps/n8n` on their own hosts.
+The repository is a bun workspace: `apps/mcp` (the MCP Worker), `apps/auth` (the OAuth server), `apps/dashboard` (the Connect page), `apps/landing` (the public page), `packages/core` (shared crypto, tenancy and the D1 schema), `packages/mcp-core` (the MCP protocol and tools, with no hosted business code), `apps/selfhost` (the single-user server you run yourself, on Bun), plus `apps/render` and `apps/n8n` on their own hosts.
 
 - [AGENTS.md](AGENTS.md): the rules every workspace follows
 - [apps/mcp/docs/19-tools.md](apps/mcp/docs/19-tools.md): the tool reference
-- [apps/mcp/docs/20-self-hosting.md](apps/mcp/docs/20-self-hosting.md): run your own deployment
+- [apps/mcp/docs/20-self-hosting.md](apps/mcp/docs/20-self-hosting.md): run your own deployment on Cloudflare
+- [apps/selfhost/README.md](apps/selfhost/README.md): run your own server on Bun, with no Cloudflare
 - [packages/core/docs/01-schema-and-migrations.md](packages/core/docs/01-schema-and-migrations.md): the schema and migrations
 - [docs/planning/01-milestones.md](docs/planning/01-milestones.md): what is planned
 
@@ -79,6 +80,7 @@ apps/dashboard/  the Connect page
 apps/landing/    the public page, privacy policy and terms
 packages/core/   shared crypto, tenancy, D1 schema
 packages/mcp-core/  MCP protocol, tools, Zotero client
+apps/selfhost/   single-user self-hosted server (Bun, no Cloudflare)
 apps/render/     PDF page renderer (Python, own host)
 apps/n8n/        Ko-fi webhook to claim email (own host)
 ```
