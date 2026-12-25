@@ -83,7 +83,7 @@ describe('zotero_list_children, batched', () => {
     expect(order.every((at) => at >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(out).toContain('paper-1.pdf');
-    expect(out).toContain('note body 2');
+    expect(out).toContain('note body 1');
     expect(out).toContain(`${keyOf('PAR', 3)} has no child items`);
     expect(library.calls.filter((call) => call.path.endsWith('/children'))).toHaveLength(3);
   });
