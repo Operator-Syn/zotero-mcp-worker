@@ -1,4 +1,4 @@
-import { effectiveLimits, TenantsRepository } from '@zmcp/core';
+import { DonationRepository, effectiveLimits, TenantsRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_EVENT_BYTES, resetVerificationGuards } from '../src/donations';
 import worker from '../src/index';
@@ -766,5 +766,50 @@ describe('one invoice, one grant; recovery; fan-out (#383 #384 #385 #386)', () =
 
     expect(response.status).toBe(200);
     expect(verifications()).toBe(1);
+  });
+});
+
+describe('review fixes on #396', () => {
+  it('a throttled address does not spend the shared verification budget (D1)', async () => {
+    stubPaypal('FAILURE');
+    const statuses = new Map<string, number[]>();
+    async function send(ip: string, n: number): Promise<void> {
+      const request = webhookRequest(paypalEvent(`WH-${ip}-${n}`, PAID, invoice()));
+      request.headers.set('cf-connecting-ip', ip);
+      const list = statuses.get(ip) ?? [];
+      list.push((await worker.fetch(request, envFor(), CTX)).status);
+      statuses.set(ip, list);
+    }
+    for (let n = 0; n < 40; n += 1) await send('203.0.113.1', n);
+    for (const ip of ['203.0.113.2', '203.0.113.3']) for (let n = 0; n < 20; n += 1) await send(ip, n);
+
+    expect(statuses.get('203.0.113.1')?.filter((status) => status === 429)).toHaveLength(20);
+    expect(statuses.get('203.0.113.2')?.every((status) => status === 400)).toBe(true);
+    expect(statuses.get('203.0.113.3')?.every((status) => status === 400)).toBe(true);
+    expect(verifications()).toBe(60);
+  });
+
+  it('a PAID batch that read the invoice before the refund fact landed cannot grant (D2)', async () => {
+    stubPaypal();
+    await db()
+      .prepare('INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at) VALUES (?, ?, ?, ?)')
+      .bind('INV2-TEST-0001', TENANT, '10.00', Date.now())
+      .run();
+    const donations = new DonationRepository(db());
+    const now = Date.now();
+    await donations.claim('WH-WIN-1', { eventType: REFUNDED, tenantId: TENANT, amount: '10.00', receivedAt: now });
+    await db().batch([donations.reversalFactStatement('WH-WIN-1', TENANT, 'INV2-TEST-0001')]);
+
+    // The PAID delivery's decision was made before the fact existed; only its batch is left to run.
+    const result = await donations.claimAndGrant(
+      'WH-WIN-2',
+      { eventType: PAID, tenantId: TENANT, amount: '10.00', receivedAt: now },
+      'INV2-TEST-0001',
+    );
+
+    expect(result.granted).toBe(false);
+    await expect(boostUntil()).resolves.toBeNull();
+    const row = await db().prepare('SELECT status FROM donation_invoices').first<{ status: string }>();
+    expect(row?.status).toBe('pending');
   });
 });
