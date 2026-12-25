@@ -2,7 +2,7 @@
 
 A single-user MCP server for your Zotero library that runs on [Bun](https://bun.sh) with **no Cloudflare account, service or runtime**. It serves the same endpoint and the same twenty tools as the hosted service, because both call one implementation: [`@zmcp/mcp-core`](../../packages/mcp-core/README.md). There are no accounts, no database, no donations, no mail and no quotas here; one bearer token guards one Zotero key.
 
-Images and a compose file are issue #357. Google sign-in for web connectors such as claude.ai is issue #358. This package is the server both of them run.
+Published images, the compose file and the pull-and-compose setup are in [docs/deployment/01-docker.md](docs/deployment/01-docker.md). Google sign-in for web connectors such as claude.ai is issue #358. This package is the server both of them run.
 
 ## Start it
 
@@ -50,6 +50,7 @@ Behind a reverse proxy, set `ALLOWED_HOSTS` to the public name and make the prox
 ## Read next
 
 - [AGENTS.md](AGENTS.md) — what this workspace enforces
+- [docs/deployment/01-docker.md](docs/deployment/01-docker.md) — the published images, compose file and assistant setup
 - [docs/security/01-request-path.md](docs/security/01-request-path.md) — token, `Host`/`Origin`, body cap, the seam for #358
 - [docs/storage/01-object-store.md](docs/storage/01-object-store.md) — PDF copies on a directory, and retention
 - [docs/rendering/01-renderer.md](docs/rendering/01-renderer.md) — page rendering, and whether https is required
