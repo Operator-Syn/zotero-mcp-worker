@@ -38,7 +38,9 @@ that text names no address either. Any method other than GET or POST is `405` wi
 
 Every response carries `cache-control: no-store`; the HTML pages also carry `x-content-type-options: nosniff`
 and `referrer-policy: no-referrer`, so the token in the URL is not sent on to another site. The HTML has no
-script, no remote asset and no external origin.
+script, no remote asset and no external origin: its one inline `<style>` block uses `DESIGN.md`'s palette and
+system fallbacks for its two fonts (no font is loaded), and draws the button as a circled word with hover,
+`:focus-visible` and reduced-motion states.
 
 ## Tests
 

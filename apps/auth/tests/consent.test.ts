@@ -31,6 +31,29 @@ describe('consent page', () => {
     expect(html).toContain('<style>');
   });
 
+  it('is drawn with DESIGN.md tokens, with hover, focus and reduced-motion states and no off-palette colour', () => {
+    const html = renderConsentPage({ ...base, scopes: ['zotero.read', 'zotero.write'] });
+    for (const token of [
+      '#d8d1bd',
+      '#f8f5ec',
+      '#1d1b18',
+      '#4a463f',
+      '#bf352b',
+      '#25408a',
+      '#ffe566',
+      '"Libre Caslon Text"',
+      '"Reenie Beanie"',
+    ]) {
+      expect(html).toContain(token);
+    }
+    expect(html).not.toContain('#1c3270');
+    expect(html).not.toMatch(/gradient|border-radius: 2px/);
+    expect(html).toContain('button:hover');
+    expect(html).toContain('button:focus-visible');
+    expect(html).toContain('outline: 3px dashed var(--blue)');
+    expect(html).toContain('prefers-reduced-motion');
+  });
+
   it('keeps the form contract: pending plus an approve and a deny button to /authorize/consent', () => {
     const html = renderConsentPage(base);
     expect(html).toContain('method="post" action="/authorize/consent"');
