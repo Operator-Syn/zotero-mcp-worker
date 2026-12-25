@@ -69,7 +69,15 @@ export const DONATION_SQL = {
     WHERE donation_events.outcome IS NULL AND donation_events.received_at <= ?6`,
   /** The three statements below read `changes()` of the statement just before them in one `db.batch`. */
   markPaidIfPrevious:
-    "UPDATE donation_invoices SET status = 'paid', paid_at = ?1 WHERE invoice_id = ?2 AND status = 'pending' AND changes() = 1",
+    "UPDATE donation_invoices SET status = 'paid', paid_at = ?1 WHERE invoice_id = ?2 AND status = 'pending' AND changes() = 1 AND NOT EXISTS (SELECT 1 FROM donation_events e WHERE e.tenant_id = donation_invoices.tenant_id AND e.outcome = 'ignored:refund_before_paid:' || donation_invoices.invoice_id)",
+  /**
+   * Record the refund-before-paid fact (`?1` the outcome, `?2` the refund's event, `?3` the invoice, `?4` the
+   * tenant) only while the invoice is still pending. It rides in the refund's own batch beside the
+   * `paid -> reversed` move, and `markPaidIfPrevious` refuses once it exists, so a PAID racing the refund
+   * cannot grant whichever of the two batches commits first (#383).
+   */
+  recordReversalIfPending:
+    "UPDATE donation_events SET outcome = ?1 WHERE event_id = ?2 AND EXISTS (SELECT 1 FROM donation_invoices WHERE invoice_id = ?3 AND tenant_id = ?4 AND status = 'pending')",
   /** Same arithmetic as the tenants module's boost statement; a test pins the two together. */
   boostIfPrevious:
     'UPDATE tenants SET boost_until = MAX(COALESCE(boost_until, ?2), ?2) + ?3 WHERE id = ?1 AND changes() = 1',
@@ -157,6 +165,13 @@ export class DonationRepository {
       .bind(tenantId, refundBeforePaidOutcome(invoiceId))
       .first<{ found: number }>();
     return row !== null;
+  }
+
+  /** The statement that stores the refund-before-paid fact on the refund's event, unrun, for its batch (#383). */
+  reversalFactStatement(eventId: string, tenantId: string, invoiceId: string): D1PreparedStatement {
+    return this.db
+      .prepare(DONATION_SQL.recordReversalIfPending)
+      .bind(refundBeforePaidOutcome(invoiceId), eventId, invoiceId, tenantId);
   }
 
   async outcome(eventId: string, outcome: DonationOutcome): Promise<void> {
