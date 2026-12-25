@@ -155,6 +155,8 @@ const REQUIRED = [
   'apps/n8n/docs/README.md',
   'apps/n8n/tests/README.md',
   'apps/n8n/scripts/workflows.sh',
+  'apps/n8n/workflows/kofi-001-webhook-intake/workflow.json',
+  'apps/n8n/workflows/kofi-001-webhook-intake/README.md',
   'apps/n8n/workflows/kofi-010-donation-email/workflow.json',
   // Checks
   'apps/mcp/scripts/verify.mjs',
