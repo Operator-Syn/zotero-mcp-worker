@@ -299,6 +299,33 @@ describe('the unsubscribe route is sessionless and not an oracle for an address'
     expect(await DB.prepare('SELECT COUNT(*) AS n FROM email_consent').first<{ n: number }>()).toMatchObject({ n: 1 });
   });
 
+  it('draws the page with DESIGN.md tokens, a circled-word button with hover and focus states, and loads nothing', async () => {
+    const response = await worker.fetch(unsubscribeRequest(`${UNSUBSCRIBE_PATH}not-a-token`, 'GET'), env(), CTX);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    const html = await response.text();
+    for (const token of [
+      '#d8d1bd',
+      '#f8f5ec',
+      '#1d1b18',
+      '#bf352b',
+      '#25408a',
+      '"Libre Caslon Text"',
+      '"Reenie Beanie"',
+    ]) {
+      expect(html).toContain(token);
+    }
+    for (const retired of ['#ece6d8', '#fbf8f1', '#d8d0be', '#f4efe2', 'font-weight: 600']) {
+      expect(html).not.toContain(retired);
+    }
+    expect(html).toContain('button:hover');
+    expect(html).toContain('button:focus-visible');
+    expect(html).toContain('prefers-reduced-motion');
+    expect(html).not.toMatch(/\sstyle=|<script|<link|<img|@import|url\(|gradient|\son[a-z]+=/i);
+    expect(html).toContain('<form method="post" action=""><button type="submit">Stop these emails</button></form>');
+  });
+
   it('keeps the first withdrawal on a repeated click and allows only GET and POST', async () => {
     await grant();
     await expect(marketing('marketing:repeat')).resolves.toMatchObject({ status: 'sent' });
