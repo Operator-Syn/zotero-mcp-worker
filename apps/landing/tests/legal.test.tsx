@@ -297,6 +297,20 @@ describe('the privacy policy states what the code stores', () => {
     );
   });
 
+  it('names the welcome and the farewell, which the sign-in and the deletion request send (#336)', () => {
+    expect(read('apps/auth/src/welcome.ts')).toMatch(/idempotencyKey: `welcome:\$\{accountId\}`/);
+    expect(read('apps/auth/src/connect.ts')).toContain('await sendWelcome(env, account,');
+    expect(privacy).toContain(
+      'The first time you sign in we send a welcome, with the steps to connect your library and the address to give your assistant.',
+    );
+    expect(read('apps/mcp/src/connect.ts')).toMatch(
+      /template: 'farewell',\s+vars: \{ deletedOn: [^}]+\},\s+idempotencyKey: `farewell:\$\{state\.requestedAt\}`,/,
+    );
+    expect(privacy).toContain(
+      'When you ask us to delete your account we send a farewell, which says when the account will be deleted, what is kept without your name and how to cancel.',
+    );
+  });
+
   it('says what the send log keeps, which is what its columns hold (#134)', () => {
     const migration = read('packages/core/migrations/0021_email_log.sql');
     for (const column of ['tenant_id', 'template', 'idempotency_key', 'recipient', 'status', 'provider_message_id']) {

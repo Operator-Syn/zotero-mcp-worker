@@ -34,6 +34,19 @@ function Reversibility({ tool }: { readonly tool: ToolDefinition }) {
   return null;
 }
 
+/** A summary marks an argument name in backticks; it is set in the code face, so the marks themselves never print. */
+function withCode(summary: string) {
+  return summary.split('`').map((part, index) =>
+    index % 2 === 1 ? (
+      <code key={part} className="font-code text-[0.9em]">
+        {part}
+      </code>
+    ) : (
+      part
+    ),
+  );
+}
+
 /** All twenty tools, set as a bibliography. The filter dims what does not match, so nothing jumps. */
 export function ToolsCited() {
   const [filter, setFilter] = useState<Filter>('all');
@@ -91,12 +104,9 @@ export function ToolsCited() {
                 <li
                   key={tool.name}
                   data-match={shown}
-                  className={`grid break-inside-avoid grid-cols-[2.5rem_minmax(0,1fr)] pb-5 leading-[1.6] transition-all duration-500 ${shown ? 'opacity-100' : 'opacity-20 saturate-0'}`}
+                  className={`grid break-inside-avoid grid-cols-[2.5rem_minmax(0,1fr)] pb-5 leading-[1.6] transition-all duration-(--dur-base) ${shown ? 'opacity-100' : 'opacity-20 saturate-0'}`}
                 >
-                  <span
-                    aria-hidden="true"
-                    className="select-none font-pen text-[1.5rem] leading-[1.2] text-ink-soft/60"
-                  >
+                  <span aria-hidden="true" className="select-none font-pen text-[1.5rem] leading-[1.2] text-ink-soft">
                     {String(index + 1).padStart(2, '0')}
                   </span>
                   <div>
@@ -111,7 +121,7 @@ export function ToolsCited() {
                       </span>
                       <Reversibility tool={tool} />
                     </p>
-                    <p className="mt-0.5 text-[1rem] text-ink">{tool.summary}</p>
+                    <p className="mt-0.5 text-[1rem] text-ink">{withCode(tool.summary)}</p>
                   </div>
                 </li>
               );

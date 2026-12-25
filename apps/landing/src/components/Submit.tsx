@@ -84,18 +84,24 @@ export function Colophon() {
         <p className="text-[0.85rem] leading-relaxed text-ink-soft">
           {PRODUCT_NAME} is not affiliated with Zotero. Every library, reference and item in the demos is made up.
         </p>
-        <nav aria-label="Legal" className="flex flex-wrap gap-5 text-[0.85rem] text-ink-soft">
+        <nav aria-label="Legal" className="flex flex-wrap gap-x-5 text-[0.85rem] text-ink-soft">
           <a
             href={`mailto:${CONTACT_EMAILS[0]}`}
-            className="underline"
+            className="inline-flex min-h-11 items-center underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
             aria-label={`Email support at ${CONTACT_EMAILS[0]}`}
           >
             Email support: {CONTACT_EMAILS[0]}
           </a>
-          <a href="/privacy" className="underline">
+          <a
+            href="/privacy"
+            className="inline-flex min-h-11 items-center underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+          >
             Privacy
           </a>
-          <a href="/terms" className="underline">
+          <a
+            href="/terms"
+            className="inline-flex min-h-11 items-center underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+          >
             Terms
           </a>
         </nav>

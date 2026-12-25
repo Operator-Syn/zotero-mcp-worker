@@ -41,7 +41,7 @@ export function Masthead() {
         </nav>
 
         {/* One line always. The row is only wide enough for nav and stamp together from 1280px, so the stamp steps aside between 1024 and 1279. */}
-        <p className="stamp mb-4 whitespace-nowrap text-[0.7rem] text-red-pen lg:max-xl:hidden">Open now</p>
+        <p className="stamp mb-4 whitespace-nowrap text-[0.7rem] text-blue-pen lg:max-xl:hidden">Open now</p>
       </div>
     </header>
   );
