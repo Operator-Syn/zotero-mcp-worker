@@ -20,7 +20,7 @@ export function hostedPacingNote(): string {
   const flaggedHigh = toolReadUnits('zotero_search', { hasNotes: true, hasAnnotations: true, tag: 'x' });
   return (
     `On the hosted service every read costs one unit of a ${RATE_BURST}-unit burst that refills ${RATE_REFILL_PER_SECOND} a ` +
-    `second (a donor boost ${boost}); a call that names several keys costs one unit per key, at most ${MAX_ITEM_KEYS} ` +
+    `second (a donor boost ${boost}); a call that names several keys costs one unit per key (annotations cost ${toolReadUnits('zotero_get_annotations', { attachmentKey: 'ABCD2345' })}, single or batched), at most ${MAX_ITEM_KEYS} ` +
     `keys per call, and a page render costs ${USAGE_RENDER_WEIGHT}. A plain search costs one unit, a tag search up to ` +
     `${tagged}, and a hasNotes or hasAnnotations search ${flaggedLow} to ${flaggedHigh} depending on the filters, ` +
     'charged in full up front.'
