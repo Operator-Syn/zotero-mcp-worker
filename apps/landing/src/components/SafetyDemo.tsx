@@ -17,7 +17,7 @@ function ItemRow({ item, dispatch }: ItemRowProps) {
 
   if (item.status === 'deleted') {
     return (
-      <li className="flex min-h-[5.5rem] items-center gap-4 border-b border-dashed border-ink/25 py-4">
+      <li className="flex min-h-[5.5rem] items-center gap-4 border-b border-dashed border-ink/30 py-4">
         <span className="stamp animate-stamp text-[0.8rem] text-red-pen">Deleted, no undo</span>
         <code className="font-code text-[0.8rem] text-ink-soft line-through">{item.key}</code>
       </li>
@@ -33,10 +33,12 @@ function ItemRow({ item, dispatch }: ItemRowProps) {
   const trashed = item.status === 'trashed';
 
   return (
-    <li className="border-b border-dashed border-ink/25 py-4">
+    <li className="border-b border-dashed border-ink/30 py-4">
       <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3">
         <div className="min-w-0 flex-1 basis-60">
-          <p className={`font-serif text-[1.05rem] leading-snug transition-opacity ${trashed ? 'opacity-55' : ''}`}>
+          <p
+            className={`font-serif text-[1.05rem] leading-snug transition-colors duration-(--dur-fast) ${trashed ? 'text-ink-soft' : ''}`}
+          >
             <span className="strike" data-struck={trashed}>
               {item.title}
             </span>
@@ -67,7 +69,7 @@ function ItemRow({ item, dispatch }: ItemRowProps) {
             type="button"
             aria-expanded={asking}
             onClick={() => setAsking((open) => !open)}
-            className="font-pen text-[1.5rem] leading-none text-ink underline decoration-red-pen decoration-2 underline-offset-4 hover:text-red-pen"
+            className="min-h-11 font-pen text-[1.5rem] leading-none text-ink underline decoration-red-pen decoration-2 underline-offset-4 hover:text-red-pen"
           >
             delete for good…
           </button>
@@ -87,7 +89,7 @@ function ItemRow({ item, dispatch }: ItemRowProps) {
               onChange={(event) => setTyped(event.target.value)}
               spellCheck={false}
               autoComplete="off"
-              className="min-w-0 flex-1 basis-40 border-0 border-b-2 border-ink bg-transparent px-1 py-1 font-code text-base focus:border-red-pen"
+              className="min-w-0 flex-1 basis-40 border-0 border-b-2 border-ink bg-transparent px-1 py-1 font-code text-base focus:border-blue-pen"
             />
             <button type="submit" className="pen-button pen-button-small">
               confirm
@@ -177,11 +179,11 @@ export function SafetyDemo() {
                   role="switch"
                   aria-checked={state.writesEnabled}
                   onClick={() => dispatch({ type: 'set-writes', enabled: !state.writesEnabled })}
-                  className={`relative h-8 w-16 rounded-full border-2 border-ink transition-colors duration-300 ${state.writesEnabled ? 'bg-blue-pen' : 'bg-ink/20'}`}
+                  className={`relative h-8 w-16 rounded-full border-2 border-ink transition-colors duration-(--dur-fast) ${state.writesEnabled ? 'bg-blue-pen' : 'bg-ink/20'}`}
                 >
                   <span
                     aria-hidden="true"
-                    className={`absolute top-0.5 size-6 rounded-full border-2 border-ink bg-paper transition-all duration-300 ${state.writesEnabled ? 'left-[2.1rem]' : 'left-0.5'}`}
+                    className={`absolute top-0.5 size-6 rounded-full border-2 border-ink bg-paper transition-all duration-(--dur-fast) ${state.writesEnabled ? 'left-[2.1rem]' : 'left-0.5'}`}
                   />
                 </button>
               </div>
@@ -216,7 +218,7 @@ export function SafetyDemo() {
               <button
                 type="button"
                 onClick={() => dispatch({ type: 'reset', items: SAFETY_ITEMS })}
-                className="font-pen text-[1.5rem] leading-none text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+                className="min-h-11 font-pen text-[1.5rem] leading-none text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
               >
                 start again
               </button>

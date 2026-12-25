@@ -39,9 +39,69 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;');
 }
 
+/**
+ * The page's whole stylesheet. The tokens are DESIGN.md's, as hex because the page is one document with no build
+ * step. It loads no font, so each stack falls back to the system's old-style serif and handwriting face; the paper
+ * grain is an image and is left out, so the desk and the sheet are flat colour. No script.
+ */
+const STYLES = `
+  :root {
+    --desk: #d8d1bd; --desk-deep: #c6bda3; --paper: #f8f5ec; --ink: #1d1b18; --red: #bf352b; --blue: #25408a;
+    --serif: "Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    --pen: "Reenie Beanie", "Segoe Print", "Bradley Hand", cursive;
+    --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--desk); color: var(--ink); overflow-x: clip; -webkit-text-size-adjust: 100%; scrollbar-color: var(--red) var(--desk-deep); }
+  ::selection { background: var(--red); color: var(--paper); }
+  body { margin: 0; min-height: 100vh; padding: clamp(1.5rem, 6vw, 4rem) 1.5rem; overflow-x: clip; font-family: var(--serif); font-size: 1.0625rem; line-height: 1.7; }
+  main {
+    position: relative; max-width: 560px; margin: 0 auto; background: var(--paper); rotate: -0.4deg;
+    padding: clamp(1.75rem, 5vw, 2.5rem) clamp(1.5rem, 5vw, 2.5rem) clamp(2rem, 5vw, 2.5rem);
+    box-shadow: 0 1px 0 rgb(0 0 0 / 0.06), 0 18px 30px -12px rgb(70 48 12 / 0.38), 0 3px 8px rgb(70 48 12 / 0.14);
+    animation: settle 420ms var(--ease-out-expo) both;
+  }
+  main::before, main::after {
+    content: ""; position: absolute; top: 0.2rem; width: 5.5rem; height: 1.7rem; pointer-events: none;
+    background: rgb(255 240 168 / 0.62); box-shadow: 0 1px 3px rgb(70 48 12 / 0.22);
+  }
+  main::before { left: -2.1rem; rotate: -36deg; }
+  main::after { right: -2.1rem; rotate: 36deg; }
+  @media (max-width: 30rem) { main::before { left: -1rem; } main::after { right: -1rem; } }
+  h1 { margin: 0 0 1rem; font-size: clamp(1.9rem, 4.4vw, 2.9rem); line-height: 1.05; font-weight: 700; letter-spacing: -0.025em; text-wrap: balance; overflow-wrap: anywhere; }
+  p { margin: 0 0 1.5rem; text-wrap: pretty; }
+  p:last-child { margin-bottom: 0; }
+  form { margin: 0; padding: 0.5rem 0.5rem 0.25rem; }
+  button {
+    position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem;
+    padding: 0.35rem 1.5rem 0.5rem; font-family: var(--pen); font-size: 2rem; line-height: 1; color: var(--red);
+    background: transparent; cursor: pointer; border: 3px solid currentColor;
+    border-radius: 1.9rem 1.5rem 1.7rem 1.6rem / 1.3rem 1.5rem 1.2rem 1.4rem; rotate: -2deg;
+    transition: background-color 140ms ease, color 140ms ease, scale 420ms var(--ease-spring), rotate 420ms var(--ease-spring);
+  }
+  button::after {
+    content: ""; position: absolute; inset: -7px -9px -5px -6px; border: 2px solid currentColor; opacity: 0.55;
+    border-radius: 1.7rem 1.4rem 1.6rem 1.5rem / 1.2rem 1.4rem 1.1rem 1.3rem; rotate: 3deg; pointer-events: none;
+    transition: inset 420ms var(--ease-spring);
+  }
+  button:hover { background: var(--red); color: var(--paper); scale: 1.1; rotate: 0deg; }
+  button:hover::after { inset: -12px -16px -10px -12px; }
+  button:active { scale: 0.9; rotate: 3deg; transition-duration: 140ms; }
+  button:focus-visible { outline: 3px dashed var(--blue); outline-offset: 8px; }
+  @keyframes settle { from { opacity: 0; transform: translateY(10px); } }
+  @media (prefers-reduced-motion: reduce) {
+    main { animation: none; }
+    button, button::after { transition: none; }
+    button:hover, button:active { scale: 1; rotate: -2deg; }
+    button:hover::after { inset: -7px -9px -5px -6px; }
+  }
+`;
+
 function page(title: string, text: string, withButton: boolean): Response {
   const button = withButton
-    ? `<form method="post" action=""><button type="submit" style="font:inherit; padding:10px 16px; border:1px solid #1d1b18; background:#f4efe2; color:#1d1b18; cursor:pointer;">${escapeHtml(UNSUBSCRIBE_CONFIRM_ACTION)}</button></form>`
+    ? `<form method="post" action=""><button type="submit">${escapeHtml(UNSUBSCRIBE_CONFIRM_ACTION)}</button></form>`
     : '';
   const html = `<!doctype html>
 <html lang="en">
@@ -49,12 +109,14 @@ function page(title: string, text: string, withButton: boolean): Response {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
+<meta name="theme-color" content="#d8d1bd">
 <title>${escapeHtml(title)}</title>
+<style>${STYLES}</style>
 </head>
-<body style="margin:0; padding:40px 16px; background:#ece6d8; color:#1d1b18; font-family:Georgia, 'Times New Roman', serif; line-height:1.6;">
-<main style="max-width:560px; margin:0 auto; padding:28px; background:#fbf8f1; border:1px solid #d8d0be;">
-<h1 style="margin:0 0 16px 0; font-size:23px; line-height:1.3; font-weight:600;">${escapeHtml(title)}</h1>
-<p style="margin:0 0 20px 0;">${escapeHtml(text)}</p>
+<body>
+<main>
+<h1>${escapeHtml(title)}</h1>
+<p>${escapeHtml(text)}</p>
 ${button}
 </main>
 </body>
