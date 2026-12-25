@@ -29,11 +29,84 @@ export function forbidden(specifier: string): string | null {
   return 'a package the app does not declare';
 }
 
-/** Every `.ts` file directly inside `root`. */
+/** The source extensions the scanner reads. */
+export const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
+
+/**
+ * Blank out comments and the insides of string literals, keeping line breaks and the quote characters, so a call is
+ * only seen where code is and a literal argument still starts with its quote.
+ */
+function codeOnly(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '))
+    .replace(/(^|[^:])\/\/[^\n]*/g, (comment, lead: string) => lead + ' '.repeat(comment.length - lead.length))
+    .replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g, (literal) => {
+      const quote = literal[0] ?? "'";
+      // Keep `${` and `}` in a template so an interpolation stays visible; blank everything else inside.
+      const inner = literal.slice(1, -1).replace(/[^\n${}]/g, ' ');
+      return quote + inner + quote;
+    });
+}
+
+/** The text between the parenthesis at `open` and its match, or null when it is never closed. */
+function argumentAt(code: string, open: number): string | null {
+  let depth = 1;
+  for (let index = open; index < code.length; index += 1) {
+    const char = code[index];
+    if (char === '(') depth += 1;
+    else if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return code.slice(open, index);
+    }
+  }
+  return null;
+}
+
+/** `import(` or `require(` whose argument is not a plain string literal: a computed load the specifier scan cannot see. */
+export function nonLiteralLoads(source: string): string[] {
+  const code = codeOnly(source);
+  const found: string[] = [];
+  // `import(` and `require(` with anything but a literal first argument; `import.meta` is not a call.
+  for (const match of code.matchAll(/(?<![.\w$])(?:import|require)\s*\(/g)) {
+    const open = (match.index ?? 0) + match[0].length;
+    const argument = argumentAt(code, open);
+    if (argument === null) continue;
+    // A literal is one quoted string and nothing else: `'./' + name` starts with a quote and is still computed.
+    const quote = argument[0];
+    const literal = quote === "'" || quote === '"' || quote === '`';
+    const close = literal ? argument.indexOf(quote, 1) : -1;
+    const rest = close === -1 ? '' : argument.slice(close + 1).trim();
+    const interpolated = quote === '`' && argument.slice(1, close).includes('${');
+    if (!literal || close === -1 || interpolated || (rest !== '' && rest !== ',')) {
+      found.push(`computed load: ${match[0].trim()}${argument.trim().slice(0, 40)}`);
+    }
+  }
+  // A require built at run time: `createRequire(...)` or `import.meta.require(...)`.
+  for (const match of code.matchAll(/\bcreateRequire\s*\(|\bimport\.meta\.require\s*\(/g)) {
+    found.push(`runtime require: ${match[0].trim()}`);
+  }
+  return found;
+}
+
+/** A direct run of a tool outside the core: `findTool`, or any `.run(` call. */
+export function directToolRuns(source: string): string[] {
+  const code = codeOnly(source);
+  const found: string[] = [];
+  if (/\bfindTool\b/.test(code)) found.push('names findTool');
+  if (/\btoolCatalog\b/.test(code)) found.push('names toolCatalog');
+  for (const match of code.matchAll(/\.run\s*\(/g)) found.push(`calls .run(: ${match[0]}`);
+  return found;
+}
+
+/** Every source file under `root`, at any depth, in the extensions the scanner reads. */
 export function sourceFiles(root: string): string[] {
-  return readdirSync(root)
-    .filter((name) => name.endsWith('.ts'))
-    .map((name) => join(root, name));
+  const found: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true, recursive: true })) {
+    if (!entry.isFile()) continue;
+    if (!SOURCE_EXTENSIONS.some((extension) => entry.name.endsWith(extension))) continue;
+    found.push(join(entry.parentPath, entry.name));
+  }
+  return found.sort();
 }
 
 /** Every offence in the tree under `root`, one line each. */
