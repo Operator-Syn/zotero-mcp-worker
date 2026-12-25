@@ -4,6 +4,7 @@ import {
   BOOST_MULTIPLIER,
   encryptKey,
   type MasterKeyring,
+  RATE_BURST,
   type TenantStatus,
   TenantsRepository,
   USAGE_DAILY_CAP,
@@ -763,8 +764,10 @@ describe('a batch is charged per tool call', () => {
       throw new Error('a paced batch must not reach Zotero or the renderer');
     });
 
-    // The burst is 120 read-equivalents: six renders fit, the seventh does not.
-    const response = await run(batch(Array.from({ length: 7 }, () => 'zotero_pdf_pages')));
+    // The burst is 360 read-equivalents: eighteen renders fit, the nineteenth does not.
+    const fits = Math.floor(RATE_BURST / USAGE_RENDER_WEIGHT);
+    expect(fits).toBe(18);
+    const response = await run(batch(Array.from({ length: fits + 1 }, () => 'zotero_pdf_pages')));
 
     expect(response.status).toBe(429);
     expect(((await response.json()) as { code?: string }).code).toBe('rate_limit');
