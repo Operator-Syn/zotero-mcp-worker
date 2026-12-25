@@ -3,82 +3,15 @@
   "nodes": [
     {
       "parameters": {
-        "httpMethod": "POST",
-        "path": "kofi",
-        "responseMode": "responseNode",
-        "options": {}
+        "inputSource": "passthrough"
       },
       "id": "b1a0c0f2-1111-4111-8111-000000000001",
-      "name": "Ko-fi Webhook",
-      "type": "n8n-nodes-base.webhook",
-      "typeVersion": 2,
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
       "position": [
         0,
         0
-      ],
-      "webhookId": "e1c0d9a8-2222-4222-8222-0000000000a1"
-    },
-    {
-      "parameters": {
-        "jsCode": "@file:code/parse-delivery.js"
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000002",
-      "name": "Parse Delivery",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        220,
-        0
-      ]
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "malformed-true",
-              "leftValue": "={{ $json.malformed }}",
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              },
-              "rightValue": true
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000003",
-      "name": "Malformed?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.4,
-      "position": [
-        440,
-        0
-      ]
-    },
-    {
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { error: 'malformed_body' } }}",
-        "options": {
-          "responseCode": 400
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000004",
-      "name": "Respond 400",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [
-        880,
-        -160
       ]
     },
     {
@@ -125,23 +58,6 @@
       "position": [
         880,
         40
-      ]
-    },
-    {
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { error: 'worker_failed' } }}",
-        "options": {
-          "responseCode": 500
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000007",
-      "name": "Respond Retry",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [
-        1320,
-        -120
       ]
     },
     {
@@ -228,46 +144,6 @@
         }
       },
       "onError": "continueErrorOutput"
-    },
-    {
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { received: true } }}",
-        "options": {}
-      },
-      "id": "b1a0c0f2-1111-4111-8111-00000000000a",
-      "name": "Respond OK",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [
-        1980,
-        60
-      ]
-    },
-    {
-      "parameters": {
-        "resource": "database",
-        "operation": "executeQuery",
-        "query": "@file:sql/workflow-log-insert.sql",
-        "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'parse', 'warn', null, null, 'malformed_body', { reason: $json.malformedReason ?? 'unknown' }, $json.malformedReason ?? 'malformed_body' ] }}"
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000010",
-      "name": "Log Malformed",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.7,
-      "position": [
-        660,
-        -160
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_ON_IMPORT",
-          "name": "Eisora Log DB"
-        }
-      },
-      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
@@ -484,23 +360,6 @@
     },
     {
       "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { error: 'email_retry' } }}",
-        "options": {
-          "responseCode": 500
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-00000000001a",
-      "name": "Respond Email Retry",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [
-        1650,
-        160
-      ]
-    },
-    {
-      "parameters": {
         "jsCode": "@file:code/mark-email-sent.js"
       },
       "id": "b1a0c0f2-1111-4111-8111-00000000001b",
@@ -524,54 +383,53 @@
         1650,
         40
       ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { respond: 'ok' } }];"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-00000000001d",
+      "name": "Result OK",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { respond: 'worker_failed' } }];"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-00000000001e",
+      "name": "Result Worker Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { respond: 'email_retry' } }];"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-00000000001f",
+      "name": "Result Email Retry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        160
+      ]
     }
   ],
   "connections": {
-    "Ko-fi Webhook": {
+    "When Executed by Another Workflow": {
       "main": [
-        [
-          {
-            "node": "Parse Delivery",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Parse Delivery": {
-      "main": [
-        [
-          {
-            "node": "Malformed?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Malformed?": {
-      "main": [
-        [
-          {
-            "node": "Log Malformed",
-            "type": "main",
-            "index": 0
-          }
-        ],
         [
           {
             "node": "Forward to Worker",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Log Malformed": {
-      "main": [
-        [
-          {
-            "node": "Respond 400",
             "type": "main",
             "index": 0
           }
@@ -611,7 +469,7 @@
       "main": [
         [
           {
-            "node": "Respond Retry",
+            "node": "Result Worker Failed",
             "type": "main",
             "index": 0
           }
@@ -687,7 +545,7 @@
       "main": [
         [
           {
-            "node": "Respond Email Retry",
+            "node": "Result Email Retry",
             "type": "main",
             "index": 0
           }
@@ -698,7 +556,7 @@
       "main": [
         [
           {
-            "node": "Respond OK",
+            "node": "Result OK",
             "type": "main",
             "index": 0
           }
@@ -771,7 +629,7 @@
       "main": [
         [
           {
-            "node": "Respond OK",
+            "node": "Result OK",
             "type": "main",
             "index": 0
           }
@@ -782,7 +640,7 @@
       "main": [
         [
           {
-            "node": "Respond Email Retry",
+            "node": "Result Email Retry",
             "type": "main",
             "index": 0
           }

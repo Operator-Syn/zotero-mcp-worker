@@ -37,6 +37,7 @@ OUTPUTS = {
     "n8n-nodes-base.webhook": 1,
     "n8n-nodes-base.scheduleTrigger": 1,
     "n8n-nodes-base.executeWorkflowTrigger": 1,
+    "n8n-nodes-base.executeWorkflow": 1,
     "n8n-nodes-base.respondToWebhook": 1,
     "n8n-nodes-base.if": 2,
     "n8n-nodes-base.switch": 4,
