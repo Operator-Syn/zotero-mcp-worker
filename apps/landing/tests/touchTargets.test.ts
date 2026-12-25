@@ -29,7 +29,8 @@ describe('what a finger or a mouse can hit is at least 44px (2.75rem) tall', () 
 
   it('holds the library suggestions to 2.75rem with a mouse as well as a finger', () => {
     const source = read('../src/components/LibraryDemo.tsx');
-    const button = /<button[^>]*onClick=\{\(\) => setSelector\(suggestion\)\}[^>]*className="([^"]*)"/s.exec(source)?.[1] ?? '';
+    const button =
+      /<button[^>]*onClick=\{\(\) => setSelector\(suggestion\)\}[^>]*className="([^"]*)"/s.exec(source)?.[1] ?? '';
     expect(button).toMatch(/(^|\s)min-h-11(\s|$)/);
     expect(button).not.toContain('pointer-coarse:min-h-11');
   });
