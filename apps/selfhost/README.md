@@ -2,11 +2,7 @@
 
 A single-user MCP server for your Zotero library that runs on [Bun](https://bun.sh) with **no Cloudflare account, service or runtime**. It serves the same endpoint and the same twenty tools as the hosted service, because both call one implementation: [`@zmcp/mcp-core`](../../packages/mcp-core/README.md). There are no accounts, no database, no donations, no mail and no quotas here; one bearer token (or, if you turn it on, a Google sign-in with an allow-list) guards one Zotero key.
 
-<<<<<<< HEAD
-Images and a compose file are issue #357. Google sign-in for the web connectors in claude.ai and ChatGPT (#358) is built in and off by default. This package is the server they run.
-=======
-Published images, the compose file and the pull-and-compose setup are in [docs/deployment/01-docker.md](docs/deployment/01-docker.md). Google sign-in for web connectors such as claude.ai is issue #358. This package is the server both of them run.
->>>>>>> origin/main
+Published images, the compose file and the pull-and-compose setup are in [docs/deployment/01-docker.md](docs/deployment/01-docker.md). Google sign-in for web connectors such as claude.ai is built in and off by default. This package is the server both of them run.
 
 ## Start it
 
