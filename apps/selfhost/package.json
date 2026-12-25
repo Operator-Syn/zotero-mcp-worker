@@ -1,0 +1,22 @@
+{
+  "name": "@zmcp/selfhost",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Eisora's single-user self-hosted MCP server: Bun, one bearer token, one Zotero key, on @zmcp/mcp-core. No Cloudflare.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "start": "bun src/index.ts",
+    "dev": "bun --watch src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "bun test tests"
+  },
+  "dependencies": {
+    "@zmcp/mcp-core": "workspace:*"
+  },
+  "devDependencies": {
+    "bun-types": "^1.5.0",
+    "typescript": "^6.0.3"
+  }
+}
