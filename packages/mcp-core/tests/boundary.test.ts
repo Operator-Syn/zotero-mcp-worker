@@ -46,6 +46,7 @@ describe('the core imports no business code', () => {
 
   it('declares no workspace package as a dependency', () => {
     const declared = [
+      ...Object.keys((manifest as { devDependencies?: Record<string, string> }).devDependencies ?? {}),
       ...Object.keys((manifest as { dependencies?: Record<string, string> }).dependencies ?? {}),
       ...Object.keys((manifest as { peerDependencies?: Record<string, string> }).peerDependencies ?? {}),
     ];
@@ -59,8 +60,17 @@ describe('the core imports no business code', () => {
       "export { handle } from '../../apps/mcp/src/index';",
       "const lazy = await import('@zmcp/auth');",
       "import type { D1Database } from 'cloudflare:workers';",
+      'const ticked = await import(`@zmcp/dashboard`);',
+      "import parent from '..';",
     ].join('\n');
     const flagged = specifiersOf(sample).filter((specifier) => forbidden(specifier) !== null);
-    expect(flagged.sort()).toEqual(['../../apps/mcp/src/index', '@zmcp/auth', '@zmcp/core', 'cloudflare:workers']);
+    expect(flagged.sort()).toEqual([
+      '..',
+      '../../apps/mcp/src/index',
+      '@zmcp/auth',
+      '@zmcp/core',
+      '@zmcp/dashboard',
+      'cloudflare:workers',
+    ]);
   });
 });
