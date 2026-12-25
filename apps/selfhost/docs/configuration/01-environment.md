@@ -12,6 +12,12 @@
 - **`RENDER_URL` and `RENDER_TOKEN`** go together. One without the other is almost always a typo, and the core would only answer "not configured" at the first page request.
 - **`ALLOWED_HOSTS`** takes plain host names (no scheme, path or wildcard); a port is dropped, since a rebinding page controls the name and not the port. Loopback names are always allowed.
 
+## Port, store and image tag
+
+- **`PORT`** is the port the server listens on (`8765` when unset); the distribution compose file publishes it on `127.0.0.1` and uses it on both sides of the port mapping.
+- **`STORE_DIR`** is the directory where PDF copies live (`./data` when unset); the image sets `/data` and the compose file mounts a named volume there.
+- **`IMAGE_TAG`** is the distribution compose file's image version selector (the Git release tag, such as `v0.1.0`); the server never reads it. The Release's `compose.yaml` and `.env.example` pin it to the Release's tag.
+
 ## Bind address
 
 Run directly, the server listens on `127.0.0.1`, which the MCP spec asks of a local server. A container needs `BIND_ADDRESS=0.0.0.0` to be reachable through a published port, and then `ALLOWED_HOSTS` for any name other than localhost that callers use. The server never opens a port wider than loopback on its own.
