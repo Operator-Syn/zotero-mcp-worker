@@ -5,59 +5,13 @@
       "parameters": {
         "inputSource": "passthrough"
       },
-      "id": "b1a0c0f2-1111-4111-8111-000000000001",
+      "id": "c2b0d0f2-0010-4222-8222-000000000001",
       "name": "When Executed by Another Workflow",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1.3,
       "position": [
         0,
         0
-      ]
-    },
-    {
-      "parameters": {
-        "jsCode": "@file:code/forward-to-worker.js"
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000005",
-      "name": "Forward to Worker",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        660,
-        40
-      ]
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "worker-ok",
-              "leftValue": "={{ $json.status }}",
-              "operator": {
-                "type": "number",
-                "operation": "equals"
-              },
-              "rightValue": 200
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000006",
-      "name": "Worker Accepted?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.4,
-      "position": [
-        880,
-        40
       ]
     },
     {
@@ -89,161 +43,9 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        1100,
-        60
+        220,
+        0
       ]
-    },
-    {
-      "parameters": {
-        "jsCode": "@file:code/fetch-donation-code.js"
-      },
-      "id": "b1a0c0f2-1111-4111-8111-00000000000b",
-      "name": "Fetch Donation Code",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1320,
-        -40
-      ]
-    },
-    {
-      "parameters": {
-        "jsCode": "@file:code/render-claim-email.js"
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000015",
-      "name": "Render Claim Email",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1430,
-        -40
-      ]
-    },
-    {
-      "parameters": {
-        "sendTo": "={{ $json.delivery.email }}",
-        "subject": "={{ $json.emailSubject }}",
-        "emailType": "html",
-        "message": "={{ $json.emailHtml }}",
-        "options": {
-          "appendAttribution": false
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000009",
-      "name": "Send Claim Email",
-      "type": "n8n-nodes-base.gmail",
-      "typeVersion": 2.2,
-      "position": [
-        1540,
-        -40
-      ],
-      "credentials": {
-        "gmailOAuth2": {
-          "id": "REPLACE_ON_IMPORT",
-          "name": "Eisora Gmail"
-        }
-      },
-      "onError": "continueErrorOutput"
-    },
-    {
-      "parameters": {
-        "resource": "database",
-        "operation": "executeQuery",
-        "query": "@file:sql/workflow-log-insert.sql",
-        "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'forward', 'error', $json.delivery?.kofiTransactionId ?? null, $json.delivery?.messageId ?? null, $json.status === 0 ? 'worker_unreachable' : 'worker_http_' + $json.status, { status: $json.status ?? null, workerBody: $json.body ?? null, forwardError: $json.forwardError ?? null, amount: $json.delivery?.amount ?? null }, $json.status === 0 ? ($json.forwardError ?? 'worker unreachable') : ('HTTP ' + $json.status + (typeof $json.body === 'object' && $json.body !== null && $json.body.error ? ' ' + $json.body.error : (typeof $json.body === 'string' ? ' ' + $json.body.slice(0, 200) : ''))) ] }}"
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000011",
-      "name": "Log Worker Failure",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.7,
-      "position": [
-        1100,
-        -120
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_ON_IMPORT",
-          "name": "Eisora Log DB"
-        }
-      },
-      "onError": "continueRegularOutput"
-    },
-    {
-      "parameters": {
-        "resource": "database",
-        "operation": "executeQuery",
-        "query": "@file:sql/workflow-log-insert.sql",
-        "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'decision', 'info', $json.delivery?.kofiTransactionId ?? null, $json.delivery?.messageId ?? null, $json.claim === 'sent' ? 'email_already_sent' : ($json.claim === 'not_claimable' ? 'email_not_claimable' : (($json.body?.outcome === 'pending' && $json.body?.created !== true) ? 'pending_replay' : ($json.body?.outcome ?? 'unknown'))), { workerStatus: $json.status ?? null, created: $json.body?.created ?? null, received: $json.body?.received ?? null, amount: $json.delivery?.amount ?? null, emailPresent: Boolean($json.delivery?.email), claim: $json.claim ?? null, emailAttempt: $json.attempt ?? null, claimStatus: $json.claimStatus ?? null, claimError: $json.claimError ?? null }, null ] }}"
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000012",
-      "name": "Log Skipped",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.7,
-      "position": [
-        1540,
-        260
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_ON_IMPORT",
-          "name": "Eisora Log DB"
-        }
-      },
-      "onError": "continueRegularOutput"
-    },
-    {
-      "parameters": {
-        "resource": "database",
-        "operation": "executeQuery",
-        "query": "@file:sql/workflow-log-insert.sql",
-        "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', ($('Fetch Donation Code').first().json.codeStatus === 'ok' && $json.marked === true) ? 'info' : 'warn', $('Fetch Donation Code').first().json.delivery?.kofiTransactionId ?? null, $('Fetch Donation Code').first().json.delivery?.messageId ?? null, $json.marked !== true ? 'email_sent_state_unmarked' : ($('Fetch Donation Code').first().json.codeStatus === 'ok' ? 'email_sent' : 'email_sent_without_code'), { gmailId: $('Send Claim Email').first().json.id ?? null, gmailThreadId: $('Send Claim Email').first().json.threadId ?? null, codeStatus: $('Fetch Donation Code').first().json.codeStatus ?? null, codeError: $('Fetch Donation Code').first().json.codeError ?? null, codeAttempts: $('Fetch Donation Code').first().json.attempts ?? null, amount: $('Fetch Donation Code').first().json.delivery?.amount ?? null, emailAttempt: $json.attempt ?? null, stateMarked: $json.marked ?? null, markStatus: $json.markStatus ?? null, markError: $json.markError ?? null }, $json.markError ?? $('Fetch Donation Code').first().json.codeError ?? null ] }}"
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000013",
-      "name": "Log Email Sent",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.7,
-      "position": [
-        1760,
-        -60
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_ON_IMPORT",
-          "name": "Eisora Log DB"
-        }
-      },
-      "onError": "continueRegularOutput"
-    },
-    {
-      "parameters": {
-        "resource": "database",
-        "operation": "executeQuery",
-        "query": "@file:sql/workflow-log-insert.sql",
-        "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', 'error', $('Fetch Donation Code').first().json.delivery?.kofiTransactionId ?? null, $('Fetch Donation Code').first().json.delivery?.messageId ?? null, 'email_failed', { codeStatus: $('Fetch Donation Code').first().json.codeStatus ?? null, codeError: $('Fetch Donation Code').first().json.codeError ?? null, amount: $('Fetch Donation Code').first().json.delivery?.amount ?? null, emailAttempt: $json.attempt ?? null, stateMarked: $json.marked ?? null, markStatus: $json.markStatus ?? null, markError: $json.markError ?? null, gmailError: $json.gmailError ?? null }, $json.gmailError ?? 'gmail send failed' ] }}"
-        }
-      },
-      "id": "b1a0c0f2-1111-4111-8111-000000000014",
-      "name": "Log Email Failed",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.7,
-      "position": [
-        1760,
-        40
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "REPLACE_ON_IMPORT",
-          "name": "Eisora Log DB"
-        }
-      },
-      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
@@ -254,8 +56,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1210,
-        60
+        440,
+        -80
       ]
     },
     {
@@ -287,8 +89,8 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        1320,
-        60
+        660,
+        -80
       ]
     },
     {
@@ -329,34 +131,61 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        1430,
-        160
+        880,
+        60
       ]
     },
     {
       "parameters": {
-        "resource": "database",
-        "operation": "executeQuery",
-        "query": "@file:sql/workflow-log-insert.sql",
+        "jsCode": "@file:code/fetch-donation-code.js"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-00000000000b",
+      "name": "Fetch Donation Code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/render-claim-email.js"
+      },
+      "id": "b1a0c0f2-1111-4111-8111-000000000015",
+      "name": "Render Claim Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.delivery.email }}",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "html",
+        "message": "={{ $json.emailHtml }}",
         "options": {
-          "queryReplacement": "={{ [ 'kofi-010-donation-email', $execution?.id ?? null, 'email', 'error', $json.delivery?.kofiTransactionId ?? null, $json.delivery?.messageId ?? null, $json.claim === 'in_progress' ? 'email_in_progress' : 'email_claim_failed', { claim: $json.claim ?? null, claimStatus: $json.claimStatus ?? null, claimError: $json.claimError ?? null, amount: $json.delivery?.amount ?? null, emailPresent: Boolean($json.delivery?.email) }, $json.claimError ?? ($json.claim === 'in_progress' ? 'email claim in progress' : 'email claim failed') ] }}"
+          "appendAttribution": false
         }
       },
-      "id": "b1a0c0f2-1111-4111-8111-000000000019",
-      "name": "Log Email Retry",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.7,
+      "id": "b1a0c0f2-1111-4111-8111-000000000009",
+      "name": "Send Claim Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
       "position": [
-        1540,
-        160
+        1320,
+        -160
       ],
       "credentials": {
-        "postgres": {
+        "gmailOAuth2": {
           "id": "REPLACE_ON_IMPORT",
-          "name": "Eisora Log DB"
+          "name": "Eisora Gmail"
         }
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
@@ -367,8 +196,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1650,
-        -60
+        1540,
+        -240
       ]
     },
     {
@@ -380,96 +209,219 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1650,
-        40
+        1540,
+        -60
       ]
     },
     {
       "parameters": {
-        "jsCode": "return [{ json: { respond: 'ok' } }];"
+        "jsCode": "@file:code/row-skipped.js"
       },
-      "id": "b1a0c0f2-1111-4111-8111-00000000001d",
-      "name": "Result OK",
+      "id": "c2b0d0f2-0010-4222-8222-000000000041",
+      "name": "Row Skipped",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1980,
+        1100,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "eIs0rAK0fI090Wf1"
+        },
+        "options": {}
+      },
+      "id": "c2b0d0f2-0010-4222-8222-000000000042",
+      "name": "Log Skipped",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1320,
+        220
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/row-email-retry.js"
+      },
+      "id": "c2b0d0f2-0010-4222-8222-000000000043",
+      "name": "Row Email Retry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
         60
       ]
     },
     {
       "parameters": {
-        "jsCode": "return [{ json: { respond: 'worker_failed' } }];"
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "eIs0rAK0fI090Wf1"
+        },
+        "options": {}
       },
-      "id": "b1a0c0f2-1111-4111-8111-00000000001e",
-      "name": "Result Worker Failed",
+      "id": "c2b0d0f2-0010-4222-8222-000000000044",
+      "name": "Log Email Retry",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1320,
+        60
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/row-email-sent.js"
+      },
+      "id": "c2b0d0f2-0010-4222-8222-000000000045",
+      "name": "Row Email Sent",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1320,
-        -120
+        1760,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "eIs0rAK0fI090Wf1"
+        },
+        "options": {}
+      },
+      "id": "c2b0d0f2-0010-4222-8222-000000000046",
+      "name": "Log Email Sent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1980,
+        -240
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "@file:code/row-email-failed.js"
+      },
+      "id": "c2b0d0f2-0010-4222-8222-000000000047",
+      "name": "Row Email Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "eIs0rAK0fI090Wf1"
+        },
+        "options": {}
+      },
+      "id": "c2b0d0f2-0010-4222-8222-000000000048",
+      "name": "Log Email Failed",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1980,
+        -60
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { respond: 'ok' } }];"
+      },
+      "id": "c2b0d0f2-0010-4222-8222-000000000049",
+      "name": "Result OK",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
       ]
     },
     {
       "parameters": {
         "jsCode": "return [{ json: { respond: 'email_retry' } }];"
       },
-      "id": "b1a0c0f2-1111-4111-8111-00000000001f",
+      "id": "c2b0d0f2-0010-4222-8222-000000000050",
       "name": "Result Email Retry",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1980,
+        2200,
         160
       ]
     }
   ],
   "connections": {
+    "Row Skipped": {
+      "main": [
+        [
+          {
+            "node": "Log Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Row Email Retry": {
+      "main": [
+        [
+          {
+            "node": "Log Email Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Row Email Sent": {
+      "main": [
+        [
+          {
+            "node": "Log Email Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Row Email Failed": {
+      "main": [
+        [
+          {
+            "node": "Log Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "When Executed by Another Workflow": {
       "main": [
         [
           {
-            "node": "Forward to Worker",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Forward to Worker": {
-      "main": [
-        [
-          {
-            "node": "Worker Accepted?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Worker Accepted?": {
-      "main": [
-        [
-          {
             "node": "Should Email?",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Log Worker Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Log Worker Failure": {
-      "main": [
-        [
-          {
-            "node": "Result Worker Failed",
             "type": "main",
             "index": 0
           }
@@ -487,7 +439,7 @@
         ],
         [
           {
-            "node": "Log Skipped",
+            "node": "Row Skipped",
             "type": "main",
             "index": 0
           }
@@ -527,36 +479,14 @@
       "main": [
         [
           {
-            "node": "Log Email Retry",
+            "node": "Row Email Retry",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Log Skipped",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Log Email Retry": {
-      "main": [
-        [
-          {
-            "node": "Result Email Retry",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Log Skipped": {
-      "main": [
-        [
-          {
-            "node": "Result OK",
+            "node": "Row Skipped",
             "type": "main",
             "index": 0
           }
@@ -607,7 +537,7 @@
       "main": [
         [
           {
-            "node": "Log Email Sent",
+            "node": "Row Email Sent",
             "type": "main",
             "index": 0
           }
@@ -618,7 +548,18 @@
       "main": [
         [
           {
-            "node": "Log Email Failed",
+            "node": "Row Email Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Skipped": {
+      "main": [
+        [
+          {
+            "node": "Result OK",
             "type": "main",
             "index": 0
           }
@@ -630,6 +571,17 @@
         [
           {
             "node": "Result OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Email Retry": {
+      "main": [
+        [
+          {
+            "node": "Result Email Retry",
             "type": "main",
             "index": 0
           }

@@ -28,15 +28,38 @@ const amount = Number(delivery.amount).toFixed(2);
 
 const emailSubject = 'Your Ko-fi donation to Eisora';
 
+// The route's wording hint. The tier name is Ko-fi input a supporter typed, so it is cleaned
+// before it is used: control and format characters become spaces, whitespace collapses, and it is
+// cut to 60 characters. It reaches the body only, escaped like every other value, and never the
+// subject or a header.
+const TIER_MAX = 60;
+const cleanTier = (value) =>
+  typeof value === 'string'
+    ? Array.from(value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim())
+        .slice(0, TIER_MAX)
+        .join('')
+        .trim()
+    : '';
+const hint = delivery.emailHint ?? {};
+const tier = hint.kind === 'membership' ? cleanTier(hint.tierName) : '';
+const noun =
+  hint.kind === 'monthly'
+    ? 'monthly support'
+    : hint.kind === 'membership'
+      ? tier === ''
+        ? 'membership'
+        : `${tier} membership`
+      : 'donation';
+
 const paragraphs = [
   'Thank you for supporting Eisora on Ko-fi.',
-  `Your donation of $${amount} is ready to claim.`,
+  `Your ${noun} of $${amount} is ready to claim.`,
 ];
 if (code !== null) {
   paragraphs.push(`Enter the code below on the payments page at ${dashboardUrl} to claim your boost.`);
 } else {
   paragraphs.push(
-    'Your donation is recorded, but we could not include its code in this message. Reply to this email and we will send the code.',
+    `Your ${noun} is recorded, but we could not include its code in this message. Reply to this email and we will send the code.`,
   );
 }
 paragraphs.push(

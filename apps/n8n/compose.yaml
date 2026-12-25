@@ -6,6 +6,8 @@ name: eisora-n8n
 x-workflow-env: &workflow_env
   - path: ./workflows/kofi-010-donation-email/.env
     required: false
+  - path: ./workflows/kofi-060-worker-record/.env
+    required: false
 
 services:
   postgres:
