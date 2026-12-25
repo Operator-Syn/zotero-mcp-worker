@@ -260,15 +260,18 @@ async function reverseInvoice(
       at,
     });
     const invoiceId = resource === null ? null : invoiceIdOf(resource);
+    // A refund that finds the invoice still pending outran its PAID delivery. The fact that says so is
+    // written in this same batch, and the PAID batch refuses once it exists, so no window is left (#383).
     const results = await env.DB.batch(
-      invoiceId === null ? [audit] : [new DonationInvoiceRepository(env.DB).markReversedStatement(invoiceId), audit],
+      invoiceId === null
+        ? [audit]
+        : [
+            new DonationInvoiceRepository(env.DB).markReversedStatement(invoiceId),
+            audit,
+            new DonationRepository(env.DB).reversalFactStatement(eventId, tenantId, invoiceId),
+          ],
     );
-    // A refund that moved no row reached an invoice this service sent that is still pending: the
-    // refund outran its PAID delivery. Name the invoice in the outcome so that PAID cannot grant (#383).
-    if (invoiceId !== null && (results[0]?.meta.changes ?? 0) === 0) {
-      const stored = await new DonationInvoiceRepository(env.DB).byInvoiceId(invoiceId, tenantId);
-      if (stored?.status === 'pending') return refundBeforePaidOutcome(invoiceId);
-    }
+    if (invoiceId !== null && (results[2]?.meta.changes ?? 0) === 1) return refundBeforePaidOutcome(invoiceId);
   } catch (failure) {
     console.error('donations: could not record the reversal', failure);
   }
@@ -435,9 +438,11 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
   if (known === false) return json({ error: 'unverified' }, 400);
   if (known === null) {
     const client = request.headers.get('cf-connecting-ip');
+    // The client's budget is spent first and the shared one only when it passes, so a throttled address
+    // cannot drain the budget real PayPal deliveries need.
     if (
-      !spendBudget('all', VERIFY_BUDGET, now) ||
-      (client !== null && !spendBudget(`client:${client}`, VERIFY_BUDGET_PER_CLIENT, now))
+      (client !== null && !spendBudget(`client:${client}`, VERIFY_BUDGET_PER_CLIENT, now)) ||
+      !spendBudget('all', VERIFY_BUDGET, now)
     ) {
       return Response.json({ error: 'rate_limited' }, { status: 429, headers: { 'Retry-After': '60' } });
     }
@@ -501,7 +506,9 @@ export async function handleDonationWebhook(request: Request, env: Env): Promise
     );
     if (!result.claimed) return json({ received: true });
     if (!result.granted) {
-      await recordOutcome(donations, eventId, 'ignored:invoice_paid');
+      // The invoice moved between the read and the batch: paid by another event, or reversed by a refund.
+      const reversed = invoiceId !== null && (await donations.reversalRecorded(tenant.id, invoiceId));
+      await recordOutcome(donations, eventId, reversed ? 'refused:invoice_reversed' : 'ignored:invoice_paid');
       return json({ received: true });
     }
     await auditDonation(env, tenant.id, 'donation_received', eventId, amount, receivedAt);
