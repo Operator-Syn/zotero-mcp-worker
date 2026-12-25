@@ -1065,7 +1065,11 @@ describe('a batched call is charged per key', () => {
     );
 
     expect(response.status).toBe(429);
-    expect(((await response.json()) as { code?: string }).code).toBe('rate_limit');
+    const body = (await response.json()) as { code?: string; error?: string };
+    expect(body.code).toBe('rate_limit');
+    // Waiting cannot help a request bigger than the bucket, so the refusal says to split it instead of to retry.
+    expect(body.error).toContain('can never fit');
+    expect(body.error).toContain('Split it');
     expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(0);
     expect(calls).toHaveLength(0);
   });
