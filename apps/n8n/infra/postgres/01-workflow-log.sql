@@ -20,3 +20,20 @@ CREATE TABLE IF NOT EXISTS workflow_log (
 CREATE INDEX IF NOT EXISTS workflow_log_logged_at_idx ON workflow_log (logged_at DESC);
 CREATE INDEX IF NOT EXISTS workflow_log_workflow_idx ON workflow_log (workflow, logged_at DESC);
 CREATE INDEX IF NOT EXISTS workflow_log_txn_idx ON workflow_log (kofi_transaction_id);
+
+-- Retention: kofi-100-workflow-log-prune calls this daily with KOFI_100_RETENTION_DAYS (default
+-- 90 days). The function lives beside the table it prunes so the table, its indexes and its
+-- retention are owned by this one file. The greatest(..., 1) guard means a misconfigured zero or
+-- negative window cannot truncate the table; the prune never deletes the intake row a live
+-- delivery is still relying on inside the window.
+CREATE OR REPLACE FUNCTION prune_log_rows(p_retention_days integer DEFAULT 90)
+RETURNS bigint
+LANGUAGE sql
+AS $$
+  WITH deleted AS (
+    DELETE FROM workflow_log
+    WHERE logged_at < now() - make_interval(days => greatest(p_retention_days, 1))
+    RETURNING 1
+  )
+  SELECT count(*) FROM deleted;
+$$;
