@@ -139,6 +139,30 @@ describe('the scanner reaches every source file and every way of loading code', 
     for (const specifier of ['@zmcp/mcp-core', './auth', 'node:fs', 'bun']) expect(forbidden(specifier)).toBeNull();
   });
 
+  it("reads a relative import from the importing file's own folder: inside src/ is the app's own file, outside is not", () => {
+    for (const [specifier, file] of [
+      ['./store', 'oauth/authenticator.ts'],
+      ['../auth', 'oauth/authenticator.ts'],
+      ['../config', 'oauth/registration.ts'],
+      ['../../auth', 'a/b/c.ts'],
+      ['./auth', 'server.ts'],
+    ] as const) {
+      expect(`${file} ${specifier}: ${forbidden(specifier, file)}`).toBe(`${file} ${specifier}: null`);
+    }
+    for (const [specifier, file] of [
+      // One step too far from a nested file, and any step up from a top-level one, leaves src/.
+      ['../../auth', 'oauth/authenticator.ts'],
+      ['../auth', 'server.ts'],
+      ['../../../x', 'a/b/c.ts'],
+      ['../../apps/mcp/src/index', 'oauth/authenticator.ts'],
+      ['../../../packages/core/src/index', 'oauth/authenticator.ts'],
+      // Climbing out and back in by name is still a path that leaves the tree.
+      ['../../src/oauth/store', 'oauth/authenticator.ts'],
+    ] as const) {
+      expect(forbidden(specifier, file)).not.toBeNull();
+    }
+  });
+
   it('allows the OAuth provider library from its one file and from nowhere else', () => {
     expect(forbidden(OAUTH_PROVIDER_PACKAGE, OAUTH_PROVIDER_FILE)).toBeNull();
     for (const file of [
