@@ -121,6 +121,9 @@ function boundedAttempt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 1_000_000 ? value : null;
 }
 
+/** A one-time tip arrives as `Donation`, a membership payment as `Subscription`: both are support (#364). */
+const SUPPORT_TYPES: ReadonlySet<unknown> = new Set(['Donation', 'Subscription']);
+
 /** Everything the route decided from the delivery, before any row exists. */
 interface Delivery {
   kofiTransactionId: string;
@@ -145,7 +148,7 @@ function classify(fields: Record<string, unknown>, kofiTransactionId: string, me
   const currency = typeof fields.currency === 'string' ? fields.currency.slice(0, 10) : null;
   const base = { kofiTransactionId, messageId, type, amount, currency, email: null, fromName: null };
 
-  if (fields.type !== 'Donation') return { ...base, outcome: 'ignored:type' };
+  if (!SUPPORT_TYPES.has(fields.type)) return { ...base, outcome: 'ignored:type' };
   if (fields.currency !== DONATION_CURRENCY) return { ...base, outcome: 'ignored:currency' };
   if (donationAmountAccepted(fields.amount, KOFI_DONATION_MIN_AMOUNT) === null) {
     return { ...base, outcome: 'ignored:amount' };
