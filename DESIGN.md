@@ -265,7 +265,7 @@ Things on the desk are put down, not faded in. The scale is `--dur-tick` 140ms, 
 - `--ease-out-expo` (`cubic-bezier(0.16, 1, 0.3, 1)`) is for a panel arriving or a drawer opening.
 - `--ease-snap` (`cubic-bezier(0.2, 0.9, 0.1, 1)`) is for a stamp striking or ink being drawn.
 
-On the landing page and the dashboard, motion is on unless the system asks for less, and the switch in the foot of the page overrides either way. The consent page follows the system setting. Content that animates in must be complete with motion off and with script off.
+On the landing page and the dashboard, motion is on unless the system asks for less, and the switch in the foot of the page overrides either way. The consent and unsubscribe pages follow the system setting. Content that animates in must be complete with motion off and with script off.
 
 Three.js scenes (the paper stack, the contents scroll's rollers, the cabinet) are decoration drawn beside or over real HTML. They are `aria-hidden`, take no focus, and are withheld whole rather than degraded.
 
@@ -293,7 +293,7 @@ A button is a word the reviewer circled.
 
 - **Shape:** two uneven rings, 3px solid outside the words and a 2px ring at 55% opacity around it, turned -2deg. The ring must enclose its words at every label length.
 - **Default:** red pen on transparent, 2rem pen lettering, `0.35rem 1.5rem 0.5rem`. The one main action on a page uses this size.
-- **Small** (`pen-button-small`): 1.5rem lettering, `0.2rem 1rem 0.35rem`. For actions inside a sheet or drawer.
+- **Small** (`pen-button-small`): 1.5rem lettering, `0.2rem 1rem 0.35rem`, 2.75rem (44px) tall at least. For actions inside a sheet or drawer.
 - **Blue** (`pen-button-blue`): the safe or restoring action, such as stet or Try again.
 - **Hover:** fills with its own pen colour, words turn to paper, grows to 1.1 and straightens. **Active:** 0.9 with a counter-turn. **Focus:** the page's focus outline. **Disabled:** 55% opacity in the dashboard.
 - **Quiet action:** an underlined text button in the serif, for backing out or leaving (Keep it, Sign out).
@@ -328,14 +328,14 @@ A native `<progress>`: old paper in a 2px ink border with a blue fill, up to 28r
 
 ### Focus
 
-The shared outline is 3px dashed blue pen, 4px away from the element.
+The shared outline is 3px dashed blue pen, 4px away from the element; the consent page keeps it at 8px. A field's rule also turns blue pen when it has focus.
 
 ## Do's and Don'ts
 
 ### Do:
 
 - **Do** take colours, fonts, easings and durations from the tokens. Where custom properties cannot be used, copy the hex from [the mail palette](packages/core/src/mail-templates/palette.ts).
-- **Do** change a shared token in the landing and dashboard stylesheets together, then in the mail palette and the consent page.
+- **Do** change a shared token in the landing and dashboard stylesheets together, then in the mail palette, the consent page and the unsubscribe page.
 - **Do** put page content on a sheet, and put a secondary offer in space the content does not need.
 - **Do** say what an action does and what it leaves alone, next to the action.
 - **Do** keep a tilt, delay or angle in a class (`[--tilt:-0.5deg]`). The landing page and the dashboard forbid inline `style`.
@@ -353,45 +353,22 @@ The shared outline is 3px dashed blue pen, 4px away from the element.
 
 ## Cross-surface disagreements
 
-Input for the polish runs. These are observations from the code on 2026-12-25; nothing was changed. Each names where to look, and a suggested direction only where the code already contains the argument for one.
+Observations from the code on main after the three polish pull requests (#342 server pages, #343 landing, #344 dashboard), rechecked item by item on 2026-12-25. What those pull requests settled is gone from this list; what they left is kept, and a partly settled item is rewritten to the part that remains. Each names where to look, and a suggested direction only where the code already contains the argument for one.
 
 ### Server-rendered pages
 
-1. **The unsubscribe page has its own palette.** `apps/mcp/src/email-unsubscribe.ts` uses #ece6d8 for the desk, #fbf8f1 for the paper, #d8d0be for the border and #f4efe2 for the button. The tokens are #d8d1bd, #f8f5ec, #c6bda3 and (nearest) #efe9d8. Only the ink matches.
-2. **Four system serif stacks.** The apps fall back through Iowan Old Style, Palatino Linotype and Georgia. Consent adds Palatino, mail adds Palatino and Times New Roman, and unsubscribe starts at Georgia, so it alone skips the old-style faces.
-3. **Three kinds of button.** The apps circle a word in red. Consent has 2px-radius rectangles with a solid blue Allow and a #1c3270 hover that is not a token. Unsubscribe has a 1px ink box with no hover or focus style.
-4. **The main action changes colour.** It is red in the apps and blue on the consent page, where red marks the write permission instead.
-5. **The consent card is built differently.** It has a 2px radius, ink-coloured shadows, a gradient desk without grain, and one opaque manila strip at the top centre. App sheets are square, with brown shadows, a grained desk and translucent yellow tape at the corners. Unsubscribe has no shadow or tape; mail has a manila band and pale ink-coloured shadows.
-6. **Heading weight.** Unsubscribe and mail use 600, which the self-hosted serif does not include. The apps and consent use 700.
-7. **Line height and measure.** Body line height is 1.7 in the apps, 1.55 on consent, 1.6 on unsubscribe and 1.62 in mail. Consent is 34rem wide; unsubscribe and mail are 560px.
+1. **Mail is the one server surface that is not the app's page.** The consent and unsubscribe pages now carry the app's tokens, circled-word button, square sheet, tape and 1.7 line height, with the same fallback stack. Mail still differs where a mail client leaves no choice or the change was not made: `packages/core/src/mail-templates/shared.ts` sets headings at 600 (the self-hosted serif has no 600, and no webfont loads in mail anyway), body at 1.62, a stack that adds Palatino and Times New Roman, a manila header band instead of tape, and a 560px card where consent is 34rem.
 
 ### Landing and dashboard
 
-8. **The button ring's radii differ.** Landing uses percentages; the dashboard moved to fixed lengths on 2026-12-21 (commit 2a955f3) because percentages curve the ring into a long label. The same fault is possible on landing's small buttons, which reuse the percentages. The dashboard's comment on `.pen-button-small` still describes the percentages.
-9. **Disabled buttons.** The dashboard dims them to 55%. Landing has no disabled style for `.pen-button`, and no disabled `.pen-button` today.
-10. **Focus has several forms.** Shared: 3px dashed blue at 4px. Drawer tabs and the donation panel: 3px solid blue at 2px. Sign out and Delete account: a 2px outline, blue and red. Dashboard fields remove the outline and turn the underline blue. Landing fields keep it and turn the underline red. Consent: 3px solid ink at 3px.
-11. **Field labels.** Dashboard labels are blue pen. The library demo's label is red pen, and the safety demo's is serif in soft ink.
-12. **Link underlines.** The support, privacy and terms links in the page footers use the browser's plain underline; most others have the 2px blue one.
-13. **The spring's job.** Dashboard comments say the one spring belongs to buttons, but `--animate-rise` uses it for every phase change and for the deletion panels. Landing uses it for reveals, tabs and notes as well.
-14. **Durations off the scale.** The motion switch uses 150ms, the safety demo's switch 300ms and the works-cited filter 500ms. Classes with only `transition-colors` take Tailwind's 150ms.
-15. **A hard shadow.** The donation panel has `4px 4px 0` in solid ink, the only hard-edged shadow in the stylesheets.
-16. **Colours outside the palette.** The dashboard's donation note and badge use four golds: rgb(199 162 77), rgb(176 141 52), rgb(154 122 43) and rgb(112 86 24). Landing uses #ffe978 and #3a3320 (sticky note), #f0d894 (active tab), #f1efe6 (printout), #f4eedd and #ebe3ce (contents scroll), and #8c8f96, #d7d9de and #7a4b1c (clip and coffee ring).
-17. **Type sizes have no scale.** Component classes hold 36 distinct fixed rem sizes on landing and 18 on the dashboard, many 0.02rem to 0.05rem apart.
-18. **Rule strength varies.** Ink rules appear at 20%, 25%, 30% and 40% with no stated difference in meaning.
-19. **Skip link.** The landing and legal pages have one. The dashboard does not.
-
-### Accessibility, by calculation
-
-20. **The donation note's kicker fails contrast.** `.thanks-kicker` is rgb(154 122 43) at 0.72rem on old paper: 3.33:1, where 4.5:1 is the AA minimum.
-21. **The Open now stamp fails on the masthead.** Red pen at 0.7rem on `desk-deep` comes to about 3.9:1 with its multiply blend, and 2.8:1 without it.
-22. **Faded text on landing.** The works-cited numbers are soft ink at 60% (3.08:1 on paper) at 1.5rem pen lettering. Unanswered footnote numbers are at 40% (2.01:1).
-23. **Small buttons are under 44px.** `.pen-button-small` works out at 38.8px tall for one line, not counting the outer ring; the full size is 51.6px. The dashboard's Sign out and Delete account already ask for 44px.
-
-### Documents behind the code
-
-24. **The landing surface brief is out of date.** `apps/landing/.impeccable/surfaces/src-routes-index-tsx.md` still describes joining an interest list, a service that is not open and an undecided name. The page signs people in.
-25. **A stale comment.** `DonateFab.tsx` says nothing in it animates; `.donate-panel` arrives with `--animate-sheet`.
+2. **Disabled buttons.** The dashboard dims them to 55%. Landing has no disabled style for `.pen-button`, and no disabled `.pen-button` today. Its one disabled control, the margin note, dims to 60% by its own class.
+3. **Focus is one outline with three exceptions.** Shared: 3px dashed blue at 4px, now also on drawer tabs, the donation panel, Sign out and Delete account. The consent page keeps the same outline at 8px. Dashboard fields remove the outline and thicken the underline in blue; landing fields keep the outline and turn the underline blue.
+4. **Field labels.** Dashboard labels are blue pen. The library demo's label is red pen, and the safety demo's is serif in soft ink.
+5. **Durations off the scale.** The hero's hint fades on Tailwind's default 150ms (`transition-opacity` with no duration). `.tilt-3d` follows the pointer at 90ms while tracking. `--animate-draw` (460ms), `--animate-stamp` (460ms) and `--animate-strike` (480ms) sit between the scale's steps; all stay under the 560ms ceiling.
+6. **Colours outside the palette on landing.** #ffe978 and #3a3320 (sticky note), #f0d894 (active tab), #f1efe6 (printout), #f4eedd and #ebe3ce (contents scroll), and #8c8f96, #d7d9de and #7a4b1c (clip and coffee ring). The dashboard's golds are gone; its print rules use #fff and #000 for the printed receipt only.
+7. **Type sizes have no scale.** Component classes hold 36 distinct fixed rem sizes on landing and 18 on the dashboard, many 0.02rem to 0.05rem apart.
+8. **Rule strength.** Ink rules sit at 20% and 30% (25% on the consent page's list). The 40% rules are gone; the pages do not say what the 20% and the 30% each mean beyond the split under Shapes.
 
 ### Not checked by rendering
 
-No page was opened for this document. Still to be seen in a browser: how the ruled lines (2.04rem apart) sit against 1.7 line height text, whether landing's rings touch their longest labels, contrast over the grain and the parchment, how the system serif stacks look on each platform, and every responsive and print layout.
+No page was opened for this document. Still to be seen in a browser: how the ruled lines (2.04rem apart) sit against 1.7 line height text, whether the rings, now fixed lengths on both apps, enclose their longest labels, contrast over the grain and the parchment, how the system serif stacks look on each platform, and every responsive and print layout.
