@@ -9,7 +9,7 @@ on:
     branches: [main]
     paths:
       - apps/landing/**
-      - apps/mcp/src/tools.ts
+      - packages/mcp-core/src/tools.ts
       - apps/mcp/src/connect.ts
       - apps/auth/src/session.ts
       - apps/auth/src/google.ts
@@ -23,7 +23,7 @@ on:
   pull_request:
     paths:
       - apps/landing/**
-      - apps/mcp/src/tools.ts
+      - packages/mcp-core/src/tools.ts
       - apps/mcp/src/connect.ts
       - apps/auth/src/session.ts
       - apps/auth/src/google.ts
