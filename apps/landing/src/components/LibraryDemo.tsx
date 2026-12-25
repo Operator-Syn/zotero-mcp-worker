@@ -92,7 +92,7 @@ export function LibraryDemo() {
                   <button
                     type="button"
                     onClick={() => setSelector(suggestion)}
-                    className="rounded-sm border border-manila-deep bg-manila/60 px-2.5 py-1 font-code text-[0.8rem] transition-colors duration-(--dur-tick) hover:bg-manila pointer-coarse:min-h-11"
+                    className="rounded-sm border border-manila-deep bg-manila/60 px-2.5 py-1 font-code text-[0.8rem] transition-colors duration-(--dur-tick) hover:bg-manila min-h-11"
                   >
                     {suggestion}
                   </button>
