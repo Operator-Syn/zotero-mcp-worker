@@ -204,8 +204,7 @@ inspects it; running that against the bucket is the check, not the test suite.
 **Week 7, ending 2027-02-09.**
 
 The product ships to testers as a **free beta**, and everything that makes a beta survivable is
-built **before** it opens rather than patched under it. No money is collected: payment is designed
-and unconnected (M6).
+built **before** it opens rather than patched under it. The beta charges nothing: it lives on donations (M6).
 
 - **A renderer queue — shipped (#24, #34).** The renderer is single-flight on one host, so in a beta with more than one
   tester an unqueued render is already an outage for everyone else. This is the item that cannot
@@ -397,8 +396,7 @@ allowance wall and the boost's last day, `apps/mcp/src/notice-mail.ts`). Beyond 
 key-added/removed and token created/revoked mails (#247, #248), a farewell on account deletion
 (#334), and a Ko-fi claim email sent by `apps/n8n` rather than the Mailjet rail
 (`apps/mcp/docs/16-kofi.md`). Issue state and code were checked; no delivered-mail evidence beyond
-the #133 probe below was re-run for this update. The unsubscribe page sends no `X-Frame-Options` or
-`frame-ancestors` (found in review of #342, tracked in #345).
+the #133 probe below was re-run for this update.
 
 ### The sending identity, decided (#133)
 
