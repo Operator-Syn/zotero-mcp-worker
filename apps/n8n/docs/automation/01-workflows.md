@@ -1,6 +1,6 @@
 # Workflows: authoring, versioning, running
 
-Status: two workflows implemented (`kofi-001-webhook-intake`, `kofi-010-donation-email`). Written for n8n 2.44.5.
+Status: nine workflows implemented, one webhook intake (`kofi-001`), five type workflows (`kofi-020`, `-030`, `-040`, `-050`, `-070`) and three shared steps (`kofi-010` send, `kofi-060` record, `kofi-090` log). Written for n8n 2.44.5.
 Paths here are relative to `apps/n8n`.
 
 ## Naming
@@ -23,8 +23,18 @@ One directory per workflow:
 
 ```text
 workflows/
-  kofi-001-webhook-intake/     webhook receiver, logs first, calls the next workflow
-  kofi-010-donation-email/
+  kofi-001-webhook-intake/     webhook receiver, logs first, routes by claimed type
+  kofi-020-tip/ kofi-030-monthly/ kofi-040-membership/ kofi-050-shop-order/ kofi-070-other-type/
+                               one workflow per type; each calls the shared steps below
+  kofi-060-worker-record/      shared: forward the delivery to the Worker
+  kofi-090-workflow-log/       shared: the one workflow_log writer
+  kofi-010-donation-email/     shared: claim, code, send and settle the claim email
+```
+
+Each directory holds:
+
+```text
+<workflow>/
     workflow.json     definition (source of truth)
     code/             Code-node bodies, referenced with @file:
     sql/              Postgres queries, referenced with @file:
@@ -48,8 +58,27 @@ Rules that keep the two sides from diverging:
   updating the existing one; `import` prints the database count so a duplicate is visible
   immediately.
 - Never edit the same workflow in the UI and in the JSON at once. The last import wins, silently.
+- Workflows call each other by workflow id, so an `id` is permanent: renaming a directory or a
+  workflow never moves it, and changing an `id` orphans every caller. Import order does not matter
+  (it upserts by id); publish order does (`operations/01-deployment.md`).
 - Import deactivates every workflow it touches and cannot re-arm it: republish from the UI after
   an import, and check with `./scripts/workflows.sh status`.
+
+## Workflows that call workflows
+
+A call is an Execute Workflow node (`typeVersion` 1.4, database source, passthrough input). The rules
+that make a chain of them safe, all enforced or rehearsed:
+
+- The callee's output replaces the caller's item, so the caller re-emits what it needs from the
+  source node (`$('Node').first().json`) instead of reading the call's output.
+- A call that decides an answer (a child, the record step, the email step) runs with
+  `onError: continueRegularOutput` and the very next node treats a missing `respond` as failure, so a
+  crashing, unpublished or missing callee ends in a `500` to Ko-fi, never a `200`.
+- A call to the logger, `kofi-090-workflow-log`, runs with the same `onError`, and nothing after it
+  reads its result, so a failed or unpublished logger loses a row and changes nothing else.
+  `check-workflow-layout.py` requires that `onError` on every log call.
+- A log row is built by a `Row …` Code node that feeds the call, so the secret-field scan reads the
+  one place a secret could enter a row. The row names the CALLER as `workflow`.
 
 ## Code lives in files, not in the JSON
 
