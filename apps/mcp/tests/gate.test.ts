@@ -4,12 +4,21 @@ import {
   BOOST_MULTIPLIER,
   encryptKey,
   type MasterKeyring,
+  RATE_BURST,
   type TenantStatus,
   TenantsRepository,
   USAGE_DAILY_CAP,
   USAGE_RENDER_WEIGHT,
 } from '@zmcp/core';
-import { clearLibraryCache, MAX_BATCH } from '@zmcp/mcp-core';
+import {
+  ANNOTATION_SCAN_PAGES,
+  ATTACHMENT_LOOKUPS,
+  clearLibraryCache,
+  FLAG_SEARCH_PAGES,
+  MAX_BATCH,
+  NOTE_SCAN_PAGES,
+  TAG_RESOLVE_CALLS,
+} from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
@@ -18,6 +27,7 @@ import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql
 import migration0010 from '../../../packages/core/migrations/0010_access_tokens.sql?raw';
 import migration0013 from '../../../packages/core/migrations/0013_admissions.sql?raw';
 import worker from '../src/index';
+import { hostedPacingNote } from '../src/pacing';
 import { authorizeTenantRequest } from '../src/principal';
 
 /**
@@ -716,7 +726,8 @@ describe('a batch is charged per tool call', () => {
       if (call.url.pathname === `/users/${OWN}/items/top`) {
         return Response.json([], { headers: { 'Total-Results': '0' } });
       }
-      return new Response('unavailable', { status: 503 });
+      // 500, not 503: a read that gets a 503 is now retried after real waits, and this stub only needs the render to fail.
+      return new Response('unavailable', { status: 500 });
     });
   }
 
@@ -763,8 +774,10 @@ describe('a batch is charged per tool call', () => {
       throw new Error('a paced batch must not reach Zotero or the renderer');
     });
 
-    // The burst is 120 read-equivalents: six renders fit, the seventh does not.
-    const response = await run(batch(Array.from({ length: 7 }, () => 'zotero_pdf_pages')));
+    // The burst is 360 read-equivalents: eighteen renders fit, the nineteenth does not.
+    const fits = Math.floor(RATE_BURST / USAGE_RENDER_WEIGHT);
+    expect(fits).toBe(18);
+    const response = await run(batch(Array.from({ length: fits + 1 }, () => 'zotero_pdf_pages')));
 
     expect(response.status).toBe(429);
     expect(((await response.json()) as { code?: string }).code).toBe('rate_limit');
@@ -849,6 +862,338 @@ describe('a batch is charged per tool call', () => {
       .first<{ tokens: number; updated_at: number }>();
     expect(stored).toEqual({ tokens: 20, updated_at: now.getTime() });
     expect(calls).toHaveLength(0);
+  });
+});
+
+/**
+ * Issue #363: a batched call is charged per key, on the rate bucket and on the daily cap, from the request alone and
+ * before anything upstream. The tool's own parser prices it (`toolReadUnits`), so a batch can never reach more of
+ * Zotero than it paid for.
+ */
+describe('a batched call is charged per key', () => {
+  const key = (n: number) => `ABCD${String(n).padStart(4, '0')}`;
+  const keys = (count: number) => Array.from({ length: count }, (_, i) => key(i));
+
+  function clockAtNoon(): Date {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = new Date('2026-12-20T00:00:00.000Z');
+    vi.setSystemTime(now);
+    return now;
+  }
+
+  /** Metadata, children lists and the annotation lookups all answer empty, so only the charge is under test. */
+  function stubLibrary(): void {
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json([]);
+      if (call.url.pathname.endsWith('/children')) return Response.json([]);
+      if (call.url.pathname === `/users/${OWN}/items/top` || call.url.pathname === `/users/${OWN}/items`) {
+        return Response.json([], { headers: { 'Total-Results': '0' } });
+      }
+      if (call.url.pathname.startsWith(`/users/${OWN}/items/`)) {
+        return Response.json({ key: 'X', data: { key: 'X', itemType: 'attachment' } });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+  }
+
+  const upstream = () => calls.filter((call) => call.url.pathname.startsWith(`/users/${OWN}/items`));
+
+  async function tokens(): Promise<number | null> {
+    const row = await db
+      .prepare('SELECT tokens FROM usage_rate WHERE tenant_id = ?')
+      .bind(TENANT_A)
+      .first<{ tokens: number }>();
+    return row?.tokens ?? null;
+  }
+
+  it('charges 25 keys as 25 on the daily cap and 25 on the bucket, and fetches 25 lists', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubLibrary();
+
+    const response = await run(toolCall('zotero_list_children', { itemKeys: keys(25) }));
+
+    expect(response.status).toBe(200);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(25);
+    expect(await tokens()).toBe(RATE_BURST - 25);
+    expect(upstream()).toHaveLength(25);
+  });
+
+  it('charges the single form one, exactly as before', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubLibrary();
+
+    const response = await run(toolCall('zotero_list_children', { itemKey: key(1) }));
+
+    expect(response.status).toBe(200);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(1);
+    expect(await tokens()).toBe(RATE_BURST - 1);
+    expect(upstream()).toHaveLength(1);
+  });
+
+  it('charges a batch of annotation keys one per key', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubLibrary();
+
+    const response = await run(toolCall('zotero_get_annotations', { attachmentKeys: keys(7) }));
+
+    expect(response.status).toBe(200);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(7);
+    expect(await tokens()).toBe(RATE_BURST - 7);
+  });
+
+  it('charges a repeated key once, and fetches it once', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubLibrary();
+
+    await run(toolCall('zotero_list_children', { itemKeys: Array.from({ length: 25 }, () => key(3)) }));
+
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(1);
+    expect(upstream()).toHaveLength(1);
+  });
+
+  it.each([
+    ['more than the bound', { itemKeys: keys(26) }],
+    ['a non-string entry', { itemKeys: [key(1), 7] }],
+    ['an object in place of a list', { itemKeys: { length: 1_000_000 } }],
+    ['both forms at once', { itemKey: key(1), itemKeys: keys(25) }],
+    ['an empty list', { itemKeys: [] }],
+  ])('refuses %s, charges one and fetches nothing', async (_label, args) => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubLibrary();
+
+    const response = await run(toolCall('zotero_list_children', args));
+
+    expect(response.status).toBe(200);
+    expect(((await bodyOf(response)).result as { isError?: boolean }).isError).toBe(true);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(1);
+    expect(await tokens()).toBe(RATE_BURST - 1);
+    expect(upstream()).toHaveLength(0);
+  });
+
+  it('refuses a request whose keys the bucket cannot cover, and moves nothing', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    await db
+      .prepare('INSERT INTO usage_rate (tenant_id, tokens, updated_at) VALUES (?, 10, ?)')
+      .bind(TENANT_A, now.getTime())
+      .run();
+    stubFetch(() => {
+      throw new Error('a paced batch must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_list_children', { itemKeys: keys(25) }));
+
+    expect(response.status).toBe(429);
+    const body = (await response.json()) as { code?: string; retryAfterSeconds?: number };
+    expect(body.code).toBe('rate_limit');
+    // 25 needed, 10 held, one token a second.
+    expect(body.retryAfterSeconds).toBe(15);
+    expect(await tokens()).toBe(10);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a request whose keys the daily cap cannot cover, and moves nothing', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    const repo = new TenantsRepository(db);
+    await repo.incrementUsage(TENANT_A, USAGE_DAILY_CAP - 3, now);
+    stubFetch(() => {
+      throw new Error('a capped batch must not reach Zotero');
+    });
+
+    const response = await run(toolCall('zotero_list_children', { itemKeys: keys(4) }));
+
+    expect(response.status).toBe(429);
+    expect(((await response.json()) as { code?: string }).code).toBe('daily_cap');
+    expect(await repo.getUsage(TENANT_A, now, 'read')).toBe(USAGE_DAILY_CAP - 3);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('sums the keys across the calls of a JSON-RPC batch', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubLibrary();
+    const message = (id: number, name: string, args: Record<string, unknown>) => ({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    });
+
+    const response = await run(
+      new Request('https://example.com/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN_A}` },
+        body: JSON.stringify([
+          message(1, 'zotero_list_children', { itemKeys: keys(10) }),
+          message(2, 'zotero_get_annotations', { attachmentKeys: keys(5) }),
+          message(3, 'zotero_search', {}),
+        ]),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(16);
+    expect(await tokens()).toBe(RATE_BURST - 16);
+  });
+
+  it('cannot reach past the bucket by stacking full batches in one request', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubFetch(() => {
+      throw new Error('an over-bucket request must not reach Zotero');
+    });
+    // Nineteen calls of 25 keys is 475, past the 360 bucket: one draw can never cover it.
+    const calls19 = Array.from({ length: 19 }, (_, index) => ({
+      jsonrpc: '2.0',
+      id: index + 1,
+      method: 'tools/call',
+      params: { name: 'zotero_list_children', arguments: { itemKeys: keys(25) } },
+    }));
+
+    const response = await run(
+      new Request('https://example.com/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN_A}` },
+        body: JSON.stringify(calls19),
+      }),
+    );
+
+    expect(response.status).toBe(429);
+    const body = (await response.json()) as { code?: string; error?: string };
+    expect(body.code).toBe('rate_limit');
+    // Waiting cannot help a request bigger than the bucket, so the refusal says to split it instead of to retry.
+    expect(body.error).toContain('can never fit');
+    expect(body.error).toContain('Split it');
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('charges a search by the pages its tag and flags can fetch', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubLibrary();
+    const repo = new TenantsRepository(db);
+
+    await run(toolCall('zotero_search', { tag: 'to-read' }));
+    expect(await repo.getUsage(TENANT_A, now, 'read')).toBe(1 + TAG_RESOLVE_CALLS);
+
+    await run(toolCall('zotero_search', { hasAnnotations: true }));
+    expect(await repo.getUsage(TENANT_A, now, 'read')).toBe(
+      1 + TAG_RESOLVE_CALLS + FLAG_SEARCH_PAGES + ANNOTATION_SCAN_PAGES + ATTACHMENT_LOOKUPS,
+    );
+  });
+
+  it('charges a flagged search whatever the scan turns out to need', async () => {
+    await seedTenant({ credential: 'plain' });
+    const now = clockAtNoon();
+    stubLibrary();
+
+    // The stub library is empty, so the scan stops after one page; the price is still the ceiling.
+    const response = await run(toolCall('zotero_search', { hasNotes: true }));
+
+    expect(response.status).toBe(200);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(FLAG_SEARCH_PAGES + NOTE_SCAN_PAGES);
+  });
+
+  it('does not meter the deployment credential, batched or not', async () => {
+    await seedTenant();
+    stubFetch((call) => {
+      if (call.url.pathname.endsWith('/children')) return Response.json([]);
+      throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+    });
+
+    const response = await run(
+      mcpRequest('tools/call', { name: 'zotero_list_children', arguments: { itemKeys: keys(25) } }, OPERATOR_TOKEN),
+      { ...(env as unknown as Env), TENANCY_MODE: 'off' } as unknown as Env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await tokens()).toBeNull();
+  });
+});
+
+/**
+ * Issue #363: the hosted limits are told to the clients of the hosted tenant paths, and to no one else. The MCP core
+ * carries no pacing copy; this Worker supplies it through the host, so the deployment credential (not metered, so
+ * nothing to say) and any self-hosted server see none.
+ */
+describe('the pacing text a client reads', () => {
+  const note = hostedPacingNote();
+  const COSTED = ['zotero_search', 'zotero_list_children', 'zotero_get_annotations'];
+  const MODERN = '2026-07-28';
+
+  function stubKey(): void {
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json([]);
+      return new Response('unexpected', { status: 500 });
+    });
+  }
+
+  type Listed = { name: string; description: string }[];
+  const listed = async (response: Response) => ((await response.json()) as { result: { tools: Listed } }).result.tools;
+  const instructionsOf = async (response: Response) =>
+    ((await response.json()) as { result: { instructions: string } }).result.instructions;
+  const modern = (method: string) => ({ 'MCP-Protocol-Version': MODERN, 'Mcp-Method': method });
+  const initialize = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } };
+  const offEnv = () => ({ ...(env as unknown as Env), TENANCY_MODE: 'off' }) as unknown as Env;
+
+  it('puts the note on the three costed tools in a tenant tools/list, legacy and modern', async () => {
+    await seedTenant({ credential: 'plain' });
+    stubKey();
+
+    const eras: [Record<string, unknown>, Record<string, string>][] = [
+      [{}, {}],
+      [{ _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN } }, modern('tools/list')],
+    ];
+    for (const [params, headers] of eras) {
+      const tools = await listed(await run(mcpRequest('tools/list', params, TOKEN_A, headers)));
+      const withNote = tools.filter((tool) => tool.description.includes(note)).map((tool) => tool.name);
+      expect(withNote.sort()).toEqual([...COSTED].sort());
+    }
+  });
+
+  it('puts the note in the instructions of a tenant initialize and server/discover', async () => {
+    await seedTenant({ credential: 'plain' });
+    stubKey();
+
+    expect(await instructionsOf(await run(mcpRequest('initialize', initialize)))).toContain(note);
+    const discover = await run(
+      mcpRequest(
+        'server/discover',
+        { _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN } },
+        TOKEN_A,
+        modern('server/discover'),
+      ),
+    );
+    expect(await instructionsOf(discover)).toContain(note);
+  });
+
+  it('gives the unmetered deployment credential no pacing text anywhere', async () => {
+    await seedTenant();
+    stubFetch(() => {
+      throw new Error('listing tools must not reach Zotero');
+    });
+    const operator = (method: string, params: Record<string, unknown> = {}, headers: Record<string, string> = {}) =>
+      run(mcpRequest(method, params, OPERATOR_TOKEN, headers), offEnv());
+
+    for (const tool of await listed(await operator('tools/list'))) expect(tool.description).not.toContain(note);
+    expect(await instructionsOf(await operator('initialize', initialize))).not.toContain(note);
+    const discover = await operator(
+      'server/discover',
+      { _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN } },
+      modern('server/discover'),
+    );
+    expect(await instructionsOf(discover)).not.toContain(note);
+    expect(await instructionsOf(await operator('initialize', initialize))).not.toMatch(/burst|refill|boost/i);
   });
 });
 

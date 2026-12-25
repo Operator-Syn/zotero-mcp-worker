@@ -49,6 +49,7 @@ import {
   RENDER_TOOL_NAME,
   resolveWriteConcurrency,
   tenantReach,
+  toolReadUnits,
   type ZoteroAccess,
   ZoteroError,
 } from '@zmcp/mcp-core';
@@ -205,12 +206,19 @@ function refused(status: number, message: string): Response {
  * Neither reaches Zotero or the renderer.
  */
 function rateRefused(decision: RateRefused): Response {
+  // A request heavier than the whole bucket never fits, however long the client waits, so "retry" would be a lie:
+  // say to split it, and keep the same shape and code so a client reads one refusal.
+  const message =
+    decision.weight > decision.burst
+      ? `This request needs ${decision.weight} read-equivalents of ${decision.kind} work and the whole burst limit is ` +
+        `${decision.burst}, so it can never fit in one request. Split it into smaller requests (batched calls cost one ` +
+        'per key); this is a burst limit, not the daily cap.'
+      : `Too many requests for ${decision.kind} work: ${decision.weight} read-equivalents are needed and ` +
+        `about ${decision.tokens.toFixed(1)} are available. This is a burst limit that clears on its own, ` +
+        `not the daily cap; retry after ${decision.retryAfterSeconds} seconds.`;
   return new Response(
     JSON.stringify({
-      error:
-        `Too many requests for ${decision.kind} work: ${decision.weight} read-equivalents are needed and ` +
-        `about ${decision.tokens.toFixed(1)} are available. This is a burst limit that clears on its own, ` +
-        `not the daily cap; retry after ${decision.retryAfterSeconds} seconds.`,
+      error: message,
       code: 'rate_limit',
       retryAfterSeconds: decision.retryAfterSeconds,
     }),
@@ -303,8 +311,14 @@ export function parseKeyring(value: string | undefined): MasterKeyring {
   return keyring;
 }
 
-/** The tool names one request asks to run, or `[]` when the body is absent or unparseable. */
-async function requestedToolCalls(request: Request): Promise<string[]> {
+/** One `tools/call` as the request names it: the tool and the arguments the tool will be handed. */
+interface RequestedCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+/** The tool calls one request asks to run, or `[]` when the body is absent or unparseable. */
+async function requestedToolCalls(request: Request): Promise<RequestedCall[]> {
   if (request.method !== 'POST') return [];
 
   let body: unknown;
@@ -316,16 +330,22 @@ async function requestedToolCalls(request: Request): Promise<string[]> {
     return [];
   }
 
-  const names: string[] = [];
+  const calls: RequestedCall[] = [];
   for (const entry of Array.isArray(body) ? body : [body]) {
     if (typeof entry !== 'object' || entry === null) continue;
     const message = entry as { jsonrpc?: unknown; method?: unknown; params?: unknown };
     if (message.jsonrpc !== '2.0' || message.method !== 'tools/call') continue;
     const params =
       typeof message.params === 'object' && message.params !== null ? (message.params as Record<string, unknown>) : {};
-    if (typeof params.name === 'string' && params.name !== '') names.push(params.name);
+    if (typeof params.name !== 'string' || params.name === '') continue;
+    // The same reading the protocol layer makes of `arguments`, so the price is computed from what the tool receives.
+    const args =
+      typeof params.arguments === 'object' && params.arguments !== null
+        ? (params.arguments as Record<string, unknown>)
+        : {};
+    calls.push({ name: params.name, args });
   }
-  return names;
+  return calls;
 }
 
 /** How many messages one request body carries; `0` when it is absent, unparseable or not a batch-shaped body. */
@@ -461,8 +481,8 @@ async function continueWithTenant(
     writeConcurrency: resolveWriteConcurrency(env),
   };
 
-  const toolNames = await requestedToolCalls(request);
-  const calledTools = toolNames.filter((name) => findTool(name) !== undefined);
+  const requested = (await requestedToolCalls(request)).filter((call) => findTool(call.name) !== undefined);
+  const calledTools = requested.map((call) => call.name);
   const writeTool = calledTools.find(changesZotero);
   if (writeTool !== undefined) {
     // Two gates meet here, and neither replaces the other. The OAuth scope was
@@ -489,7 +509,15 @@ async function continueWithTenant(
   // one. A render in the request still takes ONE render slot, because a batch
   // dispatches its entries one after another and so holds the renderer once
   // at a time; the slot is concurrency, the charge is volume.
-  const kinds = calledTools.map((name): UsageKind => (name === RENDER_TOOL_NAME ? 'render' : 'read'));
+  //
+  // A read is priced by what it asks for, not by arriving once: a batched call is one read per key and a search that
+  // can fetch several pages is one per page it can fetch (`toolReadUnits`, the same parser the tool runs), decided here
+  // from the request alone so batching cannot get more of Zotero than it paid for, on the bucket or on the cap.
+  const kinds = requested.flatMap((call): UsageKind[] =>
+    call.name === RENDER_TOOL_NAME
+      ? ['render']
+      : Array.from({ length: toolReadUnits(call.name, call.args) }, (): UsageKind => 'read'),
+  );
   const kind: UsageKind = kinds.includes('render') ? 'render' : 'read';
 
   // Admission first, ordering second. The per-tenant ceiling is admission and
@@ -640,7 +668,7 @@ export async function authorizeOAuthRequest(request: Request, env: Env, auth: OA
   const tenant = await tenantForAccount(env.DB, Number(subject));
   if (tenant === null) return { ok: false, response: unauthorized() };
 
-  const scope = requiredScope(await requestedToolCalls(request));
+  const scope = requiredScope((await requestedToolCalls(request)).map((call) => call.name));
   if (!auth.scope.includes(scope)) {
     return { ok: false, response: insufficientScope(auth, [scope]) };
   }

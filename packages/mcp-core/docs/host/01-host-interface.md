@@ -38,6 +38,15 @@ Optional. A host that passes none gets a core that works.
 | Hook                 | Called                                                                                | Returns                                                                                                                  |
 | -------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `createDownloadLink` | By `zotero_download_pdf`, for a `tenant`-mode request only, after the copy is stored. | `{ url, validMinutes }`, or `null` when no link can be made. It must not throw; a missing link never fails the download. |
+| `pacingNote`         | Not a call but a string, read by `tools/list`, `server/discover` and `initialize`.    | A sentence about the host's own limits (what a call costs, how fast it refills). Optional; see below.                    |
+
+### `pacingNote`
+
+The core describes what its tools do (batch keys, `start` offsets, the notes and annotations filters) and says nothing about any deployment's limits, because it has none. A host that meters its callers writes that sentence itself and supplies it here; a host that does not meter, which is every self-hosted server, supplies nothing and its clients read nothing about pacing.
+
+When it is set, the core appends it, after one space, to the description of the three tools whose cost it changes (`zotero_search`, `zotero_list_children`, `zotero_get_annotations`) and to the server instructions. It reaches the client whichever way it asks: the `tools/list` catalogue, the modern `server/discover`, and the legacy `initialize`. The note is trimmed and cut at 1,000 characters; an empty or blank one counts as none. It must be plain text and must not depend on the request, since `tools/list` and `server/discover` are cacheable (`cacheScope: private`, five minutes for the list and an hour for discover).
+
+The hosted Worker supplies it on its tenant paths only (the hand-provisioned token and the OAuth bearer) and not on the deployment credential, which is not metered; its wording lives in `apps/mcp/src/pacing.ts`.
 
 ## `ZoteroAccess`
 

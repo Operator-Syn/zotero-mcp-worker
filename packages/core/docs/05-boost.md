@@ -38,10 +38,10 @@ multiplies `BASE_LIMITS` by it, so the boosted numbers are derived:
 | Limit                     | Base                       | Boosted |
 | ------------------------- | -------------------------- | ------- |
 | Daily cap                 | `USAGE_DAILY_CAP` 10,000   | 20,000  |
-| Pacing burst              | `RATE_BURST` 120           | 240     |
+| Pacing burst              | `RATE_BURST` 360           | 720     |
 | Pacing refill, per second | `RATE_REFILL_PER_SECOND` 1 | 2       |
 
-Never write 20,000 or 240 in code or a test: a second literal is a second
+Never write 20,000 or 720 in code or a test: a second literal is a second
 promise waiting to disagree with the first. `BOOST_DURATION_DAYS` (30) is
 likewise the one source of the duration; the milliseconds are derived from it.
 

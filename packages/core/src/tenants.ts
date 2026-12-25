@@ -158,12 +158,14 @@ export const USAGE_WEIGHTS = {
 
 /**
  * The burst a tenant may spend at once, in read-equivalents, and the rate its
- * bucket refills at. 120 at 1 per second is 60 read-equivalents a minute
- * sustained: an assistant making a handful of calls per turn never meets it,
- * and a loop that would spend a day's allowance in a minute is stopped within
- * seconds instead.
+ * bucket refills at. 360 at 1 per second is 60 read-equivalents a minute
+ * sustained, with a six-minute refill from empty: an assistant making a
+ * handful of calls per turn never meets it, a batched call spends one unit per
+ * key out of it, and a loop that would spend a day's allowance in a minute is
+ * stopped within seconds instead. The burst was 120 until issue #363 tripled it
+ * on its own; the refill was left at 1 on purpose.
  *
- * A render is charged its own weight of 20, so its burst is six and its
+ * A render is charged its own weight of 20, so its burst is eighteen and its
  * sustained ceiling three a minute. That is deliberate — the renderer is
  * single-flight, so a tenant that renders in a loop must be paced harder than
  * one that reads.
@@ -172,12 +174,12 @@ export const USAGE_WEIGHTS = {
  * pair as arguments, so a paid tier or a route-specific limit is a caller's
  * choice later rather than a migration.
  */
-export const RATE_BURST = 120;
+export const RATE_BURST = 360;
 export const RATE_REFILL_PER_SECOND = 1;
 
 /**
  * What a donation does to every limit: each is multiplied by this, and nothing
- * else carries the number. The 20,000 and the 240 are derived, never written
+ * else carries the number. The 20,000 and the 720 are derived, never written
  * twice — a second literal is a second promise waiting to disagree with the
  * first.
  */
