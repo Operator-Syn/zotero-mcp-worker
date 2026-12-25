@@ -101,6 +101,7 @@
       "name": "@zmcp/selfhost",
       "version": "0.1.0",
       "dependencies": {
+        "@cloudflare/workers-oauth-provider": "1.5.0",
         "@zmcp/mcp-core": "workspace:*",
       },
       "devDependencies": {

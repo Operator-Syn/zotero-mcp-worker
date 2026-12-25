@@ -4,12 +4,15 @@
  * Order of work for every request, each step able to end it:
  *   1. `Host` and `Origin` (DNS rebinding) -> 403
  *   2. `GET /health` -> `{"ok":true}` (liveness only; reveals nothing, needs no credential, for container probes)
- *   3. authentication through the `Authenticator` seam -> 401, the same body for every failure and every path
- *   4. `POST /mcp` -> the body is read under a hard byte cap (413) and handed to the core's `handleMcpPost`;
+ *   3. the routes the `Authenticator` serves itself, if it has any (the OAuth discovery, registration and sign-in pages
+ *      a caller needs before it has a credential); the bearer check has none
+ *   4. authentication through the `Authenticator` seam -> 401, the same body for every failure and every path
+ *   5. `POST /mcp` -> the body is read under a hard byte cap (413) and handed to the core's `handleMcpPost`;
  *      any other method on `/mcp` -> the core's 405; any other path -> 404
  *
- * Authentication runs before routing, so an unauthenticated caller learns nothing about which paths exist. No tool
- * logic is here: the tools, the protocol and the Zotero client are `@zmcp/mcp-core`, called as a function.
+ * Authentication runs before routing, so an unauthenticated caller learns nothing about which paths exist, apart from
+ * the few an `Authenticator` publishes on purpose. No tool logic is here: the tools, the protocol and the Zotero client
+ * are `@zmcp/mcp-core`, called as a function.
  */
 
 import { handleMcpPost, type McpCoreEnv, methodNotAllowed, type ObjectStore } from '@zmcp/mcp-core';
@@ -66,14 +69,31 @@ export async function readBounded(request: Request, limit: number): Promise<stri
 export interface HandlerDeps {
   config: Config;
   store: ObjectStore;
-  /** Defaults to the bearer token in `config`. A different way of signing in is passed here (issue #358). */
+  /** Defaults to the bearer token in `config`. A different way of signing in (Google, `src/oauth/`) is passed here. */
   authenticator?: Authenticator;
   log?: (message: string) => void;
 }
 
+/** The bearer check for the configured token. A configuration with no token has no default: it must say how it signs in. */
+function defaultAuthenticator(config: Config): Authenticator {
+  if (config.token === null) {
+    throw new Error(
+      'this configuration accepts no static token, so an Authenticator must be passed to sign callers in',
+    );
+  }
+  return bearerAuthenticator(config.token);
+}
+
+/** The response with the security headers it lacks added; a response that set one itself keeps its own value. */
+function withDefaultHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) if (!headers.has(name)) headers.set(name, value);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 export function createHandler(deps: HandlerDeps): (request: Request) => Promise<Response> {
   const { config, store } = deps;
-  const authenticator = deps.authenticator ?? bearerAuthenticator(config.token);
+  const authenticator = deps.authenticator ?? defaultAuthenticator(config);
   const log = deps.log ?? ((message: string) => console.error(message));
   const coreEnv: McpCoreEnv = { ...config.core, PDF_BUCKET: store };
 
@@ -82,6 +102,10 @@ export function createHandler(deps: HandlerDeps): (request: Request) => Promise<
 
     const path = new URL(request.url).pathname;
     if (path === HEALTH_PATH && (request.method === 'GET' || request.method === 'HEAD')) return json(200, { ok: true });
+
+    // Before authentication because these are how a caller gets a credential; a throw is not read as "not mine".
+    const served = await authenticator.serve?.(request);
+    if (served) return withDefaultHeaders(served);
 
     const decision = await authenticator.authenticate(request);
     if (!decision.allowed) return unauthorized(decision.challenge);
