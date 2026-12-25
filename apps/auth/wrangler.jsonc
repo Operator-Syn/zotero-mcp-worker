@@ -43,17 +43,17 @@
   },
   // Edge rate limiters for the anonymous routes that write a record per request
   // (issue #375). They count outside KV, so refusing a request never consumes the
-  // daily KV write quota it is protecting. The AUTH_ABUSE_RATE_LIMIT is the shared
-  // per-route backstop across clients and locations: `scope: global` counts it
-  // globally, while the other two bound each client (cf-connecting-ip) per
-  // location and are approximate.
+  // daily KV write quota it is protecting. All three counters are per Cloudflare
+  // location and approximate. AUTH_ABUSE_RATE_LIMIT is the shared per-route
+  // backstop across clients in that location, while the other two bound each
+  // client (cf-connecting-ip) there. A global scope is not enabled on this account
+  // (Cloudflare API code 10023), so this stays per-location (issue #404).
   "ratelimits": [
     { "name": "AUTH_SIGNIN_RATE_LIMIT", "namespace_id": "4101", "simple": { "limit": 60, "period": 60 } },
     { "name": "AUTH_REGISTER_RATE_LIMIT", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } },
     {
       "name": "AUTH_ABUSE_RATE_LIMIT",
       "namespace_id": "4103",
-      "scope": "global",
       "simple": { "limit": 600, "period": 60 }
     }
   ],

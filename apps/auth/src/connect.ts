@@ -134,7 +134,7 @@ async function handleSignIn(request: Request, env: Env): Promise<Response> {
   if (
     await rateLimitExceeded([
       { limiter: env.AUTH_SIGNIN_RATE_LIMIT, key: rateLimitClientKey(request) },
-      { limiter: env.AUTH_ABUSE_RATE_LIMIT, key: 'signin:global' },
+      { limiter: env.AUTH_ABUSE_RATE_LIMIT, key: 'signin:backstop' },
     ])
   ) {
     return rateLimitedResponse('Too many sign-in attempts. Try again in a minute.');
