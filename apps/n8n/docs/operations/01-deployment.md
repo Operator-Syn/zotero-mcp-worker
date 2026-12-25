@@ -93,9 +93,11 @@ docker compose exec -T postgres psql -U n8n -d n8n < infra/postgres/01-workflow-
 ./scripts/workflows.sh import
 ```
 
-Then in the n8n UI (over NetBird), open `kofi-010-donation-email`, confirm `Send Claim Email` still
-names `Eisora Gmail` and the `Log …` nodes name `Eisora Log DB`, and publish/activate it.
-`./scripts/workflows.sh status` must read `armed`.
+Import creates or updates both workflows and disarms them. Then in the n8n UI (over NetBird), open
+`kofi-001-webhook-intake` and `kofi-010-donation-email`: confirm `kofi-001`'s Postgres nodes name
+`Eisora Log DB`, confirm `kofi-010`'s `Send Claim Email` still names `Eisora Gmail` and its `Log …`
+nodes name `Eisora Log DB`, and publish/activate **both**. `./scripts/workflows.sh status` must read
+`armed` for both; the intake must be the one carrying `/webhook/kofi`.
 
 Finally set Ko-fi's webhook URL (`https://ko-fi.com/manage/webhooks`) to:
 
@@ -104,15 +106,18 @@ https://eisora-n8n.yashindo.syn-forge.com/webhook/kofi
 ```
 
 Ko-fi allows one webhook URL per page, so this replaces the Worker URL directly. The verification
-token stays in the Worker's `KOFI_WEBHOOK_TOKEN` secret: the workflow forwards Ko-fi's body
-unchanged and the Worker is the one that checks it.
+token stays in the Worker's `KOFI_WEBHOOK_TOKEN` secret: `kofi-001-webhook-intake` owns this path,
+logs the delivery, and passes Ko-fi's body unchanged through `kofi-010-donation-email` to the
+Worker, which is the one that checks it.
 
 ## 5. Checking a delivery
 
 - Ko-fi's webhook page has a "Send Test" button; the Worker answers `400` for its test body and the
-  workflow answers `500` (nothing recorded, nothing emailed) — that is expected.
-- A real tip writes a `workflow_log` row per terminal outcome, so the delivery is diagnosable
-  without n8n's execution retention window:
+  chain ends in `worker_failed` (the intake answers `500`, no payment recorded, nothing emailed) —
+  that is expected.
+- A real delivery writes an `intake` row with the payload's claimed `type`, `amount`, `currency`
+  and subscription flags BEFORE the handoff, then the processing workflow's terminal rows, so the
+  delivery is diagnosable without n8n's execution retention window:
 
   ```sh
   docker compose exec -T postgres psql -U n8n -d n8n -c \
@@ -126,8 +131,10 @@ unchanged and the Worker is the one that checks it.
   that finds the email already sent or the payment not claimable is `stage = 'decision'` with
   `email_already_sent`/`email_not_claimable`; `ignored:*`/`no_email` stay decision rows too. A
   claim that is `in_progress` or errors logs `email_in_progress`/`email_claim_failed`, and a Gmail
-  failure logs `email_failed` with the state marked `failed` and answers `500 { error: 'email_retry' }`
-  so Ko-fi retries and can recover the unsent email. A malformed body is `stage = 'parse'`, and any
+  failure logs `email_failed` with the state marked `failed` and returns `email_retry`, so the intake
+  answers `500 { error: 'email_retry' }` and Ko-fi retries and can recover the unsent email. A
+  malformed body is logged by `kofi-001-webhook-intake` as `stage = 'parse'` with `malformed_body`,
+  and any
   Worker non-200 or network failure is `stage = 'forward', level = 'error'` with the status and body
   in `detail`. A delivery with no row at all died before a terminal node — check the n8n container
   log while it is still around. Rows never contain the redeem code, a token, or the donor's address.

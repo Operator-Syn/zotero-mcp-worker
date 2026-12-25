@@ -1,6 +1,6 @@
 # Workflows: authoring, versioning, running
 
-Status: first workflow implemented (`kofi-010-donation-email`). Written for n8n 2.44.5.
+Status: two workflows implemented (`kofi-001-webhook-intake`, `kofi-010-donation-email`). Written for n8n 2.44.5.
 Paths here are relative to `apps/n8n`.
 
 ## Naming
@@ -23,6 +23,7 @@ One directory per workflow:
 
 ```text
 workflows/
+  kofi-001-webhook-intake/     webhook receiver, logs first, calls the next workflow
   kofi-010-donation-email/
     workflow.json     definition (source of truth)
     code/             Code-node bodies, referenced with @file:
@@ -56,7 +57,7 @@ A JSON string cannot contain a real newline, so a Code node body in `workflow.js
 escaped line with `\n` throughout. So the manifest holds a marker and the code sits beside it:
 
 ```text
-workflows/kofi-010-donation-email/
+workflows/kofi-001-webhook-intake/
   workflow.json            "jsCode": "@file:code/parse-delivery.js"
   code/parse-delivery.js      the node body, readable
 ```
@@ -90,17 +91,22 @@ every new workflow follows this before its first import:
   `$8::jsonb`), and its `Respond …` node takes input only from that log node. Branches to log:
   malformed input, downstream rejection/failure (status + body/detail), skipped/ignored/replay,
   action sent, action failed (via the provider node's error output). A scheduled or outbound
-  workflow with no webhook response still ends every branch at a `Log <Outcome>` node.
+  workflow with no webhook response still ends every branch at a `Log <Outcome>` node. A webhook
+  receiver that hands its delivery to a sub-workflow writes its intake row BEFORE the handoff call
+  and a `handoff` row after the child returns; the child ends every branch at a `Result …` Code node
+  returning the answer the receiver relays, so every branch still ends with its log row and the
+  receiver stays the only node that answers Ko-fi.
 - **Payload goes in the node's query parameters, not string interpolation.** Set
   `parameters.options.queryReplacement` to one n8n array expression of exactly nine values, with
   `?? null` on every optional slot (an `undefined` is dropped by the node and shifts every later
   `$n`). Log the diagnostic facts — HTTP status, Worker/service body, `created`, amount,
   provider message id, attempt counts, error message — in `detail` and `error`.
 - **Shape of a row.** `workflow` = directory name; `stage` = pipeline step in lowercase
-  (`parse`, `forward`, `decision`, `email`, …); `level` = `info` | `warn` | `error`; `outcome` = a
-  short machine string (`email_sent`, `email_sent_without_code`, `email_sent_state_unmarked`,
-  `email_already_sent`, `email_not_claimable`, `email_in_progress`, `email_claim_failed`,
-  `email_failed`, `worker_http_401`, `malformed_body`, `ignored:type`); `kofi_transaction_id` and
+  (`parse`, `intake`, `handoff`, `forward`, `decision`, `email`, …); `level` = `info` | `warn` |
+  `error`; `outcome` = a short machine string (`webhook_received`, `handed_off`, `handoff_retry`,
+  `email_sent`, `email_sent_without_code`, `email_sent_state_unmarked`, `email_already_sent`,
+  `email_not_claimable`, `email_in_progress`, `email_claim_failed`, `email_failed`,
+  `worker_http_401`, `malformed_body`, `ignored:type`); `kofi_transaction_id` and
   `message_id` are the payment workflow's correlation keys — other workflows leave them null and
   put their own ids in `detail`.
 - **Never log secrets or the donor's address/name.** No redeem code, bearer token, password, API
@@ -135,8 +141,9 @@ code and sending, and settles through `/kofi/email/sent` or `/kofi/email/failed`
 by the existing `KOFI_CODE_TOKEN` bearer in `Authorization`. The Worker's `kofi_donations` row
 (migration `0026`) holds `email_status`, `email_attempts`, a 10-minute lease `email_claimed_at` and
 `email_sent_at`, keyed by `kofi_transaction_id`; the claim is one guarded UPDATE and the attempt
-number guards settlement. `sent`/`not_claimable` answer 200, `in_progress`/claim errors answer 500,
-and a Gmail failure marks `failed` and answers 500 so Ko-fi's retry can claim the unsent mail again.
+number guards settlement. `sent`/`not_claimable` return `{ respond: 'ok' }`, `in_progress`/claim
+errors return `{ respond: 'email_retry' }` and a Gmail failure marks `failed` and returns the same,
+so the intake answers `500`/`200` accordingly and Ko-fi's retry can claim the unsent mail again.
 Gmail has no idempotency key, so the guarantee is at-least-once with a bounded duplicate window
 (a crash after Gmail accepts but before `/kofi/email/sent`, or an unmarked sent state), never
 exactly-once. The state row never holds the code, a token or the donor address. Full node/term
