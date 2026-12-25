@@ -1,6 +1,5 @@
+import { clearLibraryCache, handleMcpPost, type ZoteroAccess } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleMcpPost } from '../../src/mcp';
-import { clearLibraryCache, type ZoteroAccess } from '../../src/zotero';
 import {
   clearPdfObjects,
   type Fixture,
