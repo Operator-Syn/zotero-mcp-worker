@@ -41,6 +41,16 @@
     // the origin the browser reaches, not an internal alias.
     "ISSUER": "https://auth.syn-forge.com"
   },
+  // Edge rate limiters for the anonymous routes that write a record per request
+  // (issue #375). They count outside KV, so refusing a request never consumes the
+  // daily KV write quota it is protecting. The AUTH_ABUSE_RATE_LIMIT is the shared
+  // per-route backstop across clients, keyed per route; the other two bound each
+  // client (cf-connecting-ip). Limits are per Cloudflare location and approximate.
+  "ratelimits": [
+    { "name": "AUTH_SIGNIN_RATE_LIMIT", "namespace_id": "4101", "simple": { "limit": 60, "period": 60 } },
+    { "name": "AUTH_REGISTER_RATE_LIMIT", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } },
+    { "name": "AUTH_ABUSE_RATE_LIMIT", "namespace_id": "4103", "simple": { "limit": 600, "period": 60 } }
+  ],
   "secrets": {
     // No Zotero key, and no keyring: this Worker never reads, receives,
     // encrypts or decrypts one. The MCP Worker owns all three.
