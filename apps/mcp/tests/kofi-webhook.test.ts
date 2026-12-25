@@ -367,9 +367,37 @@ describe('the Ko-fi webhook: a recording, not a mint', () => {
   });
 });
 
+describe('the Ko-fi webhook: a monthly supporter', () => {
+  for (const [name, first] of [
+    ['first payment', true],
+    ['later payment', false],
+  ] as const) {
+    it(`records a ${name} as pending, like a donation`, async () => {
+      const data = payload({
+        type: 'Subscription',
+        is_subscription_payment: true,
+        is_first_subscription_payment: first,
+      });
+
+      expect(await answer(await deliver(data))).toEqual({
+        status: 200,
+        body: { received: true, outcome: 'pending', created: true },
+      });
+      expect(await kofiRows()).toMatchObject([{ type: 'Subscription', outcome: 'pending', email: ADDRESS }]);
+    });
+  }
+
+  it('records a second payment with its own transaction id as its own row', async () => {
+    const monthly = { type: 'Subscription', is_subscription_payment: true };
+    await deliver(payload(monthly));
+    await deliver(payload({ ...monthly, kofi_transaction_id: 'renewal-2' }));
+
+    expect(await kofiRows()).toMatchObject([{ outcome: 'pending' }, { outcome: 'pending' }]);
+  });
+});
+
 describe('the Ko-fi webhook: what is not a donation', () => {
   const cases: [string, Payload, string][] = [
-    ['a subscription', { type: 'Subscription', is_subscription_payment: true }, 'ignored:type'],
     ['a commission', { type: 'Commission' }, 'ignored:type'],
     ['a shop order', { type: 'Shop Order', shop_items: [{ direct_link_code: 'x' }] }, 'ignored:type'],
     ['an unknown type', { type: undefined }, 'ignored:type'],
