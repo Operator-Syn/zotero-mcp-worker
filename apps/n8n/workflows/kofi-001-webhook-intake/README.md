@@ -51,6 +51,12 @@ id exists in the database before the intake is armed.
   row. Missing `data`, invalid JSON or a non-object body sets `malformed: true` with
   `malformedReason` (`missing_data`, `invalid_json` or `not_object`), the same answers the Worker
   gives for a malformed body.
+  **Ko-fi's test sample is the one delivery it changes.** Every test button sends
+  `kofi_transaction_id` `00000000-1111-2222-3333-444444444444`, so each press after the first would
+  be answered as a replay of it. `Parse Delivery` replaces that id with `kofi-test-<message_id>` in
+  both the logged fields and the forwarded body, and sets `testSample: true`. Each press is then its
+  own payment all the way through: a row in the Worker, and for a qualifying type a real redeem code
+  mailed to the sample address. A Ko-fi retry of one press keeps its `message_id`, so its id too.
 - `Malformed?` — `$json.malformed === true`.
 - `Log Malformed` — `malformed_body` row (`stage: 'parse'`, `level: 'warn'`).
 - `Log Intake` — one `webhook_received` row (`stage: 'intake'`, `level: 'info'`) with
@@ -87,8 +93,8 @@ keeps execution storage off (`saveDataSuccessExecution`/`saveDataErrorExecution:
 
 `detail` on the intake row carries `type`, `amount`, `currency`, `isPublic`,
 `isSubscriptionPayment`, `isFirstSubscriptionPayment`, `tierName`, `shopItemCount`,
-`shippingPresent`, `messagePresent`, `emailPresent`, `fromNamePresent`, `paymentTimestamp` and
-`payloadBytes`. **Never logged:** the `verification_token`, the donor's email address or name, the
+`shippingPresent`, `messagePresent`, `emailPresent`, `fromNamePresent`, `paymentTimestamp`,
+`payloadBytes` and `testSample`. **Never logged:** the `verification_token`, the donor's email address or name, the
 message text, or any redeem code — presence booleans stand in for the personal fields, and the raw
 body is never stored. Rows never carry a token or an address.
 

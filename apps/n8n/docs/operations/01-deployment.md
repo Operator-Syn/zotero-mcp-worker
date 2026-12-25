@@ -107,14 +107,15 @@ https://eisora-n8n.yashindo.syn-forge.com/webhook/kofi
 
 Ko-fi allows one webhook URL per page, so this replaces the Worker URL directly. The verification
 token stays in the Worker's `KOFI_WEBHOOK_TOKEN` secret: `kofi-001-webhook-intake` owns this path,
-logs the delivery, and passes Ko-fi's body unchanged through `kofi-010-donation-email` to the
-Worker, which is the one that checks it.
+logs the delivery, and passes Ko-fi's body through `kofi-010-donation-email` to the Worker, which is
+the one that checks it. The body is unchanged except for Ko-fi's test sample (below).
 
 ## 5. Checking a delivery
 
-- Ko-fi's webhook page has a "Send Test" button; the Worker answers `400` for its test body and the
-  chain ends in `worker_failed` (the intake answers `500`, no payment recorded, nothing emailed) —
-  that is expected.
+- Ko-fi's test buttons send a sample with one fixed `kofi_transaction_id`. The intake gives each
+  press its own id, `kofi-test-<message_id>`, so every press is recorded as a new payment. A tip
+  sample mints a real redeem code and mails it to Ko-fi's `example.com` address, so the mail bounces
+  into the sending mailbox. The Worker's test rows are the ones whose id starts with `kofi-test-`.
 - A real delivery writes an `intake` row with the payload's claimed `type`, `amount`, `currency`
   and subscription flags BEFORE the handoff, then the processing workflow's terminal rows, so the
   delivery is diagnosable without n8n's execution retention window:
