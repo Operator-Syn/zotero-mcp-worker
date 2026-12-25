@@ -38,9 +38,24 @@ arithmetic are `packages/core/src/donations.ts`, over migration
    by API base and client id, an answer without a usable `expires_in` is reused
    for one minute rather than assumed to live, and a `401` from PayPal drops the
    token so the next delivery mints again. Only
-   `verification_status === 'SUCCESS'` continues.
-5. `recordIfNew` inserts PayPal's `event.id` before any side effect. A replay
-   is `200` immediately.
+   `verification_status === 'SUCCESS'` continues. Before the postback, a
+   `paypal-transmission-time` that does not parse or lies more than 24 hours ahead
+   is `400 {error:'invalid_transmission_time'}`; an old time is not refused,
+   because PayPal re-sends a failed delivery with its original time. Postbacks are
+   budgeted per isolate (`VERIFY_BUDGET` 60 per 60 seconds) and per client address
+   (`VERIFY_BUDGET_PER_CLIENT` 20, from `CF-Connecting-IP`), the client budget spent
+   before the shared `all` budget; a delivery over budget is `429 {error:'rate_limited'}`
+   with `Retry-After: 60`, because PayPal retries a non-2xx delivery. A definite
+   answer (`true` or `false`, never a 401 or network failure) is cached per isolate
+   for 5 minutes (at most 512 entries), keyed on the headers plus a SHA-256 of the
+   exact body, so an identical replay costs no postback and a forged body under a
+   real signature never reuses a `SUCCESS`.
+5. The event is claimed in `donation_events` with a 60-second lease
+   (`DONATION_EVENT_LEASE_MS`): a replay is `200` immediately, and an outcome-less
+   claim whose Worker died is taken over after the lease. A PAID that grants
+   claims, moves the invoice, extends the boost and writes its outcome in one
+   `db.batch`; a refund writes its reversal fact in the refund's own batch (#383,
+   #385).
 6. The event is handled, its outcome is written, and the answer is `200`.
 
 A failed postback, an oversized body, a malformed body, or a body that is not a
@@ -74,7 +89,8 @@ sandbox host again.
 `isFullyPaid(invoice)` is true: `status` is `PAID`, a total
 and a paid amount are present, and paid >= total, compared as integers. PayPal
 fires `PAID` for partial and pending payments too, so the status alone is not
-enough. The grant is `TenantsRepository.recordBoost` plus one audit row:
+enough. The grant runs in one `claimAndGrant` batch with the event claim and the
+invoice move, and writes one audit row:
 
 ```
 action = donation_received, field = donation, actor_kind = system,
@@ -100,6 +116,16 @@ unhandled event type are recorded in `donation_events` as `refused:<reason>` or
 tenant already spent under the boost; shortening it would also race the
 expiry boundary the next admission reads. The same batch also moves the invoice
 row from `paid` to `reversed` (#166, below).
+
+**Refund before paid (#383).** A refund that arrives while its invoice is still
+`pending` outran its PAID delivery. In the refund's own batch the route writes the
+reversal fact `ignored:refund_before_paid:<invoice>` onto the refund event, guarded
+on the invoice still being pending; the PAID batch checks for that fact and refuses
+with `refused:invoice_reversed` instead of granting, so whichever batch commits
+first, one invoice grants at most once and a reversed invoice never boosts. A PAID
+for a stored invoice that is no longer `pending` is `ignored:invoice_<status>` (that
+is, `ignored:invoice_paid`, `ignored:invoice_reversed` or `ignored:invoice_cancelled`);
+a PAID for an invoice this service never sent still grants.
 
 A donation is not refundable: nothing in the product offers, requests or promises a refund. The
 branch exists because PayPal can still reverse a payment after the fact (a dispute, a chargeback,
@@ -193,7 +219,9 @@ The answer to a new intent is the invoice, its amount, and the URL the donor pay
 
 `payUrl` is read back from the invoice (`detail.metadata.recipient_view_url`, or a `payer-view`
 link): the create and send answers do not carry it. An invoice the customer cannot reach is a
-failure, so no payer URL is `502`. Any PayPal failure is `502` with
+failure, so no payer URL is `502`. The payer URL of a pending intent is cached per isolate for
+60 seconds (at most 200 entries), keyed by invoice id and only ever served for a row already known to
+be pending, so a retry does not read PayPal again (#387). Any PayPal failure is `502` with
 `{"error": "paypal_unavailable"}`, and PayPal's `debug_id` is logged — never the token, never the
 response body.
 
@@ -636,11 +664,15 @@ the body is ignored.
 ## Idempotency
 
 `donation_events.event_id` is PayPal's `event.id` as the primary key.
-`recordIfNew` is one `INSERT ... ON CONFLICT DO NOTHING` and returns whether
-this delivery created the row. The row is inserted before the boost and the
-grant outcome is written after it, so a crash between the two cannot grant
-twice; a retry sees the existing row and does nothing. The same event
-delivered twice is one boost, one audit row and two `200`s.
+`DonationRepository.claim` is one `INSERT ... ON CONFLICT (event_id) DO UPDATE ... WHERE outcome IS
+NULL AND received_at <= lease cutoff` (`DONATION_EVENT_LEASE_MS` = 60 seconds): a new id inserts, a
+finished or in-flight delivery changes nothing, and an outcome-less claim whose Worker died is taken
+over after the lease. A PAID that grants claims, moves the invoice `pending`→`paid`, extends the boost
+and writes `granted` in one `db.batch()`, each statement guarded by the previous one's `changes() = 1`,
+so a crash cannot leave a grant without its record and a second delivery cannot grant twice; a refund
+writes its audit row and, when its invoice is still `pending`, the `ignored:refund_before_paid:<invoice>`
+fact in the same batch, which a later PAID refuses. The same event delivered twice is one boost, one
+audit row and two `200`s.
 
 A donation **code** is idempotent the same way and for the same reason, by the schema: it is spent by one
 `UPDATE ... WHERE redeemed_at IS NULL`, so the same code twice is one boost, one audit row, one `200` and one
@@ -655,9 +687,14 @@ reason is the `donation_events.outcome`:
 | Outcome                            | Meaning                                            |
 | ---------------------------------- | -------------------------------------------------- |
 | `granted`                          | A fully paid invoice extended the boost            |
+| `refused:invoice_reversed`         | PAID for an invoice a refund already reversed      |
 | `refused:not_fully_paid`           | `PAID` event, but paid < total                     |
 | `refused:unknown_tenant`           | The reference names no tenant                      |
 | `ignored:missing_tenant_reference` | No `eisora-tenant:` reference on the invoice       |
+| `ignored:invoice_paid`             | PAID for an invoice already marked paid            |
+| `ignored:invoice_reversed`         | PAID for an invoice already reversed               |
+| `ignored:invoice_cancelled`        | PAID for an expired, cancelled invoice            |
+| `ignored:refund_before_paid:<invoice>` | Refund arrived while the invoice was pending; stored for a later PAID |
 | `ignored:refund`                   | Refund recorded; boost unchanged                   |
 | `ignored:unknown_tenant`           | Refund naming a tenant this database does not know |
 | `ignored:unsupported_event`        | Any other event type                               |
@@ -678,7 +715,8 @@ at global `fetch`; the configured base in tests is `api-m.paypal.test`, so a
 missed stub fails on DNS rather than reaching the real API. It covers the
 grant, the replay, bad verification, a missing header, a partial payment, an
 unknown tenant and a missing tenant reference, a refund, the audit row's contents, an
-ignored event type, and that the postback carries the parsed event.
+ignored event type, and that the postback carries the parsed event; plus the verification
+budget and cache, the claim lease, and the refund-before-paid race (#383, #386).
 `packages/core/tests/donations.test.ts` covers the repository, the invoice
 arithmetic (including both `payments` shapes PayPal returns), and `donationInvoice`:
 the tenant round trip through `invoiceTenantId`, the amount kept as an exact string,
