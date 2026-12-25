@@ -17,16 +17,31 @@ It resolves the
 compose `environment:` block the way compose would (`${VAR:-default}` from .env, falling back
 to .env.example when no .env exists), so it runs on a machine with no Docker daemon.
 
+It pins the two bounds on unauthenticated `workflow_log` growth as well: the public
+`POST /webhook/kofi` carries a global rate and connection budget in `infra/nginx/eisora-n8n.conf`
+(the per-source zone alone does not bound many source addresses), and the scheduled
+`kofi-100-workflow-log-prune` workflow deletes rows older than `KOFI_100_RETENTION_DAYS` every day
+using `prune_log_rows()` from `infra/postgres/01-workflow-log.sql`. Without either, an
+unauthenticated delivery still writes intake rows before the Worker answers and the table grows
+without bound.
+
     ./scripts/check-instance-env.py
 Exit 0 when the instance is safe to run, 1 otherwise.
 """
+import json
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = ROOT / "compose.yaml"
+NGINX_CONF = ROOT / "infra" / "nginx" / "eisora-n8n.conf"
+SCHEMA_SQL = ROOT / "infra" / "postgres" / "01-workflow-log.sql"
+PRUNE_WORKFLOW = ROOT / "workflows" / "kofi-100-workflow-log-prune" / "workflow.json"
 REF = re.compile(r"^\$\{([A-Z0-9_]+)(?:(:-|:\?)([^}]*))?\}$")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflow_files import load_expanded  # noqa: E402
 
 
 def env_file(path: Path) -> dict:
@@ -75,6 +90,100 @@ def resolved_env():
     return merged
 
 
+def check_kofi_global_limit():
+    """The one public webhook must carry a global budget, not only a per-source one."""
+    problems = []
+    if not NGINX_CONF.exists():
+        return ["infra/nginx/eisora-n8n.conf is missing — the public webhook has no rate limit"]
+    conf = NGINX_CONF.read_text()
+    # A zone keyed on $binary_remote_addr is per source; any other key here is constant for the
+    # whole server block and therefore a global budget shared by every source address.
+    req_zones = {
+        name: key
+        for key, name in re.findall(r"limit_req_zone\s+(\S+)\s+zone=([A-Za-z0-9_]+):", conf)
+    }
+    conn_zones = {
+        name: key
+        for key, name in re.findall(r"limit_conn_zone\s+(\S+)\s+zone=([A-Za-z0-9_]+):", conf)
+    }
+    global_req = {name for name, key in req_zones.items() if key != "$binary_remote_addr"}
+    global_conn = {name for name, key in conn_zones.items() if key != "$binary_remote_addr"}
+    if not global_req:
+        problems.append(
+            "infra/nginx/eisora-n8n.conf has no global limit_req_zone (constant or $server_name key) "
+            "— the per-source zone bounds one address, not unauthenticated workflow_log growth"
+        )
+    if not global_conn:
+        problems.append(
+            "infra/nginx/eisora-n8n.conf has no global limit_conn_zone (constant or $server_name key) "
+            "— nothing caps concurrent unauthenticated webhook requests"
+        )
+    match = re.search(r"location\s*=\s*/webhook/kofi\s*\{", conf)
+    if not match:
+        problems.append("infra/nginx/eisora-n8n.conf has no `location = /webhook/kofi` block")
+        return problems
+    # Walk the braces: the location block contains `limit_except POST { deny all; }`, so a
+    # non-greedy regex would stop at that inner brace and miss the real directives.
+    depth = 1
+    index = match.end()
+    while index < len(conf) and depth:
+        if conf[index] == "{":
+            depth += 1
+        elif conf[index] == "}":
+            depth -= 1
+        index += 1
+    body = conf[match.end() : index - 1]
+    used_req = set(re.findall(r"limit_req\s+zone=([A-Za-z0-9_]+)", body))
+    if global_req and not (used_req & global_req):
+        problems.append(
+            "location = /webhook/kofi applies no global limit_req zone — the global budget is "
+            "defined but never enforced there"
+        )
+    used_conn = set(re.findall(r"limit_conn\s+([A-Za-z0-9_]+)", body))
+    if global_conn and not (used_conn & global_conn):
+        problems.append(
+            "location = /webhook/kofi applies no global limit_conn zone — the connection cap is "
+            "defined but never enforced there"
+        )
+    return problems
+
+
+def check_retention_schedule():
+    """workflow_log must be pruned on a schedule, or the intake rows accumulate forever."""
+    problems = []
+    if not SCHEMA_SQL.exists():
+        problems.append("infra/postgres/01-workflow-log.sql is missing — workflow_log has no prune function")
+    elif "FUNCTION prune_log_rows" not in SCHEMA_SQL.read_text():
+        problems.append(
+            "infra/postgres/01-workflow-log.sql does not define prune_log_rows() — the scheduled "
+            "prune has nothing to call"
+        )
+    if not PRUNE_WORKFLOW.exists():
+        problems.append(
+            "workflows/kofi-100-workflow-log-prune/workflow.json is missing — no scheduled prune "
+            "deletes old workflow_log rows"
+        )
+        return problems
+    try:
+        wf = load_expanded(PRUNE_WORKFLOW)
+    except (json.JSONDecodeError, SystemExit) as exc:
+        problems.append(f"workflows/kofi-100-workflow-log-prune/workflow.json cannot be read: {exc}")
+        return problems
+    nodes = wf.get("nodes", [])
+    if not any(node.get("type") == "n8n-nodes-base.scheduleTrigger" for node in nodes):
+        problems.append("workflows/kofi-100-workflow-log-prune has no schedule trigger — the prune never runs")
+    if not any(
+        node.get("type") == "n8n-nodes-base.postgres"
+        and "prune_log_rows" in str((node.get("parameters") or {}).get("query") or "")
+        for node in nodes
+    ):
+        problems.append(
+            "workflows/kofi-100-workflow-log-prune has no Postgres node calling prune_log_rows() — "
+            "the scheduled workflow deletes nothing"
+        )
+    return problems
+
+
 REQUIRED = {
     "N8N_RUNNERS_TASK_TIMEOUT": (
         "int", 300,
@@ -117,6 +226,12 @@ REQUIRED = {
         "exact", "false",
         "manual UI runs would still save payloads and codes; execution storage stays off.",
     ),
+    "KOFI_100_RETENTION_DAYS": (
+        "int", 7,
+        "the scheduled workflow_log prune deletes rows older than this window; unauthenticated "
+        "intake rows accumulate without it, and a window under 7 days drops the diagnostic record "
+        "before an incident is investigated.",
+    ),
 }
 
 
@@ -144,11 +259,15 @@ def main():
         elif kind == "exact":
             if value.lower() != str(minimum).lower():
                 problems.append(f"{key}={value!r} must be {minimum!r} — {why}")
+    problems.extend(check_kofi_global_limit())
+    problems.extend(check_retention_schedule())
     if problems:
         for p in problems:
             print(f"FAIL {p}")
         return 1
-    print(f"ok   {len(REQUIRED)} pinned n8n settings are set and workable")
+    print(f"ok   {len(REQUIRED)} pinned instance settings are set and workable")
+    print("ok   /webhook/kofi has a global rate and connection budget in nginx")
+    print("ok   workflow_log retention is scheduled and prune_log_rows() exists")
     return 0
 
 
