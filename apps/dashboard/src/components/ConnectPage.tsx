@@ -250,7 +250,7 @@ export function ConnectPage({ api, signInHref, mcpAddress }: ConnectPageProps) {
   return (
     <div className="flex min-h-dvh flex-col">
       <Masthead email={signedInAs} />
-      <main className="mx-auto w-full max-w-[44rem] flex-1 px-5 py-14 lg:py-20">
+      <main id="main" className="mx-auto w-full max-w-[44rem] flex-1 px-5 py-14 lg:py-20">
         <Sheet className="[--tilt:-0.5deg] px-6 pb-10 pt-10 sm:px-10" tape={['top-left', 'bottom-right']}>
           {/* A new phase is a new element, so each one arrives with the same short rise. */}
           <div key={view.phase} className="animate-rise" aria-busy={view.phase === 'checking'}>
@@ -334,7 +334,7 @@ function SignOut({ status, onSignOut }: { readonly status: SignOutStatus; readon
         type="button"
         disabled={working}
         onClick={onSignOut}
-        className="-ml-1 min-h-11 px-1 text-[1rem] text-ink-soft underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-pen disabled:opacity-60"
+        className="-ml-1 min-h-11 px-1 text-[1rem] text-ink-soft underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-ink disabled:opacity-55"
       >
         {working ? 'Signing out…' : 'Sign out'}
       </button>
@@ -559,9 +559,9 @@ function Connected({
     <>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <Heading>{account.permissions === null ? 'A Zotero key is stored' : 'Your Zotero key is connected'}</Heading>
-        {ready && <p className="stamp animate-stamp text-[0.8rem] text-blue-pen">Connected</p>}
+        {ready && <p className="stamp animate-stamp max-[30rem]:mt-3 text-[0.8rem] text-blue-pen">Connected</p>}
       </div>
-      <p className="mt-2 text-[0.95rem] text-ink-soft">Zotero user ID {account.zoteroUserId}</p>
+      <p className="mt-3 text-[0.95rem] text-ink-soft">Zotero user ID {account.zoteroUserId}</p>
 
       {account.error !== null && (
         <p role="alert" className="mt-6 text-[1.05rem] text-red-pen">
@@ -813,7 +813,7 @@ function Confirm({ disconnect, working, onCancel, onConfirm }: ConfirmProps) {
           type="button"
           onClick={onCancel}
           disabled={working}
-          className="font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+          className="min-h-11 font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen disabled:opacity-55"
         >
           Keep it
         </button>
