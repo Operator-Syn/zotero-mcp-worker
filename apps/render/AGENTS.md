@@ -6,7 +6,7 @@ The root `AGENTS.md` owns what is true of every app here — a worktree for anyt
 
 ## Before you change anything
 
-- **The contract belongs to the Worker as much as to this file.** `apps/mcp/src/render.ts` sends multipart `file`, `pages` and `dpi` with `X-Render-Token`, and reads `{pageCount, rendered[]}` with each page's `page`, `width`, `height` and `pngBase64`. Change a field, a refusal code or the response shape and the Worker's client changes in the same breath — `apps/mcp/tests/render.test.ts` is what fails if you forget.
+- **The contract belongs to the Worker as much as to this file.** `packages/mcp-core/src/render.ts` sends multipart `file`, `pages` and `dpi` with `X-Render-Token`, and reads `{pageCount, rendered[]}` with each page's `page`, `width`, `height` and `pngBase64`. Change a field, a refusal code or the response shape and the Worker's client changes in the same breath — `apps/mcp/tests/render.test.ts` is what fails if you forget.
 - **`MAX_PAGES = 5` is a promise to one caller.** The Worker's tool offers at most five pages per call and the per-tenant gate and queue are sized around that. Raising it here without raising it there changes nothing; raising it there without re-measuring here can exceed the memory bound.
 - **The image tag is the version.** There is no package metadata, so `image: pdf-render:<tag>` in [`compose.yaml`](compose.yaml) is the only version anyone can roll back to. Bump it on every rebuild that changes behaviour, and keep the previous image.
 
