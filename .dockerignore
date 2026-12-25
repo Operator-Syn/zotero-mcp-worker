@@ -1,0 +1,26 @@
+# Build context filter for the root-context images (apps/selfhost/Dockerfile builds from the repository root).
+# The self-host image needs the root manifest and lockfile, the two workspace manifests and their `src/`; every hosted
+# workspace and every local or generated file stays out of the context and therefore out of the image.
+.git
+.github
+.work
+.impeccable
+node_modules
+**/node_modules
+**/data
+.env
+.env.*
+.dev.vars*
+apps/auth
+apps/dashboard
+apps/landing
+apps/mcp
+apps/n8n
+apps/render
+apps/selfhost/.env*
+apps/selfhost/docs
+apps/selfhost/tests
+docs
+scripts
+packages/core
+packages/mcp-core/tests
