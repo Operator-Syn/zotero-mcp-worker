@@ -430,13 +430,14 @@ describe('the approved caps', () => {
     expect(USAGE_RENDER_WEIGHT * 500).toBe(USAGE_DAILY_CAP);
   });
 
-  // Issue #7's numbers, pinned for the same reason: a burst of 120 that refills at one per second
-  // is 60 reads a minute sustained, and a render's weight of 20 makes its burst six.
-  it('paces at 60 reads a minute with a burst of 120', () => {
-    expect(RATE_BURST).toBe(120);
+  // Issue #7's numbers, with the burst tripled by issue #363 (the refill is unchanged): a burst of 360
+  // that refills at one per second is 60 reads a minute sustained and takes six minutes to refill from
+  // empty, and a render's weight of 20 makes its burst eighteen.
+  it('paces at 60 reads a minute with a burst of 360', () => {
+    expect(RATE_BURST).toBe(360);
     expect(RATE_REFILL_PER_SECOND).toBe(1);
-    expect(RATE_BURST / RATE_REFILL_PER_SECOND).toBe(120);
-    expect(Math.floor(RATE_BURST / USAGE_RENDER_WEIGHT)).toBe(6);
+    expect(RATE_BURST / RATE_REFILL_PER_SECOND).toBe(360);
+    expect(Math.floor(RATE_BURST / USAGE_RENDER_WEIGHT)).toBe(18);
   });
 });
 
@@ -506,7 +507,7 @@ describe('rate limits', () => {
     });
   });
 
-  it('case 4: a render is charged its own weight, so it bursts six and then waits twenty seconds', async () => {
+  it('case 4: a render is charged its own weight, so it bursts eighteen and then waits twenty seconds', async () => {
     await drain('render', Math.floor(RATE_BURST / USAGE_RENDER_WEIGHT), T0);
     await expect(consumeRate(db, TENANT_A, 'render', T0)).resolves.toMatchObject({
       allowed: false,
@@ -557,7 +558,7 @@ describe('rate limits', () => {
 /**
  * Issue #26: a donation doubles the daily cap and the pacing bucket for thirty
  * rolling days. The multiplier is single-sourced, so the cases pin the products
- * of the base constants rather than 20,000 or 240.
+ * of the base constants rather than 20,000 or 720.
  */
 describe('donation boost', () => {
   const NOW = new Date('2026-12-19T12:00:00.000Z');
@@ -590,6 +591,8 @@ describe('donation boost', () => {
     const boosted = effectiveLimits(NOW.getTime() + 1, NOW);
     expect(boosted.dailyCap).toBe(USAGE_DAILY_CAP * BOOST_MULTIPLIER);
     expect(boosted.rateBurst).toBe(RATE_BURST * BOOST_MULTIPLIER);
+    // The one place the derived figure is pinned as a number: 720, never a second literal in code.
+    expect(boosted.rateBurst).toBe(720);
     expect(boosted.rateRefillPerSecond).toBe(RATE_REFILL_PER_SECOND * BOOST_MULTIPLIER);
   });
 
