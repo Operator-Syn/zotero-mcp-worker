@@ -46,6 +46,14 @@ Eisora is free to use. If it saves you a citation, you can chip in on Ko-fi:
 
 [![Support Eisora on Ko-fi](docs/assets/support-button.svg)](https://ko-fi.com/operatorsynaciel)
 
+## License
+
+Copyright (C) 2026 Operator Synaciel.
+
+Eisora is licensed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). You may use, change and self-host it. If you run a modified version as a network service, you have to offer its users your source.
+
+The bundled fonts, Libre Caslon Text and Reenie Beanie, are not covered by that license. They are under the SIL Open Font License, whose text sits beside them in `public/fonts/`.
+
 ## Development
 
 ```bash
