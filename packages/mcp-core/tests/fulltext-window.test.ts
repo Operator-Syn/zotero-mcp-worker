@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpCoreEnv } from '../src/env';
 import { findTool } from '../src/tools';
 import { clearLibraryCache } from '../src/zotero';
 
@@ -21,7 +22,7 @@ const CONTENT = `${HEAD}${MIDDLE}${TAIL}`;
 function stubFulltext(): void {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: string | URL | Request) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       if (url.pathname.endsWith('/fulltext')) {
         return Response.json({ content: CONTENT, indexedPages: 16, totalPages: 16 });
@@ -42,7 +43,7 @@ function tool(name: string) {
 }
 
 async function read(args: Record<string, unknown>): Promise<string> {
-  const answer = await tool('zotero_fulltext').run(env as unknown as Env, args);
+  const answer = await tool('zotero_fulltext').run(env as unknown as McpCoreEnv, args);
   if (typeof answer !== 'string') throw new Error('fulltext must answer with text');
   return answer;
 }

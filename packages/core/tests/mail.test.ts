@@ -1,4 +1,5 @@
 import { env as testEnv } from 'cloudflare:test';
+import { RETENTION_DAYS } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0021 from '../migrations/0021_email_log.sql?raw';
 import { ACCOUNT_DELETION_GRACE_DAYS } from '../src/account-deletion';
@@ -26,7 +27,6 @@ import { POLICY_PAGES, policyUpdated } from '../src/mail-templates/policy-update
 import { escapeHtml } from '../src/mail-templates/shared';
 import { tokenCreated } from '../src/mail-templates/token-created';
 import { tokenRevoked } from '../src/mail-templates/token-revoked';
-import { RETENTION_DAYS } from '../src/retention';
 
 /**
  * Issue #134: the mailer, with Mailjet stubbed. Every guarantee in

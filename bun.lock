@@ -87,6 +87,7 @@
       "dependencies": {
         "@cloudflare/workers-oauth-provider": "1.5.0",
         "@zmcp/core": "workspace:*",
+        "@zmcp/mcp-core": "workspace:*",
       },
       "devDependencies": {
         "@cloudflare/vitest-plugin": "^1.13.0",
@@ -99,9 +100,22 @@
     "packages/core": {
       "name": "@zmcp/core",
       "version": "0.1.0",
+      "dependencies": {
+        "@zmcp/mcp-core": "workspace:*",
+      },
       "devDependencies": {
         "@cloudflare/vitest-plugin": "^1.13.0",
         "@cloudflare/workers-types": "^5.20261217.1",
+        "@types/node": "^25.9.3",
+        "typescript": "^6.0.3",
+        "vitest": "^4.1.12",
+      },
+    },
+    "packages/mcp-core": {
+      "name": "@zmcp/mcp-core",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@cloudflare/vitest-plugin": "^1.13.0",
         "@types/node": "^25.9.3",
         "typescript": "^6.0.3",
         "vitest": "^4.1.12",
@@ -503,6 +517,8 @@
     "@zmcp/landing": ["@zmcp/landing@workspace:apps/landing"],
 
     "@zmcp/mcp": ["@zmcp/mcp@workspace:apps/mcp"],
+
+    "@zmcp/mcp-core": ["@zmcp/mcp-core@workspace:packages/mcp-core"],
 
     "abort-controller": ["abort-controller@3.0.0", "", { "dependencies": { "event-target-shim": "^5.0.0" } }, "sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg=="],
 

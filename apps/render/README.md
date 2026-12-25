@@ -32,7 +32,7 @@ cd ../..
 bun run deploy
 ```
 
-`apps/mcp/src/render.ts` is the client: it POSTs the bytes it already fetched from Zotero, and relays a 4xx, reports a dead connection or 504 as "rendering unavailable" and never retries, and calls a 401 a deployment fault — which is what a mismatched token looks like.
+`packages/mcp-core/src/render.ts` is the client: it POSTs the bytes it already fetched from Zotero, and relays a 4xx, reports a dead connection or 504 as "rendering unavailable" and never retries, and calls a 401 a deployment fault — which is what a mismatched token looks like.
 
 If you run the renderer next to the Worker only in development, point `RENDER_URL` at your local service and start both.
 

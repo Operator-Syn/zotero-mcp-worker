@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpCoreEnv } from '../src/env';
 import { asText, findTool, TOOLS } from '../src/tools';
 import { clearLibraryCache, type ZoteroAccess } from '../src/zotero';
 
@@ -17,7 +18,7 @@ function stubFetch(handler: (call: Call) => Response): void {
   calls = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const call: Call = {
         method: init?.method ?? 'GET',
         url: new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url),
@@ -59,7 +60,8 @@ function tool(name: string) {
   return found;
 }
 
-const run = async (name: string, args: Record<string, unknown>, e: Env = env) => asText(await tool(name).run(e, args));
+const run = async (name: string, args: Record<string, unknown>, e: McpCoreEnv = env) =>
+  asText(await tool(name).run(e, args));
 
 /** Asserts rejection and returns the message. */
 async function rejection(promise: Promise<unknown>): Promise<string> {
@@ -150,7 +152,7 @@ describe('writes disabled', () => {
   for (const name of WRITE_TOOLS) {
     it(`${name} refuses and makes no request`, async () => {
       stubFetch(() => Response.json({}));
-      const off = { ...env, ZOTERO_WRITE_ENABLED: 'false' } as unknown as Env;
+      const off = { ...env, ZOTERO_WRITE_ENABLED: 'false' } as unknown as McpCoreEnv;
       const message = await rejection(run(name, VALID_ARGS[name] ?? {}, off));
       expect(message).toContain('ZOTERO_WRITE_ENABLED=false');
       expect(calls).toHaveLength(0);
@@ -688,7 +690,7 @@ describe('library routing', () => {
 
   it('a disabled deployment refuses before resolving any library (zero fetch calls)', async () => {
     stubAccount(() => Response.json({}));
-    const off = { ...env, ZOTERO_WRITE_ENABLED: 'false' } as unknown as Env;
+    const off = { ...env, ZOTERO_WRITE_ENABLED: 'false' } as unknown as McpCoreEnv;
     for (const name of WRITE_TOOLS) {
       const message = await rejection(run(name, { ...VALID_ARGS[name], library: 'Reading Club' }, off));
       expect(message, name).toContain('ZOTERO_WRITE_ENABLED=false');
@@ -758,7 +760,7 @@ function tenantAccess(
 }
 
 const runAs = async (name: string, args: Record<string, unknown>, access: ZoteroAccess) =>
-  asText(await tool(name).run(env as unknown as Env, args, undefined, access));
+  asText(await tool(name).run(env as unknown as McpCoreEnv, args, undefined, access));
 
 const writeCalls = () => calls.filter((c) => c.method === 'POST' || c.method === 'PATCH' || c.method === 'DELETE');
 

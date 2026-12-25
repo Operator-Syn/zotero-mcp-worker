@@ -2,24 +2,26 @@
  * Object retention. The privacy policy promises that copies of files are
  * deleted seven days after they were made, including after a disconnect.
  *
- * `RETENTION_DAYS` is that promise stated once, in `@zmcp/core`
- * (`packages/core/src/retention.ts`), because the mails name it too. This module
- * re-exports it, so every reference here still derives from it: the read path,
- * the disconnect path, and the bucket lifecycle rule (which lives outside this
- * repository and must be set to the same number). A second literal `7`
+ * `RETENTION_DAYS` is that promise stated once, here, because the mails name it
+ * too (`@zmcp/core` re-exports it). Every reference derives from it: the read
+ * path, the disconnect path, and the bucket lifecycle rule (which lives outside
+ * this repository and must be set to the same number). A second literal `7`
  * anywhere in the code is a second promise waiting to disagree with the first.
  */
 
-import { RETENTION_DAYS, RETENTION_MS } from '@zmcp/core';
+import type { ObjectStore, StoredObject } from './env';
 
-export { RETENTION_DAYS, RETENTION_MS };
+/** The policy's number. Changing it is a policy change, not a tuning knob. */
+export const RETENTION_DAYS = 7;
 
-/** R2 lists at most 1000 keys per call; the cap bounds a runaway disconnect. */
+export const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+/** The store lists at most 1000 keys per call; the cap bounds a runaway disconnect. */
 export const DELETE_PAGE_SIZE = 1000;
 export const DELETE_PAGE_CAP = 100;
 
 /**
- * The R2 namespace a tenant's copies live under. The tenant id is one encoded
+ * The object-store namespace a tenant's copies live under. The tenant id is one encoded
  * path segment, so an id containing a separator cannot address another
  * tenant's prefix.
  */
@@ -37,7 +39,7 @@ export function tenantPrefix(namespace: string): string {
  * caller could write. At the boundary the object is expired: an object is kept
  * for at most `RETENTION_MS`, and the policy promises deletion at that instant.
  */
-export function isExpired(object: Pick<R2Object, 'uploaded'>, now: number = Date.now()): boolean {
+export function isExpired(object: Pick<StoredObject, 'uploaded'>, now: number = Date.now()): boolean {
   return object.uploaded.getTime() <= now - RETENTION_MS;
 }
 
@@ -46,7 +48,11 @@ export function isExpired(object: Pick<R2Object, 'uploaded'>, now: number = Date
  * absent so the caller re-fetches from Zotero. A missing object is a cache miss,
  * not an error.
  */
-export async function readCopy(bucket: R2Bucket, key: string, now: number = Date.now()): Promise<R2Object | null> {
+export async function readCopy(
+  bucket: ObjectStore,
+  key: string,
+  now: number = Date.now(),
+): Promise<StoredObject | null> {
   const object = await bucket.head(key);
   if (object === null) return null;
   if (!isExpired(object, now)) return object;
@@ -59,7 +65,7 @@ export async function readCopy(bucket: R2Bucket, key: string, now: number = Date
  * end of the bucket, at most `DELETE_PAGE_CAP` list pages; a bucket larger than
  * that is logged rather than silently abandoned. Returns the number deleted.
  */
-export async function deleteTenantCopies(env: Pick<Env, 'PDF_BUCKET'>, namespace: string): Promise<number> {
+export async function deleteTenantCopies(env: { PDF_BUCKET: ObjectStore }, namespace: string): Promise<number> {
   const prefix = tenantPrefix(namespace);
   let cursor: string | undefined;
   let deleted = 0;

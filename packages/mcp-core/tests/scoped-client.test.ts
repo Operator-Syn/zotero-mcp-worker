@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpCoreEnv } from '../src/env';
 import { handleMcpPost } from '../src/mcp';
 import { asText, findTool } from '../src/tools';
 import {
@@ -33,7 +34,7 @@ function stubFetch(handler: (call: Call) => Response): void {
   calls = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const call: Call = {
         method: init?.method ?? 'GET',
         url: new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url),
@@ -113,7 +114,7 @@ describe('tenant library resolution', () => {
     });
 
     for (const selector of [FOREIGN, 'B Lab', `/groups/${FOREIGN}`, `users/${FOREIGN}`, `user:${FOREIGN}`]) {
-      const message = await rejection(resolveTarget(env as unknown as Env, tenantA(), selector));
+      const message = await rejection(resolveTarget(env as unknown as McpCoreEnv, tenantA(), selector));
       expect(message).toContain('Library not available to this account');
       // A leak here would name the unreachable id or confirm its existence.
       expect(message).not.toContain(FOREIGN);
@@ -128,7 +129,7 @@ describe('tenant library resolution', () => {
     });
 
     const message = await rejection(
-      tool('zotero_search').run(env as unknown as Env, { library: FOREIGN }, undefined, tenantA()),
+      tool('zotero_search').run(env as unknown as McpCoreEnv, { library: FOREIGN }, undefined, tenantA()),
     );
     expect(message).toContain('Library not available to this account');
     expect(message).not.toContain(FOREIGN);
@@ -141,7 +142,7 @@ describe('tenant library resolution', () => {
       ...env,
       ZOTERO_LIBRARY_TYPE: 'group',
       ZOTERO_LIBRARY_ID: FOREIGN,
-    } as unknown as Env;
+    } as unknown as McpCoreEnv;
     stubFetch((call) => {
       if (call.url.pathname === `/users/${OWN}/items/top`) return Response.json([]);
       throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
@@ -164,7 +165,7 @@ describe('tenant library resolution', () => {
     });
 
     for (const selector of [REACHABLE, 'Lab A']) {
-      await tool('zotero_search').run(env as unknown as Env, { library: selector }, undefined, tenantA());
+      await tool('zotero_search').run(env as unknown as McpCoreEnv, { library: selector }, undefined, tenantA());
     }
 
     expect(calls.map((call) => call.url.pathname)).toEqual([
@@ -189,7 +190,7 @@ describe('tenant library resolution', () => {
       }),
     });
 
-    const response = await handleMcpPost(request, env as unknown as Env, tenantA());
+    const response = await handleMcpPost(request, env as unknown as McpCoreEnv, tenantA());
     const payload = (await response.json()) as {
       result?: { isError?: boolean; content?: { text?: string }[] };
     };
@@ -208,7 +209,9 @@ describe('tenant library resolution', () => {
     });
     const withoutReach = { ...tenantA(), reach: undefined };
 
-    await expect(resolveTarget(env as unknown as Env, withoutReach, 'me')).rejects.toThrow(/missing its reachable set/);
+    await expect(resolveTarget(env as unknown as McpCoreEnv, withoutReach, 'me')).rejects.toThrow(
+      /missing its reachable set/,
+    );
     expect(calls).toHaveLength(0);
   });
 
@@ -219,7 +222,9 @@ describe('tenant library resolution', () => {
       throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
     });
 
-    const text = await asText(await tool('zotero_libraries').run(env as unknown as Env, {}, undefined, tenantA()));
+    const text = await asText(
+      await tool('zotero_libraries').run(env as unknown as McpCoreEnv, {}, undefined, tenantA()),
+    );
     const lines = text.split('\n');
     const marked = lines.filter((line) => line.includes('[default]'));
 
@@ -278,7 +283,7 @@ describe('metadata cache identity', () => {
 
 describe('single-tenant adapter', () => {
   it('still builds the deployment credential and default resolver it always did', async () => {
-    const access = singleTenantAccess(env as unknown as Env);
+    const access = singleTenantAccess(env as unknown as McpCoreEnv);
     expect(access.mode).toBe('single-tenant');
     expect(access.apiKey).toBe('test-zotero-key');
     expect(access.tenantId).toBe('single-tenant');

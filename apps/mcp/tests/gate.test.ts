@@ -9,6 +9,7 @@ import {
   USAGE_DAILY_CAP,
   USAGE_RENDER_WEIGHT,
 } from '@zmcp/core';
+import { clearLibraryCache, MAX_BATCH } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
@@ -17,9 +18,7 @@ import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql
 import migration0010 from '../../../packages/core/migrations/0010_access_tokens.sql?raw';
 import migration0013 from '../../../packages/core/migrations/0013_admissions.sql?raw';
 import worker from '../src/index';
-import { MAX_BATCH } from '../src/mcp';
 import { authorizeTenantRequest } from '../src/principal';
-import { clearLibraryCache } from '../src/zotero';
 
 /**
  * Slice m1-tenant-gate: the request gate.

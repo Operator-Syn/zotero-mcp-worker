@@ -9,6 +9,7 @@ on:
     paths:
       - apps/mcp/**
       - packages/core/**
+      - packages/mcp-core/**
       - .github/workflows/mcp.yml
       - package.json
       - bun.lock
@@ -18,6 +19,7 @@ on:
     paths:
       - apps/mcp/**
       - packages/core/**
+      - packages/mcp-core/**
       - .github/workflows/mcp.yml
       - package.json
       - bun.lock

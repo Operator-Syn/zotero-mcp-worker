@@ -8,7 +8,8 @@
  * Docs: https://www.zotero.org/support/dev/web_api/v3/basics
  */
 
-import { type ReachAccess, type ReachGroup, resolveReach } from '@zmcp/core';
+import type { McpCoreEnv } from './env';
+import { type ReachAccess, type ReachGroup, resolveReach } from './reach';
 
 const API_ORIGIN = 'https://api.zotero.org';
 const API_VERSION = '3';
@@ -144,8 +145,8 @@ export interface ZoteroAccess {
   reach?: { userID: string; access: ReachAccess; groups: ReachGroup[] };
 }
 
-/** A per-request credential, or `Env` on the single-tenant deployment path (and its tests). */
-export type ZoteroCredential = ZoteroAccess | Env;
+/** A per-request credential, or `McpCoreEnv` on the single-tenant deployment path (and its tests). */
+export type ZoteroCredential = ZoteroAccess | McpCoreEnv;
 
 const SINGLE_TENANT_ID = 'single-tenant';
 
@@ -158,7 +159,7 @@ function requireApiKey(access: ZoteroAccess): string {
  * The single-tenant adapter. This is the only place the deployment's
  * `ZOTERO_API_KEY` is read; every request above it carries a `ZoteroAccess`.
  */
-export function singleTenantAccess(env: Env): ZoteroAccess {
+export function singleTenantAccess(env: McpCoreEnv): ZoteroAccess {
   return {
     mode: 'single-tenant',
     apiKey: String(env.ZOTERO_API_KEY ?? ''),
@@ -197,7 +198,7 @@ function accessFrom(credential: ZoteroCredential): ZoteroAccess {
       'Credential carries apiKey and tenantId but no valid mode; refusing to guess which deployment it belongs to',
     );
   }
-  return singleTenantAccess(credential as Env);
+  return singleTenantAccess(credential as McpCoreEnv);
 }
 
 /** `/groups/<id>` or `/users/<id>`, validated so a typo fails loudly. */
@@ -575,7 +576,7 @@ const USER_SELECTORS = new Set(['user', 'mine', 'me', '0']);
  * when both are absent the default is the account's own library (ZOTERO_USER_ID
  * when configured, otherwise looked up from the key).
  */
-async function defaultLibrary(env: Env, access: ZoteroAccess, signal?: AbortSignal): Promise<LibraryTarget> {
+async function defaultLibrary(env: McpCoreEnv, access: ZoteroAccess, signal?: AbortSignal): Promise<LibraryTarget> {
   const type = String(env.ZOTERO_LIBRARY_TYPE ?? '')
     .trim()
     .toLowerCase();
@@ -610,7 +611,7 @@ function describeLibraries(libraries: LibraryInfo[]): string {
  * then unique substring, case-insensitive.
  */
 async function resolveSingleTenantTarget(
-  env: Env,
+  env: McpCoreEnv,
   access: ZoteroAccess,
   selector?: string,
   signal?: AbortSignal,
@@ -641,7 +642,7 @@ async function resolveSingleTenantTarget(
 }
 
 /** Single-tenant entry point, unchanged for the deployment path and its tests. */
-export async function resolveLibrary(env: Env, selector?: string, signal?: AbortSignal): Promise<LibraryTarget> {
+export async function resolveLibrary(env: McpCoreEnv, selector?: string, signal?: AbortSignal): Promise<LibraryTarget> {
   return resolveSingleTenantTarget(env, singleTenantAccess(env), selector, signal);
 }
 
@@ -657,7 +658,7 @@ export async function resolveLibrary(env: Env, selector?: string, signal?: Abort
  * before any Zotero request is attempted.
  */
 export async function resolveTarget(
-  env: Env,
+  env: McpCoreEnv,
   access: ZoteroAccess,
   selector?: string,
   signal?: AbortSignal,
@@ -682,7 +683,7 @@ export async function resolveTarget(
  * deployment default.
  */
 export async function implicitLibrary(
-  env: Env,
+  env: McpCoreEnv,
   access: ZoteroAccess,
   signal?: AbortSignal,
 ): Promise<LibraryTarget | undefined> {
@@ -1019,14 +1020,14 @@ export async function mapLimit<T, R>(
 }
 
 /** `ZOTERO_MAX_CONCURRENCY` clamped to 1..10; default 6 on missing or garbage. */
-export function resolveWriteConcurrency(env: Env): number {
+export function resolveWriteConcurrency(env: McpCoreEnv): number {
   const parsed = Number.parseInt(String(env.ZOTERO_MAX_CONCURRENCY ?? '').trim(), 10);
   if (!Number.isFinite(parsed)) return DEFAULT_CONCURRENCY;
   return Math.min(10, Math.max(1, parsed));
 }
 
 /** Writes are on unless the deployment explicitly turns them off. */
-export function writesEnabled(env: Env): boolean {
+export function writesEnabled(env: McpCoreEnv): boolean {
   return (
     String(env.ZOTERO_WRITE_ENABLED ?? 'true')
       .trim()

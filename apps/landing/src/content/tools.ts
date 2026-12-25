@@ -12,7 +12,7 @@ export interface ToolDefinition {
 
 /**
  * The catalogue the Worker exposes, in reading order. `tests/tools.test.ts` compares these names with the
- * ones declared in `apps/mcp/src/tools.ts`, so the page cannot advertise a tool the server does not have,
+ * ones declared in `packages/mcp-core/src/tools.ts`, so the page cannot advertise a tool the server does not have,
  * and the server cannot gain one the page forgets.
  */
 export const TOOLS = [

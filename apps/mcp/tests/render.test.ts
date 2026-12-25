@@ -7,6 +7,7 @@ import {
   USAGE_DAILY_CAP,
   USAGE_RENDER_WEIGHT,
 } from '@zmcp/core';
+import { clearLibraryCache } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import migration0001 from '../../../packages/core/migrations/0001_tenants.sql?raw';
 import migration0002 from '../../../packages/core/migrations/0002_tenant_tokens.sql?raw';
@@ -16,7 +17,6 @@ import migration0010 from '../../../packages/core/migrations/0010_access_tokens.
 import migration0013 from '../../../packages/core/migrations/0013_admissions.sql?raw';
 import worker from '../src/index';
 import { acquireRender, RENDER_SLOT_TTL_MS } from '../src/rendergate';
-import { clearLibraryCache } from '../src/zotero';
 
 /**
  * The render concurrency refusal at the request boundary: the 503 a client can

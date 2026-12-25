@@ -1,6 +1,6 @@
 import { env, reset } from 'cloudflare:test';
+import { clearLibraryCache } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearLibraryCache } from '../src/zotero';
 import { type Fixture, resetSchema, runTool, seed, tenantA, tenantB } from './helpers/isolation';
 
 /**

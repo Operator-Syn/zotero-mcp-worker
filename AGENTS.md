@@ -4,13 +4,14 @@ Eisora is the product; `zotero-mcp-worker` is this repository. A remote MCP serv
 
 ## Workspaces
 
-| Path             | Package           | What it is                                                                     |
-| ---------------- | ----------------- | ------------------------------------------------------------------------------ |
-| `apps/mcp`       | `@zmcp/mcp`       | Today's Worker: the 20 MCP tools, JSON-RPC, routing, the deployment            |
-| `apps/auth`      | `@zmcp/auth`      | The authorization server: Google sign-in, OAuth discovery, DCR, tokens         |
-| `apps/dashboard` | `@zmcp/dashboard` | Scaffold only; the user-facing dashboard arrives with its first code           |
-| `apps/landing`   | `@zmcp/landing`   | The public landing page, built and deployed by `.github/workflows/landing.yml` |
-| `packages/core`  | `@zmcp/core`      | Request-time logic both Workers need: crypto, tenancy, reach, D1 migrations    |
+| Path                | Package           | What it is                                                                                  |
+| ------------------- | ----------------- | ------------------------------------------------------------------------------------------- |
+| `apps/mcp`          | `@zmcp/mcp`       | The hosted Worker: routing, the tenant gate, Connect, donations, the deployment             |
+| `apps/auth`         | `@zmcp/auth`      | The authorization server: Google sign-in, OAuth discovery, DCR, tokens                      |
+| `apps/dashboard`    | `@zmcp/dashboard` | Scaffold only; the user-facing dashboard arrives with its first code                        |
+| `apps/landing`      | `@zmcp/landing`   | The public landing page, built and deployed by `.github/workflows/landing.yml`              |
+| `packages/core`     | `@zmcp/core`      | Request-time logic both Workers need: crypto, tenancy, mail, D1 migrations                  |
+| `packages/mcp-core` | `@zmcp/mcp-core`  | The MCP core: protocol, the 20 tools, the Zotero client, reach, retention; no business code |
 
 `apps/render` and `apps/n8n` are the two apps that are neither bun workspaces nor Workers. `apps/render` is a Python service in a container that renders PDF pages to PNG, because Workers cannot run poppler; `apps/n8n` is the dedicated n8n stack that receives Ko-fi's webhook and emails the donor a claim notice through Gmail. Each carries its own [`AGENTS.md`](apps/render/AGENTS.md) like every other app, has no `package.json`, and is deployed to a host by hand rather than published from CI — see [`apps/render/README.md`](apps/render/README.md) and [`apps/n8n/README.md`](apps/n8n/README.md). `apps/n8n` adds `check:n8n` to `bun run check` for its workflow checks; `apps/render` is covered only by the map and link checks.
 

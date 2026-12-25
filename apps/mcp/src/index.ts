@@ -22,12 +22,13 @@ import {
   type OAuthResourceTokenValidation,
 } from '@cloudflare/workers-oauth-provider';
 import { boostNotice, FileLinksRepository, UNSUBSCRIBE_PATH, usageDay, usageNotice } from '@zmcp/core';
+import { handleMcpPost, methodNotAllowed, toolCatalog } from '@zmcp/mcp-core';
 import { purgeDueAccountDeletions } from './account-deletion';
 import { handleConnect } from './connect';
 import { sweepExpiredInvoices } from './donation-expiry';
 import { handleDonationWebhook } from './donations';
 import { handleEmailUnsubscribe } from './email-unsubscribe';
-import { FILE_LINK_ROUTE, handleFileLink } from './filelinks';
+import { FILE_LINK_ROUTE, fileLinkHost, handleFileLink } from './filelinks';
 import {
   handleKofiCode,
   handleKofiEmailClaim,
@@ -40,7 +41,6 @@ import {
   KOFI_EMAIL_SENT_ROUTE,
   KOFI_WEBHOOK_ROUTE,
 } from './kofi';
-import { handleMcpPost, methodNotAllowed } from './mcp';
 import { mailNotice } from './notice-mail';
 import { handlePolicyNotice, POLICY_NOTICE_ROUTE } from './notices';
 import {
@@ -55,7 +55,6 @@ import {
   tenancyMode,
   unauthorized,
 } from './principal';
-import { toolCatalog } from './tools';
 
 /**
  * Wrangler resolves a Durable Object `class_name` against the entry module's
@@ -207,7 +206,7 @@ async function dispatchTenantPost(
   env: Env,
   gate: Extract<GateOutcome, { ok: true }>,
 ): Promise<Response> {
-  const response = await respondWithLease(gate, () => handleMcpPost(request, env, gate.access));
+  const response = await respondWithLease(gate, () => handleMcpPost(request, env, gate.access, fileLinkHost(env)));
   return appendNotices(response, gate, env);
 }
 

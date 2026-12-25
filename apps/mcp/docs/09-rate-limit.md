@@ -34,7 +34,7 @@ second one.
 The charge is per tool call, not per HTTP request (issue #215), and it is priced
 in one statement (issue #226): a JSON-RPC batch dispatches every entry one after
 another, so a batch of three renders costs 60 read-equivalents and one draw of 60
-on the bucket, never one. A batch longer than `MAX_BATCH` (20, in `src/mcp.ts`)
+on the bucket, never one. A batch longer than `MAX_BATCH` (20, in `packages/mcp-core/src/mcp.ts`)
 is refused with `400` and `-32600` before any entry runs, and the gate does not
 charge it. The render slot stays one per request: a batch's entries run in
 sequence, so it holds the renderer once at a time.

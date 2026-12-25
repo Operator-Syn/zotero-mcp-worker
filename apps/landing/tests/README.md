@@ -4,7 +4,7 @@ Plain-node Vitest, not workerd: nothing here touches a binding, so the Workers r
 
 | File                    | What it pins                                                                                                                                                                                   |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tools.test.ts`         | The page's twenty tool names match `apps/mcp/src/tools.ts`, with twelve read and eight write                                                                                                   |
+| `tools.test.ts`         | The page's twenty tool names match `packages/mcp-core/src/tools.ts`, with twelve read and eight write                                                                                          |
 | `library.test.ts`       | Library selection follows the Worker's resolution order and refusal text                                                                                                                       |
 | `safety.test.ts`        | Permanent delete needs the exact key, trash and restore round-trip, the write switch stops writes                                                                                              |
 | `signin.test.tsx`       | The call to action is a link to the dashboard origin the Workers trust, says the service is open to anyone with a Google account and a Zotero key, and no email field or interest list remains |

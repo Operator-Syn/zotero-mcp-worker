@@ -15,7 +15,7 @@
  * to tell that anything was lost.
  */
 
-import { RETENTION_DAYS } from '../retention';
+import { RETENTION_DAYS } from '@zmcp/mcp-core';
 import {
   CARD_WIDTH_PX,
   desk,

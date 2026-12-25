@@ -62,7 +62,7 @@ bun run check     # typecheck, lint, tests, map, links
 bun run dev       # local MCP Worker on http://127.0.0.1:8787
 ```
 
-The repository is a bun workspace: `apps/mcp` (the MCP Worker), `apps/auth` (the OAuth server), `apps/dashboard` (the Connect page), `apps/landing` (the public page), `packages/core` (shared crypto, tenancy and the D1 schema), plus `apps/render` and `apps/n8n` on their own hosts.
+The repository is a bun workspace: `apps/mcp` (the MCP Worker), `apps/auth` (the OAuth server), `apps/dashboard` (the Connect page), `apps/landing` (the public page), `packages/core` (shared crypto, tenancy and the D1 schema), `packages/mcp-core` (the MCP protocol and tools, with no hosted business code), plus `apps/render` and `apps/n8n` on their own hosts.
 
 - [AGENTS.md](AGENTS.md): the rules every workspace follows
 - [apps/mcp/docs/19-tools.md](apps/mcp/docs/19-tools.md): the tool reference
@@ -78,6 +78,7 @@ apps/auth/       the OAuth 2.1 authorization server (Google sign-in)
 apps/dashboard/  the Connect page
 apps/landing/    the public page, privacy policy and terms
 packages/core/   shared crypto, tenancy, D1 schema
+packages/mcp-core/  MCP protocol, tools, Zotero client
 apps/render/     PDF page renderer (Python, own host)
 apps/n8n/        Ko-fi webhook to claim email (own host)
 ```

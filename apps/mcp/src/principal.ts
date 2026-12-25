@@ -42,11 +42,18 @@ import {
   type UsageKind,
   type UsageRefused,
 } from '@zmcp/core';
-import { MAX_BATCH } from './mcp';
+import {
+  changesZotero,
+  findTool,
+  MAX_BATCH,
+  RENDER_TOOL_NAME,
+  resolveWriteConcurrency,
+  tenantReach,
+  type ZoteroAccess,
+  ZoteroError,
+} from '@zmcp/mcp-core';
 import { acquireRender, concurrencyRefused, type RenderLease, releaseRender } from './rendergate';
 import { acquireHostSlot, type HostLease, releaseHostSlot } from './renderqueue';
-import { changesZotero, findTool, RENDER_TOOL_NAME } from './tools';
-import { resolveWriteConcurrency, tenantReach, type ZoteroAccess, ZoteroError } from './zotero';
 
 export type TenancyMode = 'off' | 'on';
 

@@ -1,8 +1,8 @@
 import { env } from 'cloudflare:test';
 import { AdmissionRepository, TenantsRepository } from '@zmcp/core';
+import { clearLibraryCache } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { clearLibraryCache } from '../src/zotero';
 import {
   db,
   resetSchema,

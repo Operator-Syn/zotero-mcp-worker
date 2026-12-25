@@ -14,6 +14,8 @@
  * the timeout is generous and bounded, and a 4xx is never retried.
  */
 
+import type { McpCoreEnv } from './env';
+
 /** Hard cap per call: every page costs a slot in the single-flight queue and an R2 object. */
 export const MAX_RENDER_PAGES = 5;
 /**
@@ -47,7 +49,7 @@ export interface RenderResult {
 }
 
 /** Both the URL and the secret are configuration; either missing is a deployment fault, not a caller's. */
-function rendererConfig(env: Env): { endpoint: string; token: string } {
+function rendererConfig(env: McpCoreEnv): { endpoint: string; token: string } {
   const url = String(env.RENDER_URL ?? '').trim();
   const token = String(env.RENDER_TOKEN ?? '').trim();
   if (url === '' || token === '') {
@@ -109,7 +111,7 @@ function isPositiveInt(value: unknown): value is number {
  * written anywhere; the caller owns storage.
  */
 export async function renderPdfPages(
-  env: Env,
+  env: McpCoreEnv,
   bytes: Uint8Array,
   pages: string,
   dpi: number,
@@ -118,7 +120,8 @@ export async function renderPdfPages(
   const { endpoint, token } = rendererConfig(env);
 
   const form = new FormData();
-  form.set('file', new Blob([bytes], { type: 'application/pdf' }), 'attachment.pdf');
+  // The cast is for the type only: Node's typings want a plain `ArrayBuffer`, the Workers runtime accepts any view.
+  form.set('file', new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }), 'attachment.pdf');
   form.set('pages', pages);
   form.set('dpi', String(dpi));
 

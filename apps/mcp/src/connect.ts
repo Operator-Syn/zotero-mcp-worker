@@ -54,10 +54,10 @@ import {
   utcDate,
   withDashboardCors,
 } from '@zmcp/core';
+import { deleteTenantCopies, tenantNamespace } from '@zmcp/mcp-core';
 import { revokeConnectedAccess } from './account-deletion';
 import { accessToken, createInvoice, PayPalError, readInvoice, recipientViewUrl, sendInvoice } from './paypal';
 import { admitIfNeeded, parseKeyring, sha256Hex } from './principal';
-import { deleteTenantCopies, tenantNamespace } from './retention';
 
 const ZOTERO_API = 'https://api.zotero.org';
 const ZOTERO_API_VERSION = '3';

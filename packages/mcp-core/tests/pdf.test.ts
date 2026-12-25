@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpCoreEnv } from '../src/env';
 import { MAX_INLINE_PDF_BYTES } from '../src/render';
 import { asText, findTool } from '../src/tools';
 import { clearLibraryCache, MAX_FILE_BYTES, type ZoteroAccess } from '../src/zotero';
@@ -29,7 +30,7 @@ function stubFetch(handler: (url: URL) => Response): void {
   calls = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       calls.push({ method: init?.method ?? 'GET', url });
       return handler(url);
@@ -57,7 +58,7 @@ function stubAttachment(file: () => Response, overrides: Record<string, unknown>
 
 const pdfResponse = () => new Response(PDF_BYTES, { headers: { 'content-type': 'application/pdf' } });
 
-const bucket = () => (env as unknown as Env).PDF_BUCKET;
+const bucket = () => (env as unknown as McpCoreEnv).PDF_BUCKET;
 
 function tool(name: string) {
   const found = findTool(name);
@@ -65,7 +66,7 @@ function tool(name: string) {
   return found;
 }
 
-const run = (args: Record<string, unknown>) => tool('zotero_download_pdf').run(env as unknown as Env, args);
+const run = (args: Record<string, unknown>) => tool('zotero_download_pdf').run(env as unknown as McpCoreEnv, args);
 
 /** Asserts rejection and returns the message. */
 async function rejection(promise: Promise<unknown>): Promise<string> {
@@ -322,7 +323,7 @@ describe('tenant object keys', () => {
   const downloadAs = async (tenantId: string) =>
     asText(
       await tool('zotero_download_pdf').run(
-        env as unknown as Env,
+        env as unknown as McpCoreEnv,
         { attachmentKey: ATTACHMENT, library: SHARED_GROUP },
         undefined,
         tenantAccess(tenantId),

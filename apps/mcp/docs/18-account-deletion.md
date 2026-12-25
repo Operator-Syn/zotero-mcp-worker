@@ -54,7 +54,7 @@ For each due account the order is intentional:
 
 1. Re-revoke grants and end sessions through `AUTH` (a later sign-in during the grace period may have created
    another session).
-2. Delete every R2 object under each tenant's prefix through `deleteTenantCopies` (`src/retention.ts`).
+2. Delete every R2 object under each tenant's prefix through `deleteTenantCopies` (`packages/mcp-core/src/retention.ts`).
 3. Run `AccountDeletionRepository.purge`, writing one `deleted-user-<random hex>` placeholder.
 4. Clear the pending KV marker (`AUTH.clearAccountPending`); a failure here is logged because the account and rows
    are already gone.

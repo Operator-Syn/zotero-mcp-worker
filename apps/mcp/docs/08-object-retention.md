@@ -4,14 +4,14 @@ The privacy policy states one claim about stored copies:
 
 > Copies of files are deleted 7 days after they were made, including after you disconnect.
 
-`RETENTION_DAYS` in `apps/mcp/src/retention.ts` is that promise stated once. Every other
+`RETENTION_DAYS` in `packages/mcp-core/src/retention.ts` is that promise stated once. Every other
 expiry derives from it. The code carries the claim in two places, and the bucket's lifecycle
 rule is the backstop behind both.
 
 ## The read path
 
 `zotero_download_pdf` and `zotero_pdf_pages` read their cached object before using it
-(`readCopy` in `src/retention.ts`). The object's R2 `uploaded` timestamp decides:
+(`readCopy` in `packages/mcp-core/src/retention.ts`). The object's R2 `uploaded` timestamp decides:
 
 - Inside the window, the stored copy is served; Zotero is not asked for the bytes again.
 - At or past `uploaded + RETENTION_MS`, the object is deleted and treated as absent, so the

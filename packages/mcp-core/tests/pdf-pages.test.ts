@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpCoreEnv } from '../src/env';
 import { MAX_INLINE_BYTES } from '../src/render';
 import { asText, findTool } from '../src/tools';
 import { clearLibraryCache, type ZoteroAccess } from '../src/zotero';
@@ -35,7 +36,7 @@ function stubUpstreams(render: (form: FormData | null) => Response, overrides: R
   calls = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       calls.push({ method: init?.method ?? 'GET', url, body: init?.body });
       if (url.hostname === 'pdf-render.example') {
@@ -68,7 +69,7 @@ function renderedResponse(pages: number[], pageCount = 16): Response {
   });
 }
 
-const bucket = () => (env as unknown as Env).PDF_BUCKET;
+const bucket = () => (env as unknown as McpCoreEnv).PDF_BUCKET;
 
 function tool(name: string) {
   const found = findTool(name);
@@ -76,7 +77,7 @@ function tool(name: string) {
   return found;
 }
 
-const run = (args: Record<string, unknown>) => tool('zotero_pdf_pages').run(env as unknown as Env, args);
+const run = (args: Record<string, unknown>) => tool('zotero_pdf_pages').run(env as unknown as McpCoreEnv, args);
 
 async function rejection(promise: Promise<unknown>): Promise<string> {
   try {
@@ -185,7 +186,7 @@ describe('zotero_pdf_pages', () => {
     calls = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
         calls.push({ method: init?.method ?? 'GET', url, body: init?.body });
         if (url.hostname === 'pdf-render.example') throw new TypeError('fetch failed: connection refused');
@@ -449,7 +450,7 @@ describe('zotero_pdf_pages page cache', () => {
     await seedPage(1);
     stubUpstreams(() => renderedResponse([2]));
     const fetchStub = globalThis.fetch;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       if (url.pathname.endsWith('/file')) return new Response('nope', { status: 500 });
       return fetchStub(input, init);
@@ -496,7 +497,7 @@ describe('tenant page keys', () => {
 
     const text = asText(
       await tool('zotero_pdf_pages').run(
-        env as unknown as Env,
+        env as unknown as McpCoreEnv,
         { attachmentKey: ATTACHMENT, pages: '1', library: SHARED_GROUP },
         undefined,
         tenantAccess(),

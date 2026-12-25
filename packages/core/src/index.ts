@@ -9,6 +9,8 @@
  * key's reachable set.
  */
 
+export type { ReachAccess, ReachGroup, ReachInput, ReachPermissions, ReachResult, ReachTarget } from '@zmcp/mcp-core';
+export { RETENTION_DAYS, RETENTION_MS, resolveReach } from '@zmcp/mcp-core';
 export * from './account-deletion';
 export * from './accounts';
 export * from './admissions';
@@ -24,6 +26,4 @@ export * from './kofi-donations';
 export * from './mail';
 export { longDate } from './mail-templates/policy-updated';
 export * from './notices';
-export * from './reach';
-export * from './retention';
 export * from './tenants';

@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpCoreEnv } from '../src/env';
 import {
   clearLibraryCache,
   createItems,
@@ -33,7 +34,7 @@ function stubFetch(handler: (call: Call, n: number) => Response): void {
   calls = [];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const call: Call = {
         method: init?.method ?? 'GET',
         url: new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url),
@@ -193,7 +194,7 @@ describe('mapLimit', () => {
 });
 
 describe('resolveWriteConcurrency', () => {
-  const withValue = (v?: string) => ({ ...env, ZOTERO_MAX_CONCURRENCY: v }) as unknown as Env;
+  const withValue = (v?: string) => ({ ...env, ZOTERO_MAX_CONCURRENCY: v }) as unknown as McpCoreEnv;
   it('defaults, clamps and tolerates garbage', () => {
     expect(resolveWriteConcurrency(withValue())).toBe(6);
     expect(resolveWriteConcurrency(withValue('nope'))).toBe(6);
@@ -377,7 +378,7 @@ describe('resolveLibrary', () => {
 
   it('falls back to the account library when no default is configured', async () => {
     stubAccount();
-    const bare = { ...env, ZOTERO_LIBRARY_TYPE: undefined, ZOTERO_LIBRARY_ID: undefined } as unknown as Env;
+    const bare = { ...env, ZOTERO_LIBRARY_TYPE: undefined, ZOTERO_LIBRARY_ID: undefined } as unknown as McpCoreEnv;
     expect(await resolveLibrary(bare)).toMatchObject({ type: 'user', id: '111' });
   });
 

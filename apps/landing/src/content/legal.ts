@@ -41,7 +41,7 @@ export const FILE_COPY_DAYS = 7;
  * lifecycle rule on the bucket, set in Cloudflare. While this is `false` the pages promise a deletion that does not
  * happen, so the deploy gate refuses. Set to `true` on 2026-12-20, when the rule `copies-expire-7-days` (expire objects
  * after 7 days, all prefixes) was added to `zotero-mcp-pdfs` and read back with `wrangler r2 bucket lifecycle list`. The
- * bucket holds only what `zotero_download_pdf` and `zotero_pdf_pages` write (`apps/mcp/src/tools.ts`). If the rule is
+ * bucket holds only what `zotero_download_pdf` and `zotero_pdf_pages` write (`packages/mcp-core/src/tools.ts`). If the rule is
  * ever removed, set this back to `false`.
  */
 export const FILE_EXPIRY_ENFORCED = true;

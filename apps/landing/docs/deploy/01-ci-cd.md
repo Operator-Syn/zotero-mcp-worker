@@ -4,11 +4,11 @@ The landing Worker is `eisora`, served from `eisora.syn-forge.com`. It is built 
 
 ## What runs, and when
 
-| Event                                                                                                                                    | Jobs              | Can it publish?                          |
-| ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ---------------------------------------- |
-| Pull request touching `apps/landing`, `apps/mcp/src/tools.ts` (the page's tool list is tested against it), the lockfile or shared config | `check`           | No. The job has no Cloudflare credential |
-| Push to `main` touching the same paths                                                                                                   | `check`, `deploy` | Yes, after `check` passes                |
-| Manual run (`workflow_dispatch`) from `main`                                                                                             | `check`, `deploy` | Yes. From any other branch, `check` only |
+| Event                                                                                                                                             | Jobs              | Can it publish?                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ---------------------------------------- |
+| Pull request touching `apps/landing`, `packages/mcp-core/src/tools.ts` (the page's tool list is tested against it), the lockfile or shared config | `check`           | No. The job has no Cloudflare credential |
+| Push to `main` touching the same paths                                                                                                            | `check`, `deploy` | Yes, after `check` passes                |
+| Manual run (`workflow_dispatch`) from `main`                                                                                                      | `check`, `deploy` | Yes. From any other branch, `check` only |
 
 `check` runs `bun run --cwd apps/landing check` (typecheck, lint, tests) and the build. The repository-wide map, link and conflict-marker checks (`bun run check:map`, `bun run check:links`, `bun run check:markers`) are not in CI, so they run only where someone runs the root `bun run check`: they scan the whole repository, and no repo-wide workflow exists yet. `deploy` runs `bun run --cwd apps/landing deploy`, which is `vite build && wrangler deploy`, then requests the live host until it answers and finds the product name in the page.
 

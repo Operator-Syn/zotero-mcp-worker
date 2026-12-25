@@ -44,7 +44,7 @@ per call, so this only matters to a direct client call.
 
 ## The 412 trap
 
-`apps/mcp/src/zotero.ts` treats a `412` on a versioned write as a stale version: it re-reads the object once
+`packages/mcp-core/src/zotero.ts` treats a `412` on a versioned write as a stale version: it re-reads the object once
 and re-applies the change. Doing that to a create is the duplicate the token exists to prevent. So the `412`
 is split by cause:
 

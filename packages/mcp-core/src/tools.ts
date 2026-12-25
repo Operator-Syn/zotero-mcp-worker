@@ -7,7 +7,7 @@
  * (the optional `library` argument) and passes it explicitly to each client call.
  */
 
-import { createFileLink, FILE_LINK_MINUTES } from './filelinks';
+import type { McpCoreEnv, McpHost, StoredObject } from './env';
 import {
   DEFAULT_RENDER_DPI,
   encodeBase64,
@@ -86,7 +86,13 @@ export interface ToolDefinition<A extends ToolAnnotations = ToolAnnotations> {
   description: string;
   annotations: A;
   inputSchema: Record<string, unknown>;
-  run(env: Env, args: Record<string, unknown>, signal?: AbortSignal, access?: ZoteroAccess): Promise<ToolResult>;
+  run(
+    env: McpCoreEnv,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    access?: ZoteroAccess,
+    host?: McpHost,
+  ): Promise<ToolResult>;
 }
 
 /**
@@ -311,7 +317,7 @@ function parseUpdates(args: Record<string, unknown>): ItemUpdate[] {
 // Write helpers: the kill switch, read-back verification and result text.
 // ---------------------------------------------------------------------------
 
-function assertWritesEnabled(env: Env): void {
+function assertWritesEnabled(env: McpCoreEnv): void {
   if (!writesEnabled(env)) {
     throw new Error(
       'Writes are disabled on this deployment (ZOTERO_WRITE_ENABLED=false). This tool made no request; use the read tools only.',
@@ -327,7 +333,7 @@ function assertWritesEnabled(env: Env): void {
  * needs.
  */
 async function resolveWriteTarget(
-  env: Env,
+  env: McpCoreEnv,
   credential: ZoteroAccess,
   args: Record<string, unknown>,
   signal?: AbortSignal,
@@ -457,7 +463,7 @@ function report(label: string, okLines: string[], failures: string[]): string {
   return text;
 }
 
-function styleArg(args: Record<string, unknown>, env: Env): string {
+function styleArg(args: Record<string, unknown>, env: McpCoreEnv): string {
   return optionalString(args, 'style') ?? env.DEFAULT_STYLE ?? DEFAULT_STYLE;
 }
 
@@ -1178,20 +1184,26 @@ function objectNamespace(credential: ZoteroAccess): string {
  * tenants only and a failure to make it is not a failure of the download (issue #90).
  */
 async function pdfResult(
-  env: Env,
   credential: ZoteroAccess,
   copy: { summary: string; uri: string; objectKey: string; filename: string; size: number },
   inline: boolean,
   bytes: Uint8Array | null,
+  host: McpHost | undefined,
 ): Promise<ToolResult> {
   const link =
-    credential.mode === 'tenant' ? await createFileLink(env, credential.tenantId, copy.objectKey, copy.filename) : null;
+    credential.mode === 'tenant' && host?.createDownloadLink !== undefined
+      ? await host.createDownloadLink({
+          tenantId: credential.tenantId,
+          objectKey: copy.objectKey,
+          filename: copy.filename,
+        })
+      : null;
   const limit = `${MAX_INLINE_PDF_BYTES / (1024 * 1024)} MB`;
 
   const notes: string[] = [];
   if (link !== null) {
     notes.push(
-      `Download link (the PDF itself, ${copy.size} bytes, no sign-in needed, valid ${FILE_LINK_MINUTES} minutes): ${link.url}`,
+      `Download link (the PDF itself, ${copy.size} bytes, no sign-in needed, valid ${link.validMinutes} minutes): ${link.url}`,
     );
   }
   if (!inline) {
@@ -1262,7 +1274,7 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
     required: ['attachmentKey'],
     additionalProperties: false,
   },
-  async run(env, args, signal, access) {
+  async run(env, args, signal, access, host) {
     const credential = access ?? singleTenantAccess(env);
     const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
     const attachmentKey = requireKey(args, 'attachmentKey');
@@ -1322,11 +1334,11 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
         "A copy inside its retention window is already in the server's R2 bucket, retrievable by that key; nothing in Zotero changed.",
       ].join('\n');
       const copy = { summary, uri: resourceUri, objectKey, filename, size: cached.size };
-      if (!inline || cached.size > MAX_INLINE_PDF_BYTES) return pdfResult(env, credential, copy, inline, null);
+      if (!inline || cached.size > MAX_INLINE_PDF_BYTES) return pdfResult(credential, copy, inline, null, host);
       // A racing delete between the read above and this one is a miss: fall through and fetch it again.
       const body = await env.PDF_BUCKET.get(objectKey);
       if (body !== null) {
-        return pdfResult(env, credential, copy, true, new Uint8Array(await body.arrayBuffer()));
+        return pdfResult(credential, copy, true, new Uint8Array(await body.arrayBuffer()), host);
       }
     }
 
@@ -1349,11 +1361,11 @@ const downloadPdf: ToolDefinition<CopyToolAnnotations> = {
       "This is a copy in the server's R2 bucket, retrievable by that key; nothing in Zotero changed.",
     ].join('\n');
     return pdfResult(
-      env,
       credential,
       { summary, uri: resourceUri, objectKey, filename, size: stored.size },
       inline,
       inline && stored.size <= MAX_INLINE_PDF_BYTES ? file.bytes : null,
+      host,
     );
   },
 };
@@ -1551,7 +1563,7 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
     const pageKeys = requestedPages.map((page) => `${prefix}/page-${page}.png`);
     const cached = await Promise.all(pageKeys.map((key) => readCopy(env.PDF_BUCKET, key)));
     // Index-aligned with pageKeys: the stored object when it can be served, else null.
-    const stored: Array<R2Object | null> = cached.map((object) =>
+    const stored: Array<StoredObject | null> = cached.map((object) =>
       object !== null &&
       object.customMetadata?.dpi === String(dpi) &&
       object.customMetadata.width !== undefined &&
@@ -1579,7 +1591,7 @@ const pdfPages: ToolDefinition<CopyToolAnnotations> = {
     }
 
     const missing = requestedPages.filter((_, index) => stored[index] === null);
-    const storedPages = stored.filter((object): object is R2Object => object !== null);
+    const storedPages = stored.filter((object): object is StoredObject => object !== null);
     const sentence = (count: number, noun: string) => `${count === 1 ? `1 ${noun}` : `${count} ${noun}s`}`;
     const footer =
       "These PNGs are copies in the server's R2 bucket, retrievable by those keys; nothing in Zotero changed.";
