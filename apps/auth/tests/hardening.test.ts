@@ -412,4 +412,58 @@ describe('authorization server hardening', () => {
     expect(await refreshed.json()).toMatchObject({ error: 'invalid_grant' });
     await expect(grantKeys()).resolves.toHaveLength(0);
   });
+
+  const refreshWith = (material: GrantMaterial, refreshToken: string): Promise<Response> =>
+    tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: material.clientId });
+
+  it('treats reuse of a rotated refresh token as grant compromise (issue #388)', async () => {
+    const material = await authorizeToCode();
+    const exchanged = await exchangeCode(material);
+    expect(exchanged.status).toBe(200);
+    const a = (await exchanged.json()) as { refresh_token: string };
+
+    const rotated = await refreshWith(material, a.refresh_token);
+    expect(rotated.status).toBe(200);
+    const b = (await rotated.json()) as { access_token: string; refresh_token: string };
+    await expect(worker.validateToken(MCP_RESOURCE, b.access_token)).resolves.not.toBeNull();
+
+    // The old token is no longer valid, and presenting it kills the whole grant.
+    const reused = await refreshWith(material, a.refresh_token);
+    expect(reused.status).toBe(400);
+    expect(await reused.json()).toMatchObject({ error: 'invalid_grant' });
+    await expect(grantKeys()).resolves.toHaveLength(0);
+
+    // The legitimate holder of the newest token is signed out too.
+    const newest = await refreshWith(material, b.refresh_token);
+    expect(newest.status).toBe(400);
+    expect(await newest.json()).toMatchObject({ error: 'invalid_grant' });
+    await expect(worker.validateToken(MCP_RESOURCE, b.access_token)).resolves.toBeNull();
+  });
+
+  it('refuses a stale token down the rotation chain, and revokes on replay of the previous one (issue #388)', async () => {
+    const material = await authorizeToCode();
+    const exchanged = await exchangeCode(material);
+    const a = (await exchanged.json()) as { refresh_token: string };
+
+    const toB = await refreshWith(material, a.refresh_token);
+    expect(toB.status).toBe(200);
+    const b = (await toB.json()) as { refresh_token: string };
+    const toC = await refreshWith(material, b.refresh_token);
+    expect(toC.status).toBe(200);
+    const c = (await toC.json()) as { access_token: string; refresh_token: string };
+
+    // A is two rotations old: the provider remembers only the previous token, so A is simply invalid.
+    const stale = await refreshWith(material, a.refresh_token);
+    expect(stale.status).toBe(400);
+    expect(await stale.json()).toMatchObject({ error: 'invalid_grant' });
+
+    // B is the previous token: replaying it is reuse and kills the grant, newest token included.
+    const replayed = await refreshWith(material, b.refresh_token);
+    expect(replayed.status).toBe(400);
+    expect(await replayed.json()).toMatchObject({ error: 'invalid_grant' });
+    await expect(grantKeys()).resolves.toHaveLength(0);
+
+    expect((await refreshWith(material, c.refresh_token)).status).toBe(400);
+    await expect(worker.validateToken(MCP_RESOURCE, c.access_token)).resolves.toBeNull();
+  });
 });
