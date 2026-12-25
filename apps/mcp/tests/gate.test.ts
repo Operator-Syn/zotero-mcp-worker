@@ -933,7 +933,7 @@ describe('a batched call is charged per key', () => {
     expect(upstream()).toHaveLength(1);
   });
 
-  it('charges a batch of annotation keys one per key', async () => {
+  it('charges a batch of annotation keys two per key', async () => {
     await seedTenant({ credential: 'plain' });
     const now = clockAtNoon();
     stubLibrary();
@@ -941,8 +941,8 @@ describe('a batched call is charged per key', () => {
     const response = await run(toolCall('zotero_get_annotations', { attachmentKeys: keys(7) }));
 
     expect(response.status).toBe(200);
-    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(7);
-    expect(await tokens()).toBe(RATE_BURST - 7);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(14);
+    expect(await tokens()).toBe(RATE_BURST - 14);
   });
 
   it('charges a repeated key once, and fetches it once', async () => {
@@ -1040,8 +1040,8 @@ describe('a batched call is charged per key', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(16);
-    expect(await tokens()).toBe(RATE_BURST - 16);
+    expect(await new TenantsRepository(db).getUsage(TENANT_A, now, 'read')).toBe(21);
+    expect(await tokens()).toBe(RATE_BURST - 21);
   });
 
   it('cannot reach past the bucket by stacking full batches in one request', async () => {

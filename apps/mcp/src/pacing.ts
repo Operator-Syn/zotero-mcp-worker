@@ -18,11 +18,15 @@ export function hostedPacingNote(): string {
   const tagged = toolReadUnits('zotero_search', { tag: 'x' });
   const flaggedLow = toolReadUnits('zotero_search', { hasNotes: true });
   const flaggedHigh = toolReadUnits('zotero_search', { hasNotes: true, hasAnnotations: true, tag: 'x' });
+  const item = toolReadUnits('zotero_get_item', { key: 'ABCD2345' });
+  const updated = toolReadUnits('zotero_update_item', { items: [{ key: 'ABCD2345', fields: { title: 'T' } }] });
   return (
-    `On the hosted service every read costs one unit of a ${RATE_BURST}-unit burst that refills ${RATE_REFILL_PER_SECOND} a ` +
-    `second (a donor boost ${boost}); a call that names several keys costs one unit per key, at most ${MAX_ITEM_KEYS} ` +
-    `keys per call, and a page render costs ${USAGE_RENDER_WEIGHT}. A plain search costs one unit, a tag search up to ` +
-    `${tagged}, and a hasNotes or hasAnnotations search ${flaggedLow} to ${flaggedHigh} depending on the filters, ` +
-    'charged in full up front.'
+    `On the hosted service every call costs one unit per Zotero request it can make, charged in full up front, out of ` +
+    `a ${RATE_BURST}-unit burst that refills ${RATE_REFILL_PER_SECOND} a second (a donor boost ${boost}). A call that ` +
+    `names several keys costs one unit per key (annotations cost ${toolReadUnits('zotero_get_annotations', { attachmentKey: 'ABCD2345' })} each, single or batched), at most ${MAX_ITEM_KEYS} ` +
+    `keys per call; a record with its children costs ${item}; a page render costs ${USAGE_RENDER_WEIGHT}; a plain search ` +
+    `costs one unit, a tag search up to ${tagged}, and a hasNotes or hasAnnotations search ${flaggedLow} to ${flaggedHigh} ` +
+    `depending on the filters; and a write costs its Zotero requests plus the read-back that verifies them (a one-item ` +
+    `update without a version costs ${updated}).`
   );
 }

@@ -211,7 +211,7 @@ function rateRefused(decision: RateRefused): Response {
   const message =
     decision.weight > decision.burst
       ? `This request needs ${decision.weight} read-equivalents of ${decision.kind} work and the whole burst limit is ` +
-        `${decision.burst}, so it can never fit in one request. Split it into smaller requests (batched calls cost one ` +
+        `${decision.burst}, so it can never fit in one request. Split it into smaller requests (batched calls are charged ` +
         'per key); this is a burst limit, not the daily cap.'
       : `Too many requests for ${decision.kind} work: ${decision.weight} read-equivalents are needed and ` +
         `about ${decision.tokens.toFixed(1)} are available. This is a burst limit that clears on its own, ` +
@@ -510,8 +510,9 @@ async function continueWithTenant(
   // dispatches its entries one after another and so holds the renderer once
   // at a time; the slot is concurrency, the charge is volume.
   //
-  // A read is priced by what it asks for, not by arriving once: a batched call is one read per key and a search that
-  // can fetch several pages is one per page it can fetch (`toolReadUnits`, the same parser the tool runs), decided here
+  // A call is priced by the Zotero requests it can make, not by arriving once: a batched call is one read per key, a
+  // search that can fetch several pages is one per page it can fetch, and a write is its Zotero writes plus the
+  // version reads and the read-back that verify them (`toolReadUnits`, the same parser the tool runs), decided here
   // from the request alone so batching cannot get more of Zotero than it paid for, on the bucket or on the cap.
   const kinds = requested.flatMap((call): UsageKind[] =>
     call.name === RENDER_TOOL_NAME

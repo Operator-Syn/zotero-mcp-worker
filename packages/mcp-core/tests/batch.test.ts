@@ -107,15 +107,44 @@ describe('parseKeyArguments', () => {
 });
 
 describe('toolReadUnits', () => {
-  it('prices an ordinary call at one', () => {
-    expect(toolReadUnits('zotero_get_item', { itemKey: 'ABCD2345' })).toBe(1);
+  it('prices a call that makes one request at one, and a name that is no tool at one', () => {
     expect(toolReadUnits('zotero_tags', {})).toBe(1);
+    expect(toolReadUnits('zotero_collections', {})).toBe(1);
+    expect(toolReadUnits('zotero_libraries', {})).toBe(1);
+    expect(toolReadUnits('zotero_get_note', { noteKey: 'ABCD2345' })).toBe(1);
     expect(toolReadUnits('zotero_unknown', { itemKeys: keys(25) })).toBe(1);
   });
 
-  it('prices a batched call at one per distinct key, for both batch tools', () => {
+  it('prices a single-item call at the requests it makes in the worst case', () => {
+    expect(toolReadUnits('zotero_get_item', { key: 'ABCD2345' })).toBe(3);
+    expect(toolReadUnits('zotero_get_item', { itemKey: 'ABCD2345' })).toBe(3);
+    expect(toolReadUnits('zotero_fulltext', { itemKey: 'ABCD2345' })).toBe(3);
+    expect(toolReadUnits('zotero_download_pdf', { attachmentKey: 'ABCD2345' })).toBe(2);
+    expect(toolReadUnits('zotero_pdf_pages', { attachmentKey: 'ABCD2345' })).toBe(2);
+  });
+
+  it('prices a single-item call whose key is missing at one: the refusal does no upstream work', () => {
+    for (const name of ['zotero_get_item', 'zotero_fulltext', 'zotero_download_pdf', 'zotero_pdf_pages']) {
+      expect(toolReadUnits(name, {}), name).toBe(1);
+      expect(toolReadUnits(name, { key: '   ' }), name).toBe(1);
+      expect(toolReadUnits(name, { key: 7 }), name).toBe(1);
+    }
+  });
+
+  it('prices a citation per key given, one request each, and refuses a bad list at one', () => {
+    expect(toolReadUnits('zotero_citation', { keys: keys(25) })).toBe(25);
+    expect(toolReadUnits('zotero_citation', { keys: ['ABCD2345'] })).toBe(1);
+    // The tool does not collapse repeats, so it fetches each entry and each is charged.
+    expect(toolReadUnits('zotero_citation', { keys: Array.from({ length: 25 }, () => 'ABCD2345') })).toBe(25);
+    for (const args of [{}, { keys: [] }, { keys: keys(26) }, { keys: 'ABCD2345' }, { keys: ['ABCD2345', ''] }]) {
+      expect(toolReadUnits('zotero_citation', args), JSON.stringify(args).slice(0, 30)).toBe(1);
+    }
+  });
+
+  it('prices a batched call per distinct key, two for annotations', () => {
     expect(toolReadUnits('zotero_list_children', { itemKeys: keys(25) })).toBe(25);
-    expect(toolReadUnits('zotero_get_annotations', { attachmentKeys: keys(7) })).toBe(7);
+    expect(toolReadUnits('zotero_get_annotations', { attachmentKeys: keys(7) })).toBe(14);
+    expect(toolReadUnits('zotero_get_annotations', { attachmentKey: 'ABCD2345' })).toBe(2);
     expect(toolReadUnits('zotero_list_children', { itemKey: 'ABCD2345' })).toBe(1);
   });
 
@@ -189,5 +218,113 @@ describe('toolReadUnits', () => {
       expect(toolReadUnits('zotero_search', { tag: '   ' })).toBe(1);
       expect(toolReadUnits('zotero_search', { tag: 7 })).toBe(1);
     });
+  });
+});
+
+/**
+ * Writes are priced like reads (issue #372): one unit per request the handler can make, worst case, from the
+ * arguments. An item write is one version read (unless the caller pinned the version) and one request per object, then
+ * one read-back for the whole batch; a create is one POST of at most fifty objects and the read-back.
+ */
+describe('toolReadUnits for writes', () => {
+  const fields = { title: 'T' };
+  const updates = (count: number, version?: number) =>
+    keys(count).map((key) => ({ key, fields, ...(version === undefined ? {} : { version }) }));
+
+  it('prices an item create at the POST and the read-back, however many objects (at most 50) it carries', () => {
+    expect(toolReadUnits('zotero_create_item', { items: [{ itemType: 'book' }] })).toBe(2);
+    expect(
+      toolReadUnits('zotero_create_item', { items: Array.from({ length: 50 }, () => ({ itemType: 'book' })) }),
+    ).toBe(2);
+  });
+
+  it('prices an item update at two per object plus the read-back, one per object when the version is pinned', () => {
+    expect(toolReadUnits('zotero_update_item', { items: updates(1) })).toBe(3);
+    expect(toolReadUnits('zotero_update_item', { items: updates(50) })).toBe(101);
+    expect(toolReadUnits('zotero_update_item', { items: updates(50, 4) })).toBe(51);
+    expect(toolReadUnits('zotero_update_item', { items: [...updates(2, 4), ...updates(3).slice(2)] })).toBe(
+      1 + 1 + 2 + 1,
+    );
+  });
+
+  it('prices trash, restore and delete at two per key plus the read-back', () => {
+    for (const name of ['zotero_trash_item', 'zotero_restore_item']) {
+      expect(toolReadUnits(name, { keys: keys(1) }), name).toBe(3);
+      expect(toolReadUnits(name, { keys: keys(50) }), name).toBe(101);
+    }
+    expect(toolReadUnits('zotero_delete_item', { keys: keys(50), confirm: keys(50).join(',') })).toBe(101);
+    expect(toolReadUnits('zotero_delete_item', { keys: ['ABCD2345'], confirm: 'ABCD2345' })).toBe(3);
+  });
+
+  it('prices the collection writes at their requests: create 2, update 3, delete 3', () => {
+    expect(toolReadUnits('zotero_create_collection', { name: 'Reading' })).toBe(2);
+    expect(toolReadUnits('zotero_create_collection', { name: 'Reading', parentCollection: 'ABCD2345' })).toBe(2);
+    expect(toolReadUnits('zotero_update_collection', { key: 'ABCD2345', name: 'N' })).toBe(3);
+    expect(toolReadUnits('zotero_update_collection', { key: 'ABCD2345', parentCollection: 'EFGH6789' })).toBe(3);
+    expect(toolReadUnits('zotero_delete_collection', { key: 'ABCD2345', confirm: 'ABCD2345' })).toBe(3);
+  });
+
+  it('prices a write the tool refuses before any request at one', () => {
+    const refused: [string, Record<string, unknown>][] = [
+      ['zotero_create_item', {}],
+      ['zotero_create_item', { items: [] }],
+      ['zotero_create_item', { items: Array.from({ length: 51 }, () => ({ itemType: 'book' })) }],
+      ['zotero_create_item', { items: [{ title: 'no itemType' }] }],
+      ['zotero_create_item', { items: [7] }],
+      ['zotero_update_item', { items: updates(51) }],
+      ['zotero_update_item', { items: [{ key: 'ABCD2345', fields: {} }] }],
+      ['zotero_update_item', { items: [{ key: 'ABCD2345', fields, version: -1 }] }],
+      ['zotero_update_item', { items: [...updates(1), ...updates(1)] }],
+      ['zotero_trash_item', { keys: keys(51) }],
+      ['zotero_trash_item', { keys: ['ABCD2345', 'ABCD2345'] }],
+      ['zotero_restore_item', { keys: [] }],
+      ['zotero_restore_item', { keys: ['ABCD2345', ''] }],
+      ['zotero_delete_item', { keys: ['ABCD2345'] }],
+      ['zotero_delete_item', { keys: ['ABCD2345'], confirm: 'WRONG' }],
+      ['zotero_create_collection', {}],
+      ['zotero_create_collection', { name: '  ' }],
+      ['zotero_create_collection', { name: 'C', parentCollection: 7 }],
+      ['zotero_update_collection', { key: 'ABCD2345' }],
+      ['zotero_update_collection', { name: 'N' }],
+      ['zotero_delete_collection', { key: 'ABCD2345', confirm: 'EFGH6789' }],
+      ['zotero_delete_collection', { confirm: 'ABCD2345' }],
+    ];
+    for (const [name, args] of refused)
+      expect(toolReadUnits(name, args), `${name} ${JSON.stringify(args).slice(0, 40)}`).toBe(1);
+  });
+
+  it('never prices a write above its bound, whatever shape the argument has', () => {
+    const hostile = [
+      Array.from({ length: 1_000_000 }, () => 'ABCD2345'),
+      'x'.repeat(100_000),
+      { length: 1_000_000_000 },
+      { 0: 'a' },
+      7,
+      null,
+      true,
+    ];
+    for (const value of hostile) {
+      for (const args of [
+        { items: value },
+        { keys: value },
+        { keys: value, confirm: 'x' },
+        { name: value },
+        { key: value },
+      ]) {
+        for (const name of [
+          'zotero_create_item',
+          'zotero_update_item',
+          'zotero_trash_item',
+          'zotero_restore_item',
+          'zotero_delete_item',
+          'zotero_create_collection',
+          'zotero_update_collection',
+          'zotero_delete_collection',
+          'zotero_citation',
+        ]) {
+          expect(toolReadUnits(name, args), name).toBeLessThanOrEqual(101);
+        }
+      }
+    }
   });
 });

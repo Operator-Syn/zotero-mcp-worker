@@ -88,26 +88,34 @@ Both numbers are arguments to `consumeRate`, and the `usage_rate` table is one
 row per tenant regardless of them — so a tier or a route-specific limit is a
 caller's decision later, not a migration.
 
-## A batched call is charged per key (issue #363)
+## A call is charged by the Zotero requests it can make (issues #363, #372)
 
-`zotero_list_children` and `zotero_get_annotations` take up to 25 keys, and `zotero_search` can fetch several upstream pages when a tag, `hasNotes` or `hasAnnotations` is set. A request that spends several Zotero calls cannot cost one, or batching would be a way round the limit, so the gate prices each `tools/call` from its arguments with `toolReadUnits` (`@zmcp/mcp-core`, `src/batch.ts`) **before anything upstream**, and charges that many read units on the bucket and on the daily cap together:
+Every tool is priced by the upstream Zotero requests its worst case makes, decided from the arguments **before anything upstream**: the gate prices each `tools/call` with `toolReadUnits` (`@zmcp/mcp-core`, `src/batch.ts`) and charges that many read units on the bucket and on the daily cap together. A request that spends several Zotero calls cannot cost one, or batching would be a way round the limit, and a record that costs three cannot cost one, or the detail tools would be the cheap way to walk a library.
 
-| Call                                                       | Read units                                  |
-| ---------------------------------------------------------- | ------------------------------------------- |
-| any other read                                             | 1                                           |
-| `zotero_list_children` / `zotero_get_annotations`, one key | 1                                           |
-| the same with a list                                       | one per distinct key, at most 25            |
-| `zotero_search` with a `tag`                               | 3 (the search and up to two parent lookups) |
-| `zotero_search` with `hasNotes: true`                      | 9                                           |
-| with `hasAnnotations: true`                                | 13                                          |
-| with both                                                  | 18                                          |
-| with a tag as well                                         | 4 pages × 3 calls + the scans, up to 26     |
+| Call                                                                       | Read units                                                   |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `zotero_collections`, `zotero_tags`, `zotero_get_note`, `zotero_libraries` | 1                                                            |
+| `zotero_list_children`, per distinct key                                   | 1, at most 25 keys                                           |
+| `zotero_get_annotations`, per distinct key                                 | 2 (the item and its children), at most 25                    |
+| `zotero_get_item`, `zotero_fulltext`                                       | 3 (record, children, collections or full text)               |
+| `zotero_citation`, per key given                                           | 1 each, at most 25                                           |
+| `zotero_download_pdf`, `zotero_pdf_pages`                                  | 2 Zotero requests (the render weight is charged beside them) |
+| `zotero_search` with a `tag`                                               | 3 (the search and up to two parent lookups)                  |
+| `zotero_search` with `hasNotes: true`                                      | 9                                                            |
+| with `hasAnnotations: true`                                                | 13                                                           |
+| with both                                                                  | 18                                                           |
+| with a tag as well                                                         | 4 pages × 3 calls + the scans, up to 26                      |
+| `zotero_create_item`, `zotero_create_collection`                           | 2 (one write, one read-back)                                 |
+| `zotero_update_item`, per item                                             | 1, plus 1 when no `version` was supplied, plus 1 read-back   |
+| `zotero_trash_item`, `zotero_restore_item`, per key                        | 2, plus 1 read-back                                          |
+| `zotero_delete_item`, per key                                              | 2, plus 1 read-back                                          |
+| `zotero_update_collection`, `zotero_delete_collection`                     | 3 (version, write, read-back)                                |
 
-The numbers are the upstream calls the call can make, worst case, from the same constants the tool is bounded by, and a test holds the tool under them. The price is the ceiling and is never refunded: a cheaper answer when the library turns out small would be a price a caller could farm. The tool and the gate read the keys through the same parser, so they cannot disagree. A malformed argument (an over-long list, a non-string entry, both key forms at once, a flag that is not `true` or `false`) is refused by the tool before any request and is charged one, because a refusal does no upstream work. A repeated key is charged and fetched once. The sum over a JSON-RPC batch is one draw on the bucket, so a request whose keys add up to more than the bucket (360, or 720 boosted) can never fit; the refusal says to split it instead of to retry. The render weight is unchanged.
+The numbers are the upstream calls the call can make, worst case, from the same constants and validators the tool is bounded by, and `tests/pricing.test.ts` drives every tool at its worst case against a fake Zotero, counts the real requests and fails the moment a handler makes more than its price. The price is the ceiling and is never refunded: a cheaper answer when the library turns out small would be a price a caller could farm. The tool and the gate read the arguments through the same parser, so they cannot disagree. A malformed argument (an over-long list, a non-string entry, both key forms at once, a flag that is not `true` or `false`, a `confirm` that does not match) is refused by the tool before any request and is charged one, because a refusal does no upstream work. A repeated key is charged and fetched once. Library resolution costs nothing (a tenant's reach is local) and retries — the read client's 429 retry and the write client's one 412 retry — are not charged. The sum over a JSON-RPC batch is one draw on the bucket, so a request whose units add up to more than the bucket (360, or 720 boosted) can never fit; the refusal says to split it instead of to retry. The render weight is unchanged.
 
 ## What clients are told
 
-The burst, the refill, the boost, the per-key charge and what a search can cost are said to clients in one sentence, `hostedPacingNote()` in `src/pacing.ts`, built from the constants and `toolReadUnits` that enforce them. The MCP core has no copy of it: `dispatchTenantPost` hands it to `handleMcpPost` as `McpHost.pacingNote` for both tenant credentials, and the core appends it to `zotero_search`, `zotero_list_children` and `zotero_get_annotations` in `tools/list` and to the instructions in `server/discover` and `initialize`. The deployment credential is not metered, passes no host, and reads nothing about pacing; neither does any self-hosted server.
+The burst, the refill, the boost, the per-call charges and what a search or a write can cost are said to clients in one sentence, `hostedPacingNote()` in `src/pacing.ts`, built from the constants and `toolReadUnits` that enforce them. The MCP core has no copy of it: `dispatchTenantPost` hands it to `handleMcpPost` as `McpHost.pacingNote` for both tenant credentials, and the core appends it to `zotero_search`, `zotero_list_children` and `zotero_get_annotations` in `tools/list` and to the instructions in `server/discover` and `initialize`. The deployment credential is not metered, passes no host, and reads nothing about pacing; neither does any self-hosted server.
 
 ## The refusal
 
