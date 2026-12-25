@@ -31,6 +31,7 @@ import migration0025 from '../../../../packages/core/migrations/0025_donation_co
 import migration0026 from '../../../../packages/core/migrations/0026_kofi_claim_email_state.sql?raw';
 import migration0027 from '../../../../packages/core/migrations/0027_email_consent.sql?raw';
 import migration0028 from '../../../../packages/core/migrations/0028_account_deletion.sql?raw';
+import migration0029 from '../../../../packages/core/migrations/0029_account_deletion_purge_claim.sql?raw';
 import worker from '../../src/index';
 
 /**
@@ -202,6 +203,7 @@ export async function resetSchema(): Promise<void> {
     ...statements(migration0026),
     ...statements(migration0027),
     ...statements(migration0028),
+    ...statements(migration0029),
   ];
   await db().batch(schema.map((sql) => db().prepare(sql)));
 }
