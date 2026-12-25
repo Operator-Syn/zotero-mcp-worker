@@ -23,7 +23,11 @@ The default is `MCP_AUTH_MODE=bearer`: the token is the only credential and none
 - **`OAUTH_ALLOWED_EMAILS`** is required: the Google accounts that may sign in, as exact addresses separated by commas, semicolons or spaces, lower-cased and de-duplicated, at most 50. A wildcard, a bare domain or a display name is refused rather than guessed at. **An empty or missing list is a refusal to start, never "everyone".** The match is on the verified email Google reports; the first sign-in of an address pins Google's account id for it.
 - **`OAUTH_REDIRECT_HOSTS`** is optional: more `https` host names a connector may be sent back to, as plain names such as `app.example.com`. `claude.ai` and `chatgpt.com` are always allowed, and an app on the same computer (a loopback address) always is. Add a host only if you recognise it: it receives the sign-in code.
 - **`OAUTH_STATE_DIR`** is optional and defaults to `<STORE_DIR>/oauth`: where registered apps, hashes of tokens and the pinned account ids are kept, in a directory only the server's user can read. Keep it on a volume, or every restart signs every connector out. It never holds the Zotero key.
+## Port, store and image tag
 
+- **`PORT`** is the port the server listens on (`8765` when unset); the distribution compose file publishes it on `127.0.0.1` and uses it on both sides of the port mapping.
+- **`STORE_DIR`** is the directory where PDF copies live (`./data` when unset); the image sets `/data` and the compose file mounts a named volume there.
+- **`IMAGE_TAG`** is the distribution compose file's image version selector (the Git release tag, such as `v0.1.0`); the server never reads it. The Release's `compose.yaml` and `.env.example` pin it to the Release's tag.
 ## Bind address
 
 Run directly, the server listens on `127.0.0.1`, which the MCP spec asks of a local server. A container needs `BIND_ADDRESS=0.0.0.0` to be reachable through a published port, and then `ALLOWED_HOSTS` for any name other than localhost that callers use. The server never opens a port wider than loopback on its own.

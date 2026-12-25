@@ -2,7 +2,11 @@
 
 A single-user MCP server for your Zotero library that runs on [Bun](https://bun.sh) with **no Cloudflare account, service or runtime**. It serves the same endpoint and the same twenty tools as the hosted service, because both call one implementation: [`@zmcp/mcp-core`](../../packages/mcp-core/README.md). There are no accounts, no database, no donations, no mail and no quotas here; one bearer token (or, if you turn it on, a Google sign-in with an allow-list) guards one Zotero key.
 
+<<<<<<< HEAD
 Images and a compose file are issue #357. Google sign-in for the web connectors in claude.ai and ChatGPT (#358) is built in and off by default. This package is the server they run.
+=======
+Published images, the compose file and the pull-and-compose setup are in [docs/deployment/01-docker.md](docs/deployment/01-docker.md). Google sign-in for web connectors such as claude.ai is issue #358. This package is the server both of them run.
+>>>>>>> origin/main
 
 ## Start it
 
@@ -74,9 +78,14 @@ OAUTH_ALLOWED_EMAILS=you@example.com         # required: exactly who may sign in
 ## Read next
 
 - [AGENTS.md](AGENTS.md) — what this workspace enforces
+<<<<<<< HEAD
 - [docs/security/01-request-path.md](docs/security/01-request-path.md) — token, `Host`/`Origin`, body cap, the `Authenticator` seam
 - [docs/security/02-oauth.md](docs/security/02-oauth.md) — Google sign-in: the modes, the library and why it needs no Cloudflare, what is enforced, what was verified
 - [docs/sign-in/01-connect-claude-and-chatgpt.md](docs/sign-in/01-connect-claude-and-chatgpt.md) — the guide: Google client, https, Claude and ChatGPT, troubleshooting
+=======
+- [docs/deployment/01-docker.md](docs/deployment/01-docker.md) — the published images, compose file and assistant setup
+- [docs/security/01-request-path.md](docs/security/01-request-path.md) — token, `Host`/`Origin`, body cap, the seam for #358
+>>>>>>> origin/main
 - [docs/storage/01-object-store.md](docs/storage/01-object-store.md) — PDF copies on a directory, and retention
 - [docs/rendering/01-renderer.md](docs/rendering/01-renderer.md) — page rendering, and whether https is required
 
