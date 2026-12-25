@@ -173,6 +173,18 @@ describe('toolReadUnits', () => {
       }
     });
 
+    it('prices a negated tag as a plain search, since it never resolves to a parent', () => {
+      for (const tag of ['-foo', 'foo || -bar', ' -foo']) {
+        expect(toolReadUnits('zotero_search', { tag }), tag).toBe(1);
+      }
+      expect(toolReadUnits('zotero_search', { tag: '-foo', hasNotes: true })).toBe(FLAG_SEARCH_PAGES + NOTE_SCAN_PAGES);
+    });
+
+    it('prices an escaped leading hyphen and an OR of positive tags as the resolving search', () => {
+      expect(toolReadUnits('zotero_search', { tag: '\\-foo' })).toBe(1 + TAG_RESOLVE_CALLS);
+      expect(toolReadUnits('zotero_search', { tag: 'a || b' })).toBe(1 + TAG_RESOLVE_CALLS);
+    });
+
     it('treats a blank tag as no tag, as the tool does', () => {
       expect(toolReadUnits('zotero_search', { tag: '   ' })).toBe(1);
       expect(toolReadUnits('zotero_search', { tag: 7 })).toBe(1);
