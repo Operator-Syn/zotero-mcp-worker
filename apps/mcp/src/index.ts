@@ -105,11 +105,13 @@ function notFound(): Response {
 /**
  * A render request holds two reservations through dispatch, because the
  * renderer call happens inside `handleMcpPost`: the global host slot taken
- * second, and the per-tenant admission slot taken first. Both releases belong
- * in a `finally` so a thrown tool still returns them, in reverse order. Each
- * release is guarded on its own: one failure must not skip the other, it is
- * logged, and the alarm reclaims after the TTL; a completed render must not
- * become a 500.
+ * second, and the per-tenant admission slot taken first. `gate.renew` travels
+ * as the host's `renewLease` hook, which `handleMcpPost` calls before each tool
+ * entry and which fails the remaining batch closed rather than dispatching
+ * them if a lease was lost; both releases belong in a `finally` so a thrown
+ * tool still returns them, in reverse order. Each release is guarded on its
+ * own: one failure must not skip the other, it is logged, and the alarm
+ * reclaims after the TTL; a completed render must not become a 500.
  */
 async function respondWithLease(
   gate: Extract<GateOutcome, { ok: true }>,
@@ -208,8 +210,13 @@ async function dispatchTenantPost(
   gate: Extract<GateOutcome, { ok: true }>,
 ): Promise<Response> {
   // The host carries the hosted pacing sentence as well as the link maker: only a metered caller has limits to be
-  // told, so the deployment credential's `handleMcpPost` below passes no host and shows none.
-  const host = { ...fileLinkHost(env), pacingNote: hostedPacingNote() };
+  // told, so the deployment credential's `handleMcpPost` below passes no host and shows none. A render request's
+  // admission renewal is a host hook, never a positional argument to the core.
+  const host = {
+    ...fileLinkHost(env),
+    pacingNote: hostedPacingNote(),
+    ...(gate.renew === undefined ? {} : { renewLease: gate.renew }),
+  };
   const response = await respondWithLease(gate, () => handleMcpPost(request, env, gate.access, host));
   return appendNotices(response, gate, env);
 }

@@ -16,7 +16,9 @@
  *     critical section, so two isolates cannot both observe three slots.
  *   - The alarm reclaims a slot with no release older than the longest
  *     plausible render. A Worker killed mid-render must not hold a tenant at
- *     four forever; it is the last resort, not the normal path.
+ *     four forever; it is the last resort, not the normal path. A live batch
+ *     renews its slot before each entry, so one lease never stays unrenewed
+ *     past a single render's bound while later entries still run.
  */
 
 /** `blockConcurrencyWhile` is the documented primitive for this read-modify-write. */
@@ -112,6 +114,16 @@ export async function releaseRender(env: Env, tenantId: string, lease: RenderLea
   await env.RENDER_GATE.get(env.RENDER_GATE.idFromName(tenantId)).release(lease.id);
 }
 
+/**
+ * Refresh a live slot's acquired-at instant, so a long batch of sequential
+ * renders keeps its admission past the TTL. A lease already past the TTL is
+ * not revived: it has been reclaimed, and reviving it would let two live
+ * renders share a count the ceiling exists to bound.
+ */
+export async function renewRender(env: Env, tenantId: string, lease: RenderLease): Promise<boolean> {
+  return env.RENDER_GATE.get(env.RENDER_GATE.idFromName(tenantId)).renew(lease.id);
+}
+
 export class RenderGate extends DurableObject<Env> {
   /** `blockConcurrencyWhile` makes the read-modify-write below one critical section. */
   async acquire(): Promise<RenderLease | null> {
@@ -140,6 +152,22 @@ export class RenderGate extends DurableObject<Env> {
       const remaining = { ...stored };
       delete remaining[id];
       await this.persist(remaining);
+    });
+  }
+
+  /** Keep a live slot counted for another TTL; `false` means it was already reclaimable. */
+  async renew(id: string): Promise<boolean> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      const stored = (await this.ctx.storage.get<SlotMap>(SLOTS_KEY)) ?? {};
+      const live = liveOnly(stored, now);
+      if (live[id] === undefined) {
+        if (!sameSlots(live, stored)) await this.persist(live);
+        return false;
+      }
+      live[id] = now;
+      await this.persist(live);
+      return true;
     });
   }
 

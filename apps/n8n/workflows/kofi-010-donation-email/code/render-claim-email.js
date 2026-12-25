@@ -24,7 +24,15 @@ const input = $input.first().json;
 const delivery = input.delivery ?? {};
 const code = typeof input.code === 'string' && input.code.length > 0 ? input.code : null;
 const dashboardUrl = typeof $env.KOFI_010_DASHBOARD_URL === 'string' ? $env.KOFI_010_DASHBOARD_URL : '';
-const amount = Number(delivery.amount).toFixed(2);
+// The recipient and amount come from the Worker's stored kofi_donations row via the granted claim
+// (issue #391), never from the replayed delivery object. Missing stored values fail closed here.
+const recipient = typeof input.recipient === 'string' && input.recipient !== '' ? input.recipient : null;
+const storedAmount = typeof input.amount === 'string' && input.amount !== '' ? input.amount : null;
+const amountValue = storedAmount === null ? Number.NaN : Number(storedAmount);
+if (recipient === null || !Number.isFinite(amountValue)) {
+  throw new Error('claim email requires the stored recipient and amount');
+}
+const amount = amountValue.toFixed(2);
 
 const emailSubject = 'Your Ko-fi donation to Eisora';
 
