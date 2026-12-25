@@ -18,7 +18,8 @@ interface DonateFabProps {
  *   because those are reasons to withhold a picture and none of them is a reason to withhold a way to donate.
  * - The panel is a non-modal dialog: it is always in the document (so `aria-controls` points at something) and `hidden`
  *   until the button is pressed, which keeps a half-typed amount across a close. Opening moves focus into it; the button,
- *   Escape and a click outside close it and put focus back on the button. Nothing here animates.
+ *   Escape and a click outside close it and put focus back on the button. The panel
+ *   arrives with `--animate-sheet` (`.donate-panel` in app.css) and leaves at once, because it is `hidden` when shut.
  */
 export function DonateFab({ api }: DonateFabProps) {
   const [open, setOpen] = useState(false);

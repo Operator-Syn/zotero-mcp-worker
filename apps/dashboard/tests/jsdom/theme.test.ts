@@ -93,6 +93,35 @@ describe('the palette, the type and the easing', () => {
   });
 });
 
+describe('what the dashboard owes DESIGN.md', () => {
+  const rule = (selector: string) => {
+    const start = css.indexOf(`\n  ${selector} {`);
+    expect(start, selector).toBeGreaterThan(-1);
+    return css.slice(start, css.indexOf('\n  }', start));
+  };
+
+  it('makes the small pen button at least 44px tall', () => {
+    expect(rule('.pen-button-small')).toContain('min-height: 2.75rem');
+  });
+
+  it('sets the donation note and its badge in palette colours only', () => {
+    for (const selector of ['.thanks', '.thanks-kicker', '.drawer-badge']) {
+      const colours = rule(selector).match(/rgb\([^)]*\)/g) ?? [];
+      // The highlighter behind the badge is the marker token at 55%.
+      expect(
+        colours.filter((colour) => colour !== 'rgb(255 229 102 / 0.55)'),
+        selector,
+      ).toEqual([]);
+    }
+    expect(rule('.thanks-kicker')).toContain('color: var(--color-ink-soft)');
+  });
+
+  it('puts the donation panel under the same lamp as every sheet', () => {
+    expect(rule('.sheet')).toContain('box-shadow: var(--sheet-shadow)');
+    expect(rule('.donate-panel')).toContain('box-shadow: var(--sheet-shadow)');
+  });
+});
+
 describe('the motion scale', () => {
   it('is no slower than 560ms, and the entrance animations are no longer than half a second', () => {
     const own = tokens(css);

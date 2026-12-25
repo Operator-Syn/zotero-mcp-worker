@@ -163,8 +163,8 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
           locked while a PayPal invoice is being made, so the press in flight cannot be orphaned by a switch. */}
       <fieldset className="mt-4 max-w-xl border-0 p-0" disabled={phase === 'starting'}>
         <legend className="font-pen text-[1.6rem] leading-none text-blue-pen">Give with</legend>
-        <div className="mt-2 flex gap-6">
-          <label htmlFor="donate-method-paypal" className="flex items-center gap-2 text-[1.05rem] text-ink">
+        <div className="mt-1 flex gap-6">
+          <label htmlFor="donate-method-paypal" className="flex min-h-11 items-center gap-2 text-[1.05rem] text-ink">
             <input
               id="donate-method-paypal"
               type="radio"
@@ -176,7 +176,7 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
             />
             PayPal
           </label>
-          <label htmlFor="donate-method-kofi" className="flex items-center gap-2 text-[1.05rem] text-ink">
+          <label htmlFor="donate-method-kofi" className="flex min-h-11 items-center gap-2 text-[1.05rem] text-ink">
             <input
               id="donate-method-kofi"
               type="radio"
@@ -190,7 +190,7 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
           </label>
         </div>
       </fieldset>
-      {method === null && <p className="mt-3 max-w-xl text-[1.05rem] text-ink">Choose one of the two ways to give.</p>}
+      {method === null && <p className="mt-1 max-w-xl text-[1.05rem] text-ink">Choose one of the two ways to give.</p>}
       {/* Hidden rather than unmounted under Ko-fi, so an amount already typed survives a switch back. The amount belongs
           to PayPal alone: Ko-fi's own page decides what is given. */}
       <form onSubmit={(event) => void start(event)} hidden={method !== 'paypal'} className="mt-4 max-w-xl">
@@ -248,7 +248,7 @@ export function DonateControl({ api, topRule = true }: DonateControlProps) {
             href={KOFI_PAGE_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="pen-button pen-button-small mt-4 inline-block no-underline"
+            className="pen-button pen-button-small mt-4 no-underline"
           >
             Open Ko-fi
           </a>

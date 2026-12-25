@@ -80,7 +80,6 @@ export function Cabinet() {
           return;
         }
         const cabinet = started;
-        if (import.meta.env.DEV) (window as unknown as { __cab?: unknown }).__cab = cabinet; // TEMP probe, removed before commit
         handle = started;
 
         const drawers = DRAWER_IDS.map(drawerFor);

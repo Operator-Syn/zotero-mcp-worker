@@ -47,6 +47,8 @@ interface PaymentsPageProps {
 }
 
 const LINK = 'underline decoration-blue-pen decoration-2 underline-offset-4';
+/** A link that stands on a line of its own is a target, not a word in a sentence, so it is 44px tall. */
+const LONE_LINK = `inline-flex min-h-11 items-center ${LINK}`;
 
 /** How often the statement is asked for again, only while a payment is still waiting at PayPal. */
 const POLL_MS = 5000;
@@ -215,7 +217,7 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
     <div className="flex min-h-dvh flex-col">
       {/* The statement names the account for the same reason the connect page does. */}
       <Masthead email={view.phase === 'listed' ? view.email : null} />
-      <main className="mx-auto w-full max-w-[44rem] flex-1 px-5 py-14 lg:py-20">
+      <main id="main" className="mx-auto w-full max-w-[44rem] flex-1 px-5 py-14 lg:py-20">
         <Sheet className="[--tilt:0.4deg] px-6 pb-10 pt-10 sm:px-10" tape={['top-right']}>
           <div key={view.phase} className="animate-rise" aria-busy={view.phase === 'checking'}>
             <h1 className="font-serif text-[clamp(1.9rem,4.4vw,2.9rem)] font-bold leading-[1.05] tracking-tight">
@@ -250,8 +252,8 @@ function StatementPage({ api, signInHref, client }: PaymentsPageProps & { readon
             )}
           </div>
         </Sheet>
-        <p className="mt-6 text-[1rem]">
-          <a href="/" className={LINK}>
+        <p className="mt-3 text-[1rem]">
+          <a href="/" className={LONE_LINK}>
             Back to Connect
           </a>
         </p>
@@ -291,14 +293,14 @@ function Statement({
           const instant = statementInstant(payment);
           return (
             <li key={payment.rail === 'PayPal' ? payment.invoiceId : `code-${index}-${instant}`} className="py-4">
-              <p className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+              <p className="flex items-baseline justify-between gap-x-4">
                 <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <time className="text-[1.05rem] font-bold" dateTime={paymentDate(instant)}>
                     {paymentDateLabel(instant)}
                   </time>
                   <span className="text-[0.9rem] text-ink-soft">{payment.rail === 'PayPal' ? 'PayPal' : 'Code'}</span>
                 </span>
-                <span className="text-[1.05rem]">
+                <span className="shrink-0 text-[1.05rem]">
                   {chargedAmount(payment.amount)} {payment.currency}
                 </span>
               </p>
@@ -307,8 +309,8 @@ function Statement({
                 <span>{plural(payment.days, 'day')}</span>
               </p>
               {payment.rail === 'PayPal' && hasReceipt(payment.status) && (
-                <p className="mt-1 text-[0.95rem]">
-                  <a href={receiptPath(payment.invoiceId)} className={LINK}>
+                <p className="text-[0.95rem]">
+                  <a href={receiptPath(payment.invoiceId)} className={LONE_LINK}>
                     Receipt
                   </a>
                 </p>

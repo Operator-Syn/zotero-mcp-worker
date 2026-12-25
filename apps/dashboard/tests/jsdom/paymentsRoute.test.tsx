@@ -60,6 +60,16 @@ afterEach(() => {
 });
 
 describe('the payments routes', () => {
+  it.each(['/', '/connect/payments'])('starts %s with a skip link that lands on its main region', async (path) => {
+    stubFetch();
+    const { container } = await visit(path);
+
+    const skip = container.querySelector('a');
+    expect(skip?.textContent).toBe('Skip to the page');
+    expect(skip?.getAttribute('href')).toBe('#main');
+    expect(container.querySelector('#main')?.tagName).toBe('MAIN');
+  });
+
   it('renders the statement at /connect/payments', async () => {
     stubFetch();
     const { container } = await visit('/connect/payments');

@@ -265,7 +265,7 @@ export function AccessTokens({ api, address, onSignedOut }: AccessTokensProps) {
               <button
                 type="button"
                 onClick={() => setShown(null)}
-                className="font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+                className="min-h-11 font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen disabled:opacity-55"
               >
                 I have copied it
               </button>
@@ -403,7 +403,7 @@ function Row({ token, revoking, onAsk, onCancel, onConfirm }: RowProps) {
               type="button"
               onClick={onCancel}
               disabled={working}
-              className="font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+              className="min-h-11 font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen disabled:opacity-55"
             >
               Keep it
             </button>

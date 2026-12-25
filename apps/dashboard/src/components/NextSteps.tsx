@@ -7,8 +7,8 @@ const SERVER_NAME = 'eisora';
  * What to do after the key is stored: give an assistant the address, sign in, and check that it can see the libraries.
  *
  * The first paragraph is a statement about the deployment, not about the page, and it is the one that must not go
- * stale. While the production MCP Worker runs with `TENANCY_MODE` off it does not accept a customer's OAuth token, so
- * an assistant added now is refused; the paragraph says so. Rewrite it when tenancy goes on (`AGENTS.md`).
+ * stale. It is true because the production MCP Worker runs with `TENANCY_MODE` on, so a customer's OAuth token reaches
+ * their own library. Rewrite it in the same change that moves the mode (`AGENTS.md`).
  */
 interface NextStepsProps {
   /** The address an assistant is given: the MCP resource. Passed in, like the sign-in link, so a test can name the deployment. */

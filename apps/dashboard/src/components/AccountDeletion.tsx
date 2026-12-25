@@ -67,7 +67,7 @@ export function AccountDeletion({ api, onScheduled, onSignedOut }: AccountDeleti
         <button
           type="button"
           onClick={() => setStatus({ status: 'confirming' })}
-          className="delete-account-control -ml-1 min-h-11 px-1 text-[1rem] text-red-pen underline decoration-red-pen decoration-2 underline-offset-4 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-pen"
+          className="delete-account-control -ml-1 min-h-11 px-1 text-[1rem] text-red-pen underline decoration-red-pen decoration-2 underline-offset-4 hover:text-ink"
         >
           Delete account
         </button>
@@ -115,7 +115,7 @@ export function AccountDeletion({ api, onScheduled, onSignedOut }: AccountDeleti
             type="button"
             onClick={() => setStatus({ status: 'idle' })}
             disabled={working}
-            className="delete-account-control font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+            className="delete-account-control min-h-11 font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen disabled:opacity-55"
           >
             Keep my account
           </button>

@@ -37,7 +37,7 @@ interface ReceiptPageProps {
 
 type View = { readonly phase: 'checking' } | { readonly phase: 'answered'; readonly result: ReceiptResult };
 
-const LINK = 'underline decoration-blue-pen decoration-2 underline-offset-4';
+const LINK = 'inline-flex min-h-11 items-center underline decoration-blue-pen decoration-2 underline-offset-4';
 
 function plural(count: number, noun: string): string {
   return `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`;
@@ -94,7 +94,7 @@ export function ReceiptPage({ api, invoiceId, signInHref }: ReceiptPageProps) {
         {result?.kind === 'found' && settled === null && <p className="text-[1.1rem]">{NO_RECEIPT_SENTENCE}</p>}
         {settled !== null && <Document receipt={settled} />}
       </Sheet>
-      <p className="receipt-nav mt-6 text-[1rem]">
+      <p className="receipt-nav mt-3 text-[1rem]">
         <a href="/connect/payments" className={LINK}>
           Back to your payments
         </a>
