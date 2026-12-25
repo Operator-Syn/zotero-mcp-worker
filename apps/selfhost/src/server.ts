@@ -18,6 +18,8 @@ import type { Config } from './config';
 import { passesHostAndOrigin } from './guard';
 
 export const MCP_PATH = '/mcp';
+/** The largest body Bun's transport will accept at all; `MAX_BODY_BYTES` is the limit that answers 413. */
+export const TRANSPORT_BODY_CEILING = 2 ** 32 - 1;
 export const HEALTH_PATH = '/health';
 
 const SECURITY_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } as const;
@@ -85,14 +87,25 @@ export function createHandler(deps: HandlerDeps): (request: Request) => Promise<
     if (!decision.allowed) return unauthorized(decision.challenge);
 
     if (path !== MCP_PATH) return json(404, { error: 'Not found' });
-    if (request.method !== 'POST') return methodNotAllowed();
+    if (request.method !== 'POST') {
+      const response = methodNotAllowed();
+      const headers = new Headers(response.headers);
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+      return new Response(response.body, { status: response.status, headers });
+    }
 
     const text = await readBounded(request, config.maxBodyBytes);
     if (text === null) return json(413, { error: `Request body is larger than ${config.maxBodyBytes} bytes` });
 
     try {
       // The core reads `request.json()`; give it the already-bounded text rather than the live stream.
-      const bounded = new Request(request.url, { method: 'POST', headers: request.headers, body: text });
+      // The signal travels with the rebuilt request, so an aborted call cancels the core's upstream work.
+      const bounded = new Request(request.url, {
+        method: 'POST',
+        headers: request.headers,
+        body: text,
+        signal: request.signal,
+      });
       const response = await handleMcpPost(bounded, coreEnv);
       const headers = new Headers(response.headers);
       for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
@@ -117,8 +130,10 @@ export function listen(deps: HandlerDeps, options: { port?: number } = {}): Runn
   const server = Bun.serve({
     hostname: deps.config.bindAddress,
     port: options.port ?? deps.config.port,
-    // Defence in depth under `readBounded`: Bun drops an oversized body before the handler runs.
-    maxRequestBodySize: deps.config.maxBodyBytes,
+    // Not `maxBodyBytes`: Bun answers a body over this limit itself, with an empty 413 before the handler runs, which
+    // would skip the guard, the token check and the documented JSON error. `readBounded` is the real limit, counting
+    // bytes as they arrive and cancelling the stream; this ceiling only stops an absurd upload at the transport.
+    maxRequestBodySize: TRANSPORT_BODY_CEILING,
     // A tool call can wait on Zotero and on the renderer's 90 s bound; Bun's default of 10 s would cut it off.
     idleTimeout: 120,
     fetch: handler,
