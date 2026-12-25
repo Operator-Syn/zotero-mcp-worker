@@ -241,6 +241,20 @@ describe('KofiDonationRepository.claimEmail and settlement', () => {
     expect(await count()).toBe(3);
   });
 
+  it('refuses a grant when a pending row has no stored recipient or amount (issue #391)', async () => {
+    await repo.recordIfNew(input({ kofiTransactionId: 'no-address', email: null, amount: '5.00', outcome: 'pending' }));
+    await repo.recordIfNew(input({ kofiTransactionId: 'no-amount', amount: null, outcome: 'pending' }));
+
+    for (const target of ['no-address', 'no-amount']) {
+      expect(await repo.claimEmail(target, NOW), target).toEqual({ outcome: 'error', attempt: null });
+      expect(await repo.byTransaction(target), target).toMatchObject({
+        emailStatus: 'none',
+        emailAttempts: 0,
+        emailClaimedAt: null,
+      });
+    }
+  });
+
   it('settles only the current attempt, so a stale execution cannot overwrite a newer claim', async () => {
     await repo.recordIfNew(input());
     expect(await repo.claimEmail(TX, NOW)).toEqual({ outcome: 'granted', attempt: 1 });

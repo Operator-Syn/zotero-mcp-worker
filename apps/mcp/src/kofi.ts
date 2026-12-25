@@ -349,11 +349,14 @@ async function readKofiInternalRequest(request: Request, env: Env): Promise<Kofi
  * `POST /kofi/email/claim`: the n8n workflow asks whether this execution may send the donor's claim
  * email (issue #310). The Worker owns the durable state on `kofi_donations` (migration 0026) because
  * it already owns the `kofi_transaction_id` mutex and the derived code; n8n keeps no state between
- * executions. A granted claim increments the attempt and returns it; the workflow carries that
- * number back when it settles the send. A replay after a sent email answers `{ send: false, state:
- * 'sent' }`, a concurrent live claim answers `in_progress`, and a payment that is not pending and
- * unclaimed answers `not_claimable`. A database failure is `500 { error: 'internal' }` so the
- * workflow can answer Ko-fi with a retryable 5xx.
+ * executions. A granted claim increments the attempt and returns it together with the stored
+ * recipient and amount from the `kofi_donations` row (issue #391), which are the only values the
+ * workflow renders and sends to; the request carries only the transaction id. A replay after a sent
+ * email answers `{ send: false, state: 'sent' }`, a concurrent live claim answers `in_progress`, a
+ * payment that is not pending and unclaimed answers `not_claimable`. A stored pending row with no
+ * address or amount is refused closed rather than granted, so no request field can stand in for it.
+ * A database failure is `500 { error: 'internal' }` so the workflow can answer Ko-fi with a
+ * retryable 5xx.
  */
 export async function handleKofiEmailClaim(request: Request, env: Env): Promise<Response> {
   const parsed = await readKofiInternalRequest(request, env);
@@ -362,7 +365,23 @@ export async function handleKofiEmailClaim(request: Request, env: Env): Promise<
   try {
     const repo = new KofiDonationRepository(env.DB);
     const claim = await repo.claimEmail(parsed.transactionId, Date.now());
-    if (claim.outcome === 'granted') return json({ send: true, attempt: claim.attempt });
+    if (claim.outcome === 'granted') {
+      const row = await repo.byTransaction(parsed.transactionId);
+      if (row === null || row.email === null || row.email === '' || row.amount === null || row.amount === '') {
+        console.error('kofi: stored payment has no recipient or amount; refusing the claim email');
+        return json({ error: 'internal' }, 500);
+      }
+      return json({
+        send: true,
+        attempt: claim.attempt,
+        recipient: row.email,
+        amount: row.amount,
+      });
+    }
+    if (claim.outcome === 'error') {
+      console.error('kofi: claim email state cannot be granted; refusing the send');
+      return json({ error: 'internal' }, 500);
+    }
     return json({ send: false, state: claim.outcome });
   } catch (failure) {
     console.error('kofi: could not claim the claim email', failure);
