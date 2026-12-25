@@ -32,6 +32,13 @@ const MAX_KEY_BYTES = 1024;
 const LIST_LIMIT = 1000;
 /** An abandoned half-written file older than this is a crash leftover. */
 const STALE_TMP_MS = 60 * 60 * 1000;
+/**
+ * The only names this store ever writes, and so the only names it may list or delete. `STORE_DIR` can be shared with, or
+ * pre-populated by, something else; a sweep that removed whatever it found would delete files it never created.
+ */
+const SHARD_NAME = /^[0-9a-f]{2}$/;
+const OBJECT_NAME = /^[0-9a-f]{64}$/;
+const STAGING_NAME = /^[0-9a-f]{32}\.part$/;
 
 interface Header {
   key: string;
@@ -255,21 +262,27 @@ export class DirectoryObjectStore implements ObjectStore {
     }
   }
 
-  /** Every regular file in the store with its parsed header (null when unreadable). Links and directories are skipped. */
+  /**
+   * Every file the store itself could have written, with its parsed header (null when unreadable): a shard directory
+   * `objects/<2 hex>/`, a file named by its 64 hex digit hash that starts with the shard's digits, and, once read, a
+   * header whose key hashes to exactly that path. Anything else under `objects/` (a README, a file one digit short, a
+   * copy filed under the wrong name, a link or a directory) is not the store's: not listed, not deleted.
+   */
   private async *entries(): AsyncGenerator<{ path: string; header: Header | null }> {
     const objects = join(this.root, 'objects');
     for (const shard of await readdir(objects, { withFileTypes: true })) {
-      if (!shard.isDirectory()) continue;
+      if (!shard.isDirectory() || !SHARD_NAME.test(shard.name)) continue;
       const directory = join(objects, shard.name);
       for (const file of await readdir(directory, { withFileTypes: true })) {
-        if (!file.isFile()) continue;
+        if (!file.isFile() || !OBJECT_NAME.test(file.name) || !file.name.startsWith(shard.name)) continue;
         const path = join(directory, file.name);
         let handle: FileHandle | undefined;
         try {
           handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
           const info = await handle.stat();
-          const found = info.isFile() ? await readHeader(handle, info.size) : null;
-          yield { path, header: found?.header ?? null };
+          const header = info.isFile() ? ((await readHeader(handle, info.size))?.header ?? null) : null;
+          if (header !== null && this.locate(header.key) !== path) continue;
+          yield { path, header };
         } catch (error) {
           if (!isErrno(error, 'ENOENT', 'ELOOP')) throw error;
         } finally {
@@ -312,8 +325,9 @@ export class DirectoryObjectStore implements ObjectStore {
 
   /**
    * The backstop for retention: delete every object past `RETENTION_DAYS`, measured from the store's own `uploaded`
-   * through the core's `isExpired`, so this file repeats no number. An unreadable file is removed too, since the store
-   * only ever renames complete files into place. Abandoned staging files are removed once they are an hour old.
+   * through the core's `isExpired`, so this file repeats no number. A torn file under a name the store writes is removed
+   * too, since the store only ever renames complete files into place. Abandoned staging files (the store's own
+   * `<32 hex>.part` names) are removed once they are an hour old. Nothing else in the directory is touched.
    */
   async sweepExpired(now: number = Date.now()): Promise<SweepResult> {
     let scanned = 0;
@@ -328,7 +342,7 @@ export class DirectoryObjectStore implements ObjectStore {
     }
     const staging = join(this.root, 'tmp');
     for (const file of await readdir(staging, { withFileTypes: true })) {
-      if (!file.isFile()) continue;
+      if (!file.isFile() || !STAGING_NAME.test(file.name)) continue;
       const path = join(staging, file.name);
       const info = await stat(path).catch(() => null);
       if (info !== null && now - info.mtimeMs > STALE_TMP_MS) await unlink(path).catch(() => {});
