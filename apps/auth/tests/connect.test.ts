@@ -573,13 +573,13 @@ describe('connect sign-in', () => {
               const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
                 new Proxy(stmt, {
                   get(inner, prop) {
-                    if (prop === 'all') {
-                      return async () => {
-                        signalRenewal();
-                        await renewalGate;
-                        return inner.all();
-                      };
-                    }
+                    const pause = async (execute: () => Promise<unknown>) => {
+                      signalRenewal();
+                      await renewalGate;
+                      return execute();
+                    };
+                    if (prop === 'all') return async () => pause(() => inner.all());
+                    if (prop === 'run') return async () => pause(() => inner.run());
                     if (prop === 'bind') {
                       return (...args: unknown[]) =>
                         wrap((inner.bind as (...values: unknown[]) => D1PreparedStatement)(...args));
