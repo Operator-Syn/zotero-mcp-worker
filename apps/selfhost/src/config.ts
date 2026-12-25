@@ -14,6 +14,11 @@ export const DEFAULT_PORT = 8765;
 export const DEFAULT_BIND_ADDRESS = '127.0.0.1';
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 export const MIN_TOKEN_LENGTH = 32;
+/**
+ * The longest token the bearer check will ever compare (`auth.ts` imports this constant, so the two cannot disagree).
+ * A longer one could never authenticate, so it is refused at start rather than accepted and always refused.
+ */
+export const MAX_TOKEN_LENGTH = 4096;
 /** Names a browser or a local client reaches this server by when nothing else is configured. */
 export const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
@@ -65,6 +70,7 @@ const PLACEHOLDER_WORDS = [
  */
 export function tokenProblem(token: string): string | null {
   if (token.length < MIN_TOKEN_LENGTH) return `is shorter than ${MIN_TOKEN_LENGTH} characters`;
+  if (token.length > MAX_TOKEN_LENGTH) return `is longer than ${MAX_TOKEN_LENGTH} characters`;
   if (/[\s\p{Cc}]/u.test(token)) return 'contains whitespace or a control character';
   const lower = token.toLowerCase();
   if (PLACEHOLDER_WORDS.some((word) => lower.includes(word))) return 'looks like a placeholder, not a generated secret';
@@ -116,6 +122,7 @@ function hostnameEntry(entry: string): string | null {
 export function loadConfig(env: Record<string, string | undefined>): Config {
   const problems: string[] = [];
 
+  // Surrounding whitespace is trimmed (a `.env` line ending, a copied value); whitespace inside is refused below.
   const token = text(env, 'MCP_AUTH_TOKEN');
   if (token === '') {
     problems.push(
