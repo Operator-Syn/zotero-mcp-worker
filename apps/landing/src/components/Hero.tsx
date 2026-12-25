@@ -41,7 +41,7 @@ function ClaimParagraph({ claim, number, resolved, onResolve }: ClaimParagraphPr
             {claim.pen}
           </span>
           {!resolved && (
-            <span className="block font-pen text-xl text-ink-soft transition-opacity group-hover:opacity-100 lg:opacity-0">
+            <span className="block font-pen text-xl text-ink-soft transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 lg:opacity-0">
               press to ask
             </span>
           )}
@@ -60,7 +60,7 @@ function Footnote({ claim, number, resolved }: { claim: MarginClaim; number: num
   const { answer } = claim;
   return (
     <li className="grid min-h-[4.4rem] grid-cols-[1.4rem_minmax(0,1fr)] gap-2">
-      <span className={`font-bold ${resolved ? 'text-blue-pen' : 'text-ink-soft/40'}`}>{number}</span>
+      <span className={`font-bold ${resolved ? 'text-blue-pen' : 'text-ink-soft'}`}>{number}</span>
       {resolved ? (
         <div className="animate-ink-wipe text-blue-pen">
           <p>{answer.citation}</p>
@@ -173,7 +173,7 @@ export function Hero() {
                 ))}
               </div>
 
-              <footer className="mt-9 border-t border-ink/40 pt-4">
+              <footer className="mt-9 border-t border-ink/30 pt-4">
                 <ol aria-live="polite" className="space-y-2 text-[0.92rem] leading-snug">
                   {CLAIMS.map((claim, index) => (
                     <Footnote key={claim.id} claim={claim} number={index + 1} resolved={resolved.has(claim.id)} />
@@ -194,7 +194,7 @@ export function Hero() {
             <span className="relative inline-block">
               advisor
               <CircleMark
-                className="pointer-events-none absolute -inset-x-7 -inset-y-4 h-[calc(100%+2rem)] w-[calc(100%+3.5rem)] text-red-pen"
+                className="pointer-events-none absolute -inset-x-[0.4em] -inset-y-4 h-[calc(100%+2rem)] w-[calc(100%+0.8em)] text-red-pen"
                 delay={250}
                 stretch
               />
