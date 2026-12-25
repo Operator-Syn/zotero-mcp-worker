@@ -38,8 +38,7 @@ function stubFetch(handler: (n: number, url: URL) => Response | Promise<Response
 }
 
 const ok = (headers: Record<string, string> = {}) => Response.json([{ key: 'AAAA1111' }], { headers });
-const limited = (headers: Record<string, string> = {}, status = 429) =>
-  new Response('slow down', { status, headers });
+const limited = (headers: Record<string, string> = {}, status = 429) => new Response('slow down', { status, headers });
 /** The waits the client asked for, minus the sub-250 ms jitter that follows each one. */
 const waits = () => delays.filter((ms) => ms > 250);
 
