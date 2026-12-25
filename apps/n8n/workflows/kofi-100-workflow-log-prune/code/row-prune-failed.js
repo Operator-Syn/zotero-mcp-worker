@@ -5,7 +5,8 @@ const message = String(
     ? rawError
     : (rawError?.message ?? rawError?.description ?? input.description ?? 'prune failed'),
 ).slice(0, 500);
-const retentionDays = Number($('Prepare Prune').first().json.retentionDays ?? 90);
+const prepared = $('Prepare Prune').first().json;
+const retentionDays = typeof prepared.retentionDays === 'number' ? prepared.retentionDays : null;
 return [
   {
     json: {
