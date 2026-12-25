@@ -20,7 +20,8 @@
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.5.0",
-    "@zmcp/core": "workspace:*"
+    "@zmcp/core": "workspace:*",
+    "@zmcp/mcp-core": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.0",
