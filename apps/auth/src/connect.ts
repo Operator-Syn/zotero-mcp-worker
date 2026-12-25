@@ -67,6 +67,44 @@ function redirect(location: string, extraHeaders: Record<string, string> = {}): 
   });
 }
 
+/** One limiter check: a binding and the key (client, or a shared route key) it counts under. */
+export interface RateLimitCheck {
+  limiter: RateLimit;
+  key: string;
+}
+
+/**
+ * True when any of the edge rate limiters refuses its key (issue #375). The rate limit binding counts
+ * outside KV, so an anonymous route can be bounded without spending the write quota it protects.
+ * The first refusal stops the loop, so a denied request does not also consume the shared backstop.
+ */
+export async function rateLimitExceeded(checks: RateLimitCheck[]): Promise<boolean> {
+  for (const check of checks) {
+    const { success } = await check.limiter.limit({ key: check.key });
+    if (!success) return true;
+  }
+  return false;
+}
+
+const RATE_LIMIT_RETRY_AFTER = '60';
+
+/** The client identity an anonymous route is rate limited on: Cloudflare's connecting IP, or `local` off-edge. */
+export function rateLimitClientKey(request: Request): string {
+  return request.headers.get('cf-connecting-ip') ?? 'local';
+}
+
+/** `429` with `Retry-After`, for a refused anonymous request; it has written nothing. */
+export function rateLimitedResponse(message: string): Response {
+  return new Response(message, {
+    status: 429,
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+      'retry-after': RATE_LIMIT_RETRY_AFTER,
+    },
+  });
+}
+
 function sessionSecret(env: Env): string {
   if (!env.GOOGLE_CLIENT_SECRET) throw new Error('GOOGLE_CLIENT_SECRET is not configured');
   return env.GOOGLE_CLIENT_SECRET;
@@ -90,6 +128,17 @@ function dashboardConnectUrl(env: Env): string {
 
 async function handleSignIn(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET') return methodNotAllowed('GET');
+
+  // Anonymous sign-in writes one `connect_state:<id>` record per request. The edge limiters bound
+  // that write without using KV: per client, plus the shared sign-in backstop (issue #375).
+  if (
+    await rateLimitExceeded([
+      { limiter: env.AUTH_SIGNIN_RATE_LIMIT, key: rateLimitClientKey(request) },
+      { limiter: env.AUTH_ABUSE_RATE_LIMIT, key: 'signin:global' },
+    ])
+  ) {
+    return rateLimitedResponse('Too many sign-in attempts. Try again in a minute.');
+  }
 
   // `return` is followed only when it lies on an allowed dashboard origin; anything else is ignored, not
   // rejected, so a stale or hostile link still signs the person in and lands them on the dashboard's Connect
