@@ -285,7 +285,7 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
       if (
         await rateLimitExceeded([
           { limiter: this.env.AUTH_REGISTER_RATE_LIMIT, key: rateLimitClientKey(request) },
-          { limiter: this.env.AUTH_ABUSE_RATE_LIMIT, key: 'register:global' },
+          { limiter: this.env.AUTH_ABUSE_RATE_LIMIT, key: 'register:backstop' },
         ])
       ) {
         return oauthErrorResponse(
