@@ -510,8 +510,9 @@ async function continueWithTenant(
   // dispatches its entries one after another and so holds the renderer once
   // at a time; the slot is concurrency, the charge is volume.
   //
-  // A read is priced by what it asks for, not by arriving once: a batched call is one read per key and a search that
-  // can fetch several pages is one per page it can fetch (`toolReadUnits`, the same parser the tool runs), decided here
+  // A call is priced by the Zotero requests it can make, not by arriving once: a batched call is one read per key, a
+  // search that can fetch several pages is one per page it can fetch, and a write is its Zotero writes plus the
+  // version reads and the read-back that verify them (`toolReadUnits`, the same parser the tool runs), decided here
   // from the request alone so batching cannot get more of Zotero than it paid for, on the bucket or on the cap.
   const kinds = requested.flatMap((call): UsageKind[] =>
     call.name === RENDER_TOOL_NAME
