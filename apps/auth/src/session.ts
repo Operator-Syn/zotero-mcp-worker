@@ -559,13 +559,39 @@ async function sessionRowIsLive(db: D1Database, hash: string, now: number): Prom
 }
 
 /**
+ * Drop a KV copy this validation just wrote when a sign-out landed in between: the D1 tombstone is the signal.
+ * True when the row is revoked, so the caller refuses the session instead of trusting the copy. A D1 that cannot
+ * answer is not revoked here; the renewal path has already handled D1 refusal as it did before.
+ */
+async function deleteKvCopyIfRevoked(stores: SessionStores, sessionId: string, hash: string): Promise<boolean> {
+  let row: { expires_at: number } | null;
+  try {
+    row = await stores.db
+      .prepare('SELECT expires_at FROM connect_sessions WHERE id_hash = ?')
+      .bind(hash)
+      .first<{ expires_at: number }>();
+  } catch (dbError) {
+    console.error('connect: could not confirm the session row after writing its KV copy', dbError);
+    return false;
+  }
+  if (row === null || row.expires_at !== REVOKED_SESSION_EXPIRES_AT) return false;
+  try {
+    await stores.kv.delete(`${SESSION_PREFIX}${sessionId}`);
+  } catch (kvError) {
+    console.error('connect: could not delete a revoked session copy from KV', kvError);
+  }
+  return true;
+}
+
+/**
  * Slide a live session's end forward, never past `MAX` from sign-in, and put back a KV copy that lapsed when the
  * record came from D1 (`rebuild`). Only a session that is live is renewed (the caller has already refused a lapsed
  * one), a record with no sign-in time is left to run out as it was written, and a move of less than `RENEW_STEP` is
  * skipped so a poll is not a write. A sign-out that raced this validation leaves a tombstone, so the D1 write does
- * nothing and no KV copy is written; the caller then treats the session as ended. When D1 refuses, KV keeps the whole
- * renewed window so the session cannot lapse early, and the next request tries again. The D1 write is an upsert, so a
- * session written before the fallback existed gets its row the first time it is renewed.
+ * nothing and no KV copy is written; and every KV write is confirmed against D1 after it lands, deleting the copy
+ * if a sign-out tombstoned the row in the meantime. The caller then treats the session as ended. When D1 refuses,
+ * KV keeps the whole renewed window so the session cannot lapse early, and the next request tries again. The D1
+ * write is an upsert, so a session written before the fallback existed gets its row the first time it is renewed.
  */
 async function renewConnectSession(
   stores: SessionStores,
@@ -575,16 +601,19 @@ async function renewConnectSession(
   now: number,
   rebuild: boolean,
 ): Promise<boolean> {
+  const writeKvCopy = async (record: ConnectSessionRecord, durableInD1: boolean): Promise<boolean> => {
+    const wrote = await writeSessionToKv(stores.kv, sessionId, record, now, durableInD1);
+    if (!wrote) return true;
+    return !(await deleteKvCopyIfRevoked(stores, sessionId, hash));
+  };
+
   const rebuildKvCopy = async (): Promise<boolean> => {
     const rowLive = await sessionRowIsLive(stores.db, hash, now);
-    if (rowLive === false) return false;
-    if (rowLive === true) {
-      const copy: ConnectSessionRecord = { accountId: live.accountId, expiresAt: live.expiresAt };
-      if (live.signedInAt !== null) copy.signedInAt = live.signedInAt;
-      if (live.pending) copy.pending = true;
-      await writeSessionToKv(stores.kv, sessionId, copy, now, true);
-    }
-    return true;
+    if (rowLive !== true) return rowLive === null;
+    const copy: ConnectSessionRecord = { accountId: live.accountId, expiresAt: live.expiresAt };
+    if (live.signedInAt !== null) copy.signedInAt = live.signedInAt;
+    if (live.pending) copy.pending = true;
+    return writeKvCopy(copy, true);
   };
 
   if (live.signedInAt === null) return rebuild ? rebuildKvCopy() : true;
@@ -594,8 +623,7 @@ async function renewConnectSession(
   if (live.pending) record.pending = true;
   const outcome = await renewSessionInD1(stores.db, hash, record, now);
   if (outcome === 'gone') return false;
-  await writeSessionToKv(stores.kv, sessionId, record, now, outcome === 'written');
-  return true;
+  return writeKvCopy(record, outcome === 'written');
 }
 
 /**
