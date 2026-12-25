@@ -107,8 +107,14 @@ describe('the door', () => {
 
   it('answers 405 to GET /mcp and 404 to an unknown path, for the authenticated only', async () =>
     withHandler({}, async (handler) => {
-      expect((await handler(new Request('http://localhost:8765/mcp', { headers: AUTH }))).status).toBe(405);
-      expect((await handler(new Request('http://localhost:8765/nope', { headers: AUTH }))).status).toBe(404);
+      const wrongMethod = await handler(new Request('http://localhost:8765/mcp', { headers: AUTH }));
+      expect(wrongMethod.status).toBe(405);
+      expect(wrongMethod.headers.get('allow')).toBe('POST');
+      expect(wrongMethod.headers.get('cache-control')).toBe('no-store');
+      expect(wrongMethod.headers.get('x-content-type-options')).toBe('nosniff');
+      const unknown = await handler(new Request('http://localhost:8765/nope', { headers: AUTH }));
+      expect(unknown.status).toBe(404);
+      expect(unknown.headers.get('cache-control')).toBe('no-store');
     }));
 
   it('refuses a rebinding Host or a foreign Origin with 403 before looking at the token', async () =>
@@ -315,6 +321,35 @@ describe('PDF copies and the renderer', () => {
     ));
 });
 
+describe('the request signal', () => {
+  it('reaches the core and the upstream fetch, so an aborted call stops waiting on Zotero', async () =>
+    withHandler(LIBRARY, async (handler) => {
+      let sawSignal: AbortSignal | undefined;
+      globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => {
+        sawSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        });
+      }) as typeof fetch;
+
+      const controller = new AbortController();
+      const request = new Request('http://localhost:8765/mcp', {
+        method: 'POST',
+        headers: AUTH,
+        body: rpc('tools/call', { name: 'zotero_search', arguments: { query: 'anything' } }),
+        signal: controller.signal,
+      });
+      const pending = handler(request);
+      await Bun.sleep(20);
+      controller.abort();
+      const response = await pending;
+      expect(sawSignal?.aborted).toBe(true);
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { result?: ToolResult };
+      expect(body.result?.isError).toBe(true);
+    }));
+});
+
 describe('over a real socket', () => {
   it('listens on loopback, answers, and stops', async () =>
     withTempDir(async (dir) => {
@@ -333,6 +368,51 @@ describe('over a real socket', () => {
         expect(((await ok.json()) as { result: { tools: unknown[] } }).result.tools.length).toBe(20);
         const rebound = await fetch(`${base}/health`, { headers: { host: 'evil.example' } });
         expect(rebound.status).toBe(403);
+      } finally {
+        await server.stop();
+      }
+    }));
+
+  it('answers an oversized body with the documented JSON 413, declared or chunked, after the guard and the token', async () =>
+    withTempDir(async (dir) => {
+      const store = await DirectoryObjectStore.open(join(dir, 'store'));
+      const server = listen({ config: configFor({ MAX_BODY_BYTES: '2048' }), store, log: () => {} }, { port: 0 });
+      const base = `http://127.0.0.1:${server.port}`;
+      const chunked = (total: number) => {
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent >= total) return controller.close();
+            const size = Math.min(4096, total - sent);
+            sent += size;
+            controller.enqueue(new Uint8Array(size));
+          },
+        });
+      };
+      const post = (body: Uint8Array | ReadableStream<Uint8Array>, headers: Record<string, string> = {}) =>
+        fetch(`${base}/mcp`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', ...headers },
+          body,
+          duplex: 'half',
+        } as RequestInit);
+      try {
+        for (const body of [new Uint8Array(5000), chunked(5000)]) {
+          const response = await post(body);
+          expect(response.status).toBe(413);
+          expect(response.headers.get('content-type')).toContain('application/json');
+          expect(await response.json()).toEqual({ error: 'Request body is larger than 2048 bytes' });
+        }
+        // The guard and the token are checked before a single byte of the body is read.
+        const unauthenticated = await post(chunked(5000), { authorization: 'Bearer wrong' });
+        expect(unauthenticated.status).toBe(401);
+        expect(await unauthenticated.json()).toEqual({ error: 'Unauthorized' });
+        const rebound = await post(chunked(5000), { host: 'evil.example' });
+        expect(rebound.status).toBe(403);
+        expect(await rebound.json()).toEqual({ error: 'Forbidden' });
+        // And a body within the cap still works.
+        const small = await post(rpc('ping'));
+        expect(small.status).toBe(200);
       } finally {
         await server.stop();
       }
