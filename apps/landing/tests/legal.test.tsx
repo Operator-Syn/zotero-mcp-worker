@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { longDate } from '~/components/LegalPage';
 import { PrivacyPolicy } from '~/components/PrivacyPolicy';
-import { Colophon } from '~/components/Submit';
+import { Colophon, Submit } from '~/components/Submit';
 import { TermsOfService } from '~/components/TermsOfService';
 import {
   ACCOUNT_DELETION_DAYS,
@@ -504,6 +504,17 @@ describe('both pages', () => {
     expect(footer).toContain(`href="mailto:${CONTACT_EMAILS[0]}"`);
     expect(footer).toContain('Email support:');
     expect(footer).toContain(`aria-label="Email support at ${CONTACT_EMAILS[0]}"`);
+  });
+
+  it('state the two disclosures in the footer only, never again in the closing section', () => {
+    const footer = renderToStaticMarkup(<Colophon />);
+    expect(footer).toContain('is not affiliated with Zotero');
+    expect(footer).toContain('in the demos is made up');
+    const closing = renderToStaticMarkup(<Submit />);
+    expect(closing).not.toMatch(/affiliat|endorsed|unofficial|invented|made up/i);
+    // The closing section still carries the facts that are not disclosures.
+    expect(closing).toContain('open to anyone with a Google account and a Zotero key');
+    expect(closing).toContain('There is no charge for using it.');
   });
 
   it('name the operator and the contact the same way', () => {
