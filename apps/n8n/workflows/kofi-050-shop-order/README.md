@@ -1,8 +1,8 @@
 # kofi-050-shop-order
 
 The `shop-order` route: `kofi-001-webhook-intake` calls this workflow for a delivery that claims
-`type: Shop Order`. It carries no claim, code, token or Gmail logic: it picks the route and the wording hint, so there is one forward path and one send path
-for every type (`kofi-060-worker-record`, `kofi-010-donation-email`).
+`type: Shop Order`. It carries no claim, code, token or Gmail logic and sets no email hint: it
+forwards the delivery to `kofi-060-worker-record` and returns, with no send path for this type.
 
 Workflow id `eIs0rAK0fI050Wf1`, called by id from the intake.
 
