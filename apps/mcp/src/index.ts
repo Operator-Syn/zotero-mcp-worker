@@ -43,6 +43,7 @@ import {
 } from './kofi';
 import { mailNotice } from './notice-mail';
 import { handlePolicyNotice, POLICY_NOTICE_ROUTE } from './notices';
+import { hostedPacingNote } from './pacing';
 import {
   authorized,
   authorizeOAuthRequest,
@@ -206,7 +207,10 @@ async function dispatchTenantPost(
   env: Env,
   gate: Extract<GateOutcome, { ok: true }>,
 ): Promise<Response> {
-  const response = await respondWithLease(gate, () => handleMcpPost(request, env, gate.access, fileLinkHost(env)));
+  // The host carries the hosted pacing sentence as well as the link maker: only a metered caller has limits to be
+  // told, so the deployment credential's `handleMcpPost` below passes no host and shows none.
+  const host = { ...fileLinkHost(env), pacingNote: hostedPacingNote() };
+  const response = await respondWithLease(gate, () => handleMcpPost(request, env, gate.access, host));
   return appendNotices(response, gate, env);
 }
 
