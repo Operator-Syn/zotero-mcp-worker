@@ -17,18 +17,20 @@ Seven rules, each learned from a real mistake in this repository:
    prerequisite that a fresh clone cannot infer: they are encrypted with `N8N_ENCRYPTION_KEY` and
    cannot be recovered from the repository.
 
-4. **Every workflow owns its logging.** n8n's execution storage is off by design (raw deliveries can
-   carry secrets, failures expire, `console.error` only reaches container logs), so a workflow must
-   insert at least one row into `workflow_log` from a Postgres "Log …"
-   node, the stack's `infra/postgres/01-workflow-log.sql` must exist, and every `Respond to Webhook`
-   node must be fed by a logging node — the response only goes out after the terminal outcome is
-   recorded. A workflow with no log sink fails this check.
+4. **Every workflow logs through the one shared logger.** n8n's execution storage is off by design
+   (raw deliveries can carry secrets, failures expire, `console.error` only reaches container
+   logs), so a workflow must call `kofi-090-workflow-log` at least once from an Execute Workflow node
+   with `onError: continueRegularOutput` (a failed or unpublished logger must never change the
+   answer), only that workflow owns the Postgres insert into `workflow_log`, the stack's
+   `infra/postgres/01-workflow-log.sql` must exist, and every `Respond to Webhook` node must be fed
+   by a logging call — the response only goes out after the terminal outcome is recorded. A
+   workflow with no logging call fails this check.
 
 5. **n8n's own execution storage stays off, and log parameters stay clean.** The raw Ko-fi delivery
    carries `verification_token` and the donor's address, and the rendered email carries a live redeem
    code; n8n execution data must not retain any of them. Every workflow sets
    `saveDataSuccessExecution`/`saveDataErrorExecution` to `none`, `saveManualExecutions` and
-   `saveExecutionProgress` to false, and no Postgres `workflow_log` node reads `verification_token`,
+   `saveExecutionProgress` to false, and no logging call or the Code node building its row reads `verification_token`,
    `from_name` or a bare `code` (log `codeStatus`/`codeError` instead). The stack pins the same
    save settings off in `compose.yaml` via `check-instance-env.py`.
 
@@ -53,6 +55,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workflow_files import load_expanded  # noqa: E402
 
+LOGGER_ID = "eIs0rAK0fI090Wf1"  # kofi-090-workflow-log, the one shared workflow_log writer
 ENV_USAGE = re.compile(r"\$env\b")
 ENV_NAME = re.compile(r"\$env\.([A-Z0-9_]+)")
 # A workflow Log node's query parameters must never read the Ko-fi verification token, the donor
@@ -122,10 +125,14 @@ def check_dir(path: Path):
                 f"credentials cannot be recovered from the repository"
             )
 
-    # Workflow-owned logging: at least one Postgres node must insert into workflow_log, and every
-    # Respond to Webhook node must have a logging node as its only predecessor.
+    # Workflow-owned logging through the one shared logger. Only the logger workflow owns a Postgres
+    # node that inserts into workflow_log; every other workflow must call the logger at least once,
+    # each call must survive a failing logger (onError continueRegularOutput, so a missing or
+    # unpublished logger never changes the answer), and every Respond to Webhook node must be fed
+    # only by such a call.
     nodes = wf.get("nodes", [])
-    log_nodes = set()
+    is_logger = wf.get("id") == LOGGER_ID
+    pg_log_nodes = set()
     for node in nodes:
         if node.get("type") != "n8n-nodes-base.postgres":
             continue
@@ -134,14 +141,37 @@ def check_dir(path: Path):
             query_path = path / query[len("@file:") :]
             query = query_path.read_text() if query_path.exists() else ""
         if "workflow_log" in query:
-            log_nodes.add(node.get("name"))
-    if not log_nodes:
-        problems.append(
-            "no workflow-owned log sink — add a Postgres node that inserts into workflow_log "
-            "so failures are diagnosable without n8n execution storage"
-        )
-    elif not (ROOT / "infra" / "postgres" / "01-workflow-log.sql").exists():
-        problems.append("missing infra/postgres/01-workflow-log.sql for the workflow_log table")
+            pg_log_nodes.add(node.get("name"))
+    log_calls = set()
+    for node in nodes:
+        if node.get("type") != "n8n-nodes-base.executeWorkflow":
+            continue
+        target = ((node.get("parameters") or {}).get("workflowId") or {}).get("value")
+        if target == LOGGER_ID:
+            log_calls.add(node.get("name"))
+            if node.get("onError") != "continueRegularOutput":
+                problems.append(
+                    f"logging call '{node.get('name')}' must set onError continueRegularOutput — a "
+                    f"failed or unpublished logger must never change the answer or drop the item"
+                )
+    if is_logger:
+        log_nodes = pg_log_nodes
+        if not pg_log_nodes:
+            problems.append("the logger workflow has no Postgres node that inserts into workflow_log")
+        elif not (ROOT / "infra" / "postgres" / "01-workflow-log.sql").exists():
+            problems.append("missing infra/postgres/01-workflow-log.sql for the workflow_log table")
+    else:
+        log_nodes = log_calls
+        if pg_log_nodes:
+            problems.append(
+                f"owns a workflow_log insert ({', '.join(sorted(pg_log_nodes))}) — only "
+                f"kofi-090-workflow-log writes the table; call it instead"
+            )
+        if not log_calls:
+            problems.append(
+                "no logging call — add an Execute Workflow node that calls kofi-090-workflow-log "
+                "so failures are diagnosable without n8n execution storage"
+            )
     connections = wf.get("connections", {})
     incoming = {}
     for src, classes in connections.items():
@@ -155,7 +185,7 @@ def check_dir(path: Path):
         if not sources or any(src not in log_nodes for src in sources):
             problems.append(
                 f"'{node.get('name')}' responds without first writing a workflow_log row — "
-                f"every terminal branch must pass through a Log … node"
+                f"every terminal branch must pass through a logging call"
             )
 
     # Rule 5: n8n execution storage must stay off (the raw delivery carries verification_token and
@@ -173,8 +203,14 @@ def check_dir(path: Path):
                 f"workflow settings {key} must be false — n8n execution storage would retain "
                 f"payloads on manual runs or progress snapshots"
             )
-    for node in nodes:
-        if node.get("name") not in log_nodes:
+    # The row a caller logs is built by the Code node(s) feeding its logging call, so those bodies
+    # and the call's own parameters are what the scan reads; for the logger, its insert node.
+    scanned = set(log_nodes)
+    if not is_logger:
+        for name in log_calls:
+            scanned |= incoming.get(name, set())
+    for node in expanded.get("nodes", []):
+        if node.get("name") not in scanned:
             continue
         params = json.dumps(node.get("parameters") or {})
         match = SECRET_IN_LOG.search(params)
