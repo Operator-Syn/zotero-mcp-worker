@@ -4,7 +4,7 @@
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, posix, relative, sep } from 'node:path';
 
 /**
  * The one package this app takes from Cloudflare: the OAuth library `apps/auth` runs. It needs no Cloudflare account or
@@ -45,7 +45,12 @@ export function forbidden(specifier: string, file?: string): string | null {
   if (specifier.startsWith('cloudflare:') || specifier.startsWith('@cloudflare/') || specifier === 'wrangler') {
     return 'the Cloudflare runtime';
   }
-  if (specifier.startsWith('./')) return null;
+  if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    // Read from the importing file's own folder: a file inside `src/` is the app's own, and a path that leaves it, by
+    // a `..` too many or by climbing out and back in by name, is another workspace under a different spelling.
+    const resolved = posix.normalize(posix.join(posix.dirname(file ?? '.'), specifier));
+    return resolved === '..' || resolved.startsWith('../') ? 'a file outside the source tree' : null;
+  }
   if (specifier.startsWith('node:') || specifier === 'bun') return null;
   return 'a package the app does not declare';
 }
