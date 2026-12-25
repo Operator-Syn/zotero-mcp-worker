@@ -9,6 +9,7 @@ import migration0009 from '../migrations/0009_connect_sessions.sql?raw';
 import migration0012 from '../migrations/0012_audit_credential_rotated.sql?raw';
 import migration0017 from '../migrations/0017_audit_suspension.sql?raw';
 import migration0028 from '../migrations/0028_account_deletion.sql?raw';
+import migration0029 from '../migrations/0029_account_deletion_purge_claim.sql?raw';
 
 /**
  * The sign-in accessor against the real schema. 0001 is applied first because
@@ -52,6 +53,7 @@ async function applySchema(): Promise<void> {
   await db.batch(statements(migration0017).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0009).map((statement) => db.prepare(statement)));
   await db.batch(statements(migration0028).map((statement) => db.prepare(statement)));
+  await db.batch(statements(migration0029).map((statement) => db.prepare(statement)));
 }
 
 function repository(): AccountsRepository {

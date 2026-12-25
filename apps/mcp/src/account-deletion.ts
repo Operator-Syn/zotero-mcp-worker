@@ -53,6 +53,18 @@ export async function purgeDueAccountDeletions(
   let purged = 0;
   let failed = 0;
   for (const account of due) {
+    // 0. Claim the account before anything irreversible. The claim is atomic with a cancel: a cancel that landed after
+    // the snapshot makes this return false and the account is left alone; a cancel after it is answered 409.
+    let claimed = false;
+    try {
+      claimed = await repository.claimPurge(account.accountId, now);
+    } catch (error) {
+      failed += 1;
+      console.error(`account deletion: account ${account.accountId} could not be claimed`, error);
+      continue;
+    }
+    if (!claimed) continue;
+    let rowsPurged = false;
     try {
       // 1. Revoke grants and browser sessions again, in case a sign-in inside the grace period created a new one.
       await revokeConnectedAccess(env, account.accountId);
@@ -61,9 +73,10 @@ export async function purgeDueAccountDeletions(
       for (const tenantId of tenantIds) {
         await deleteTenantCopies(env, tenantNamespace(tenantId));
       }
-      // 3-4. Anonymise kept rows and delete personal rows and the account in one D1 transaction.
+      // 3-4. Anonymise kept rows and delete personal rows and the account in one D1 transaction, guarded on the claim.
       const placeholder = newAccountDeletionPlaceholder();
-      await repository.purge(account.accountId, placeholder, account.email);
+      await repository.purge(account.accountId, placeholder, account.email, now);
+      rowsPurged = true;
       purged += 1;
       try {
         await (env.AUTH as unknown as AccountDeletionAuthBinding).clearAccountPending(account.accountId);
@@ -74,6 +87,15 @@ export async function purgeDueAccountDeletions(
     } catch (error) {
       failed += 1;
       console.error(`account deletion: account ${account.accountId} stayed due for the next sweep`, error);
+    } finally {
+      // A failure before the rows were purged hands the claim back so the next sweep (or a cancel) sees the account.
+      if (!rowsPurged) {
+        try {
+          await repository.releasePurge(account.accountId, now);
+        } catch (error) {
+          console.error(`account deletion: could not release the purge claim on account ${account.accountId}`, error);
+        }
+      }
     }
   }
   return { purged, failed };
