@@ -166,6 +166,8 @@ export async function createOAuthAuthenticator(deps: OAuthAuthenticatorDeps): Pr
     typeof email === 'string' && PLAIN_ADDRESS.test(email) && allowed.has(email);
   const staticAuth = config.token === null ? null : bearerAuthenticator(config.token);
   const instanceHost = new URL(oauth.publicBaseUrl).host;
+  /** Where the metadata for the one resource is, the way RFC 9728 forms it: the well-known prefix, then the resource's path. */
+  const resourceMetadataUrl = `${oauth.publicBaseUrl}${PROTECTED_RESOURCE_METADATA_PATH}${new URL(oauth.resource).pathname}`;
 
   const google = createGoogleClient({
     clientId: oauth.googleClientId,
@@ -514,7 +516,12 @@ export async function createOAuthAuthenticator(deps: OAuthAuthenticatorDeps): Pr
     const { pathname } = new URL(request.url);
     if (pathname === PROTECTED_RESOURCE_METADATA_PATH || pathname.startsWith(`${PROTECTED_RESOURCE_METADATA_PATH}/`)) {
       try {
-        return await resourceServer.fetch(forLibrary(request), env, context());
+        // The library answers at the address RFC 9728 gives the resource (`…/oauth-protected-resource/mcp`). The bare
+        // path is answered with the same document: OpenAI's guide names it, and a client with no challenge to follow
+        // may try it first. This server has one resource, so there is no other document it could mean.
+        const asked =
+          pathname === PROTECTED_RESOURCE_METADATA_PATH ? new Request(resourceMetadataUrl, request) : request;
+        return await resourceServer.fetch(forLibrary(asked), env, context());
       } catch (error) {
         return failed(error, 'json');
       }
@@ -537,7 +544,7 @@ export async function createOAuthAuthenticator(deps: OAuthAuthenticatorDeps): Pr
   }
 
   /** The fallback when the library gives no challenge: still names where to start, so a connector can begin sign-in. */
-  const fallbackChallenge = `Bearer realm="OAuth", resource_metadata="${oauth.publicBaseUrl}${PROTECTED_RESOURCE_METADATA_PATH}/mcp"`;
+  const fallbackChallenge = `Bearer realm="OAuth", resource_metadata="${resourceMetadataUrl}"`;
 
   async function authenticate(request: Request): Promise<AuthDecision> {
     if (staticAuth !== null) {
