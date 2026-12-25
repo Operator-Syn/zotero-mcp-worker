@@ -7,6 +7,7 @@
  * (the optional `library` argument) and passes it explicitly to each client call.
  */
 
+import { MAX_ITEM_KEYS, parseKeyArguments } from './batch';
 import type { McpCoreEnv, McpHost, StoredObject } from './env';
 import {
   DEFAULT_RENDER_DPI,
@@ -18,12 +19,12 @@ import {
   renderPdfPages,
 } from './render';
 import { readCopy, tenantNamespace } from './retention';
+import { formatSearch, searchLibrary } from './search';
 import {
   authorYear,
   clip,
   htmlToText,
   noteHtmlToText,
-  summaryLine,
   venueOf,
   type ZoteroAnnotationItem,
   type ZoteroCollection,
@@ -43,6 +44,8 @@ import {
   type LibraryInfo,
   type LibraryTarget,
   listLibraries,
+  mapLimit,
+  READ_CONCURRENCY,
   resolveTarget,
   restoreItems,
   singleTenantAccess,
@@ -155,6 +158,8 @@ const LIBRARY_SCHEMA = {
 
 const DEFAULT_STYLE = 'apa';
 const MAX_LIMIT = 50;
+/** The largest `start` offset a search accepts. */
+const MAX_START = 1_000_000;
 
 // ---------------------------------------------------------------------------
 // Argument helpers — a bad argument must fail with a message the model can act
@@ -219,6 +224,14 @@ function optionalInt(args: Record<string, unknown>, name: string, fallback: numb
   const rounded = Math.trunc(parsed);
   if (rounded < min || rounded > max) throw new Error(`"${name}" must be between ${min} and ${max}`);
   return rounded;
+}
+
+/** A true/false argument: absent means false, and anything that is not a boolean is refused rather than guessed at. */
+function optionalFlag(args: Record<string, unknown>, name: string): boolean {
+  const value = args[name];
+  if (value === undefined || value === null) return false;
+  if (typeof value !== 'boolean') throw new Error(`"${name}" must be true or false`);
+  return value;
 }
 
 function requireStringArray(args: Record<string, unknown>, name: string, max: number): string[] {
@@ -478,7 +491,12 @@ const searchItems: ToolDefinition<ReadToolAnnotations> = {
   description:
     'Search the Zotero library and return one line per matching item (key, author year, title, item type). ' +
     'Search runs over titles, creators and years by default; set qmode to "everything" to include full text. ' +
-    'Returns at most `limit` items — use the key with zotero_get_item, zotero_citation or zotero_fulltext.',
+    'Returns at most `limit` items and always says how many matched in total; when more remain it gives the `start` ' +
+    'offset of the next page. Use the key with zotero_get_item, zotero_citation or zotero_fulltext. ' +
+    'The `tag` filter matches a tag on the item itself or on one of its notes, attachments or annotations (as ' +
+    'zotero_tags counts it) and lists the item it belongs to. hasNotes: true keeps only items that have a child note, ' +
+    'hasAnnotations: true only items with PDF annotations; both scan the library by itemType in bounded pages rather ' +
+    'than one request per item, and say so when a scan was cut short.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -492,15 +510,41 @@ const searchItems: ToolDefinition<ReadToolAnnotations> = {
       },
       itemType: {
         type: 'string',
-        description: 'Restrict to one Zotero item type, e.g. journalArticle, conferencePaper, book.',
+        description:
+          'Restrict to one Zotero item type, e.g. journalArticle, conferencePaper, book. "book || thesis" allows ' +
+          'either and "-attachment" excludes a type.',
       },
-      tag: { type: 'string', description: 'Restrict to items carrying this exact tag.' },
+      tag: {
+        type: 'string',
+        description:
+          'Restrict to items carrying this exact tag, on the item itself or on one of its child notes, attachments or ' +
+          'annotations. The item is listed, not the child. Zotero syntax applies: "a || b" is either tag, and a leading ' +
+          '- ("-draft") means items without the tag, judged on the own tags of top-level items only; "\\-x" is a tag ' +
+          'that really starts with a hyphen.',
+      },
       collection: { type: 'string', description: 'Restrict to a collection key (see zotero_collections).' },
       limit: {
         type: 'integer',
         minimum: 1,
         maximum: MAX_LIMIT,
         description: `Items to return, 1-${MAX_LIMIT}. Default 15.`,
+      },
+      start: {
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_START,
+        description:
+          "Offset of the first result, as Zotero's own start parameter. Default 0. A result that has more to show " +
+          'gives the next offset; pass it here.',
+      },
+      hasNotes: {
+        type: 'boolean',
+        description: 'true keeps only items that have at least one child note. false or omitted does not filter.',
+      },
+      hasAnnotations: {
+        type: 'boolean',
+        description:
+          'true keeps only items whose PDF attachments carry at least one annotation. false or omitted does not filter.',
       },
       sort: {
         type: 'string',
@@ -514,37 +558,28 @@ const searchItems: ToolDefinition<ReadToolAnnotations> = {
   async run(env, args, signal, access) {
     const credential = access ?? singleTenantAccess(env);
     const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
-    const q = optionalString(args, 'q');
-    const qmode = optionalEnum(args, 'qmode', ['titleCreatorYear', 'everything'] as const);
-    const itemType = optionalString(args, 'itemType');
-    const tag = optionalString(args, 'tag');
-    const collection = optionalString(args, 'collection');
-    const limit = optionalInt(args, 'limit', 15, 1, MAX_LIMIT);
-    const sort = optionalEnum(args, 'sort', ['dateAdded', 'dateModified', 'title', 'creator', 'date'] as const);
-    const direction = optionalEnum(args, 'direction', ['asc', 'desc'] as const);
+    const query = {
+      q: optionalString(args, 'q'),
+      qmode: optionalEnum(args, 'qmode', ['titleCreatorYear', 'everything'] as const),
+      itemType: optionalString(args, 'itemType'),
+      tag: optionalString(args, 'tag'),
+      collection: optionalString(args, 'collection'),
+      limit: optionalInt(args, 'limit', 15, 1, MAX_LIMIT),
+      start: optionalInt(args, 'start', 0, 0, MAX_START),
+      hasNotes: optionalFlag(args, 'hasNotes'),
+      hasAnnotations: optionalFlag(args, 'hasAnnotations'),
+      sort:
+        optionalEnum(args, 'sort', ['dateAdded', 'dateModified', 'title', 'creator', 'date'] as const) ??
+        'dateModified',
+      direction: optionalEnum(args, 'direction', ['asc', 'desc'] as const) ?? 'desc',
+    };
 
-    const path = collection ? `/collections/${encodeURIComponent(collection)}/items/top` : '/items/top';
-    const { data, total } = await zget<ZoteroItem[]>(
-      credential,
-      library,
-      path,
-      { q, qmode, itemType, tag, limit, sort: sort ?? 'dateModified', direction: direction ?? 'desc' },
-      signal,
+    const outcome = await searchLibrary(credential, library, query, signal);
+    return formatSearch(
+      outcome,
+      query,
+      'Try qmode: "everything" to search full text, drop the tag/collection filter, or list tags with zotero_tags.',
     );
-
-    if (data.length === 0) {
-      return [
-        `No items matched${q ? ` "${q}"` : ''}.`,
-        'Try qmode: "everything" to search full text, drop the tag/collection filter, or list tags with zotero_tags.',
-      ].join('\n');
-    }
-
-    const header =
-      total !== null && total > data.length
-        ? `Showing ${data.length} of ${total} matching items.`
-        : `${data.length} matching item${data.length === 1 ? '' : 's'}.`;
-
-    return [header, '', ...data.map(summaryLine)].join('\n');
   },
 };
 
@@ -930,6 +965,97 @@ const libraries: ToolDefinition<ReadToolAnnotations> = {
 // there" is a result, not a failed call.
 // ---------------------------------------------------------------------------
 
+/** One key's outcome in a batched read: the text it produced, or why it failed. */
+interface KeyOutcome {
+  key: string;
+  text?: string;
+  failure?: string;
+}
+
+/** Upper bounds on a batched answer: per key, and in all. Keys past the total are named, never silently cut. */
+const BATCH_BLOCK_CHARS = 8_000;
+const BATCH_OUTPUT_CHARS = 24_000;
+
+/**
+ * Read each key at the read concurrency, keeping a failure beside the successes instead of discarding them. Only an
+ * abort ends the batch early: a client that went away is not a per-key failure.
+ */
+async function readEach(
+  keys: string[],
+  signal: AbortSignal | undefined,
+  read: (key: string) => Promise<string>,
+): Promise<KeyOutcome[]> {
+  return mapLimit(keys, READ_CONCURRENCY, async (key): Promise<KeyOutcome> => {
+    try {
+      return { key, text: await read(key) };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return { key, failure: error instanceof Error ? error.message : String(error) };
+    }
+  });
+}
+
+/** Cut a block at a line boundary inside the per-key bound, saying how much was left. */
+function clipBlock(text: string): string {
+  if (text.length <= BATCH_BLOCK_CHARS) return text;
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let size = 0;
+  for (const line of lines) {
+    if (size + line.length + 1 > BATCH_BLOCK_CHARS) break;
+    kept.push(line);
+    size += line.length + 1;
+  }
+  const dropped = lines.length - kept.length;
+  return [
+    ...kept,
+    `… [${dropped} more ${dropped === 1 ? 'line' : 'lines'} for this key not shown; ask for this key on its own]`,
+  ].join('\n');
+}
+
+/**
+ * The answer to a batched read: a count line, one block per key in the order given, then the keys left out for size.
+ * It is an error only when every key failed, and then it still carries each key's reason. Failures are short and the
+ * per-key blocks bounded, so what is dropped is whole blocks from the tail, named so a caller can ask for them again.
+ */
+function batchReport(noun: string, outcomes: KeyOutcome[], repeats: number): string {
+  const failed = outcomes.filter((outcome) => outcome.failure !== undefined).length;
+  const listed = outcomes.length - failed;
+  const head = [
+    `${outcomes.length} ${noun}${outcomes.length === 1 ? '' : 's'} asked about: ${listed} listed, ${failed} failed.`,
+  ];
+  if (repeats > 0) head.push(`${repeats} repeated ${repeats === 1 ? 'key' : 'keys'} ignored.`);
+
+  const blocks = outcomes.map((outcome) =>
+    outcome.failure !== undefined
+      ? `== ${outcome.key} == FAILED: ${outcome.failure}`
+      : `== ${outcome.key} ==\n${clipBlock(outcome.text ?? '')}`,
+  );
+  const shown: string[] = [];
+  const left: string[] = [];
+  let size = head.join('\n').length;
+  for (const [index, block] of blocks.entries()) {
+    if (left.length === 0 && size + block.length + 2 <= BATCH_OUTPUT_CHARS) {
+      shown.push(block);
+      size += block.length + 2;
+    } else {
+      left.push((outcomes[index] as KeyOutcome).key);
+    }
+  }
+  const tail =
+    left.length === 0
+      ? []
+      : [
+          `Left out to stay within the output size: ${left.join(', ')}. They were read but not shown; call again with just those keys.`,
+        ];
+
+  const text = [...head, '', ...shown, ...(tail.length > 0 ? ['', ...tail] : [])]
+    .join('\n\n')
+    .replace(/\n\n\n+/g, '\n\n');
+  if (listed === 0) throw new Error(text);
+  return text;
+}
+
 const listChildren: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_list_children',
   title: "List an item's attachments and notes",
@@ -937,73 +1063,94 @@ const listChildren: ToolDefinition<ReadToolAnnotations> = {
   description:
     'List the child items of one item by key. An attachment is reported as key, filename, contentType and linkMode; ' +
     'a note as key plus the first 200 characters of plain text. Says plainly when the item has no children, and when ' +
-    'it has children but no attachments, so "no PDF is held" never comes back as an empty answer.',
+    'it has children but no attachments, so "no PDF is held" never comes back as an empty answer. ' +
+    `Pass \`itemKey\` for one item, or \`itemKeys\` for up to ${MAX_ITEM_KEYS} items in one call (not both): the answer ` +
+    'has one block per key, a key that fails is reported beside the ones that worked, and any block left out for size ' +
+    'is named.',
   inputSchema: {
     type: 'object',
     properties: {
       library: LIBRARY_SCHEMA,
       itemKey: { type: 'string', description: 'Parent item key, e.g. XAAY76XG.' },
+      itemKeys: {
+        type: 'array',
+        items: { type: 'string' },
+        minItems: 1,
+        maxItems: MAX_ITEM_KEYS,
+        description: `Parent item keys, 1-${MAX_ITEM_KEYS}, instead of itemKey. Repeats are fetched once.`,
+      },
     },
-    required: ['itemKey'],
     additionalProperties: false,
   },
   async run(env, args, signal, access) {
     const credential = access ?? singleTenantAccess(env);
     const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
-    const itemKey = requireKey(args, 'itemKey');
+    const parsed = parseKeyArguments(args, 'itemKey');
+    if (!parsed.ok) throw new Error(parsed.message);
 
-    const { data } = await zget<ZoteroItem[]>(
-      credential,
-      library,
-      `/items/${encodeURIComponent(itemKey)}/children`,
-      {},
-      signal,
-    );
-
-    if (data.length === 0) {
-      return `${itemKey} has no child items. No attachments exist and no notes are attached.`;
-    }
-
-    const attachments = data.filter((child) => child.data.itemType === 'attachment');
-    const notes = data.filter((child) => child.data.itemType === 'note');
-    const other = data.length - attachments.length - notes.length;
-
-    const counts = [
-      `${attachments.length} attachment${attachments.length === 1 ? '' : 's'}`,
-      `${notes.length} note${notes.length === 1 ? '' : 's'}`,
-    ];
-    if (other > 0) counts.push(`${other} other child item${other === 1 ? '' : 's'}`);
-    const header = [
-      `${itemKey} has ${data.length} child item${data.length === 1 ? '' : 's'}: ${counts.join(', ')}.`,
-      attachments.length === 0 ? 'No attachments exist — no PDF or file is held for this item.' : null,
-    ]
-      .filter(Boolean)
-      .join(' ');
-
-    const lines = [
-      ...attachments.map((child) => {
-        const childData = child.data;
-        return [
-          child.key,
-          'attachment',
-          childData.filename ?? childData.title ?? '(no filename)',
-          childData.contentType ?? '(unknown type)',
-          childData.linkMode ?? '(unknown link mode)',
-        ].join(' | ');
-      }),
-      ...notes.map((child) => {
-        const plain = noteHtmlToText(child.data.note ?? '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (plain === '') return [child.key, 'note', '(no text)'].join(' | ');
-        const cut = clip(plain, 200);
-        return [child.key, 'note', cut.truncated ? `${cut.text}… [truncated]` : cut.text].join(' | ');
-      }),
-    ];
-
-    return lines.length === 0 ? header : [header, '', ...lines].join('\n');
+    const one = (itemKey: string) => childrenOf(credential, library, itemKey, signal);
+    if (!parsed.batched) return one(parsed.keys[0] as string);
+    return batchReport('item', await readEach(parsed.keys, signal, one), parsed.duplicates);
   },
 };
+
+async function childrenOf(
+  credential: ZoteroAccess | McpCoreEnv,
+  library: LibraryTarget,
+  itemKey: string,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const { data } = await zget<ZoteroItem[]>(
+    credential,
+    library,
+    `/items/${encodeURIComponent(itemKey)}/children`,
+    {},
+    signal,
+  );
+
+  if (data.length === 0) {
+    return `${itemKey} has no child items. No attachments exist and no notes are attached.`;
+  }
+
+  const attachments = data.filter((child) => child.data.itemType === 'attachment');
+  const notes = data.filter((child) => child.data.itemType === 'note');
+  const other = data.length - attachments.length - notes.length;
+
+  const counts = [
+    `${attachments.length} attachment${attachments.length === 1 ? '' : 's'}`,
+    `${notes.length} note${notes.length === 1 ? '' : 's'}`,
+  ];
+  if (other > 0) counts.push(`${other} other child item${other === 1 ? '' : 's'}`);
+  const header = [
+    `${itemKey} has ${data.length} child item${data.length === 1 ? '' : 's'}: ${counts.join(', ')}.`,
+    attachments.length === 0 ? 'No attachments exist — no PDF or file is held for this item.' : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const lines = [
+    ...attachments.map((child) => {
+      const childData = child.data;
+      return [
+        child.key,
+        'attachment',
+        childData.filename ?? childData.title ?? '(no filename)',
+        childData.contentType ?? '(unknown type)',
+        childData.linkMode ?? '(unknown link mode)',
+      ].join(' | ');
+    }),
+    ...notes.map((child) => {
+      const plain = noteHtmlToText(child.data.note ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (plain === '') return [child.key, 'note', '(no text)'].join(' | ');
+      const cut = clip(plain, 200);
+      return [child.key, 'note', cut.truncated ? `${cut.text}… [truncated]` : cut.text].join(' | ');
+    }),
+  ];
+
+  return lines.length === 0 ? header : [header, '', ...lines].join('\n');
+}
 
 const getNote: ToolDefinition<ReadToolAnnotations> = {
   name: 'zotero_get_note',
@@ -1078,76 +1225,97 @@ const getAnnotations: ToolDefinition<ReadToolAnnotations> = {
   description:
     'List the annotations on a PDF attachment: one line per annotation with type, colour, page label, pageIndex, ' +
     'quoted text and comment. Long quotes are clipped with an explicit marker. If the key is not an attachment, or ' +
-    'the attachment carries no annotations, the answer says so in words.',
+    'the attachment carries no annotations, the answer says so in words. ' +
+    `Pass \`attachmentKey\` for one attachment, or \`attachmentKeys\` for up to ${MAX_ITEM_KEYS} in one call (not both): ` +
+    'the answer has one block per key, a key that fails is reported beside the ones that worked, and any block left ' +
+    'out for size is named.',
   inputSchema: {
     type: 'object',
     properties: {
       library: LIBRARY_SCHEMA,
       attachmentKey: { type: 'string', description: 'Key of the PDF attachment item (itemType attachment).' },
+      attachmentKeys: {
+        type: 'array',
+        items: { type: 'string' },
+        minItems: 1,
+        maxItems: MAX_ITEM_KEYS,
+        description: `Keys of PDF attachment items, 1-${MAX_ITEM_KEYS}, instead of attachmentKey. Repeats are fetched once.`,
+      },
     },
-    required: ['attachmentKey'],
     additionalProperties: false,
   },
   async run(env, args, signal, access) {
     const credential = access ?? singleTenantAccess(env);
     const library = await resolveTarget(env, credential, optionalString(args, 'library'), signal);
-    const attachmentKey = requireKey(args, 'attachmentKey');
+    const parsed = parseKeyArguments(args, 'attachmentKey');
+    if (!parsed.ok) throw new Error(parsed.message);
 
-    const record = await zget<ZoteroItem>(
-      credential,
-      library,
-      `/items/${encodeURIComponent(attachmentKey)}`,
-      { include: 'data' },
-      signal,
-    );
-    const data: ZoteroItemData = record.data.data;
-    if (!data || typeof data.itemType !== 'string') {
-      throw new Error(
-        `${attachmentKey} did not return an item record — pass an attachment key from zotero_list_children`,
-      );
-    }
-    if (data.itemType !== 'attachment') {
-      throw new Error(
-        `${attachmentKey} is a ${data.itemType}, not an attachment — annotations belong to the PDF attachment. ` +
-          `Call zotero_list_children with ${attachmentKey} to find its attachment key, then pass that here.`,
-      );
-    }
-
-    const { data: annotations } = await zget<ZoteroAnnotationItem[]>(
-      credential,
-      library,
-      `/items/${encodeURIComponent(attachmentKey)}/children`,
-      { itemType: 'annotation' },
-      signal,
-    );
-
-    const name = data.filename ?? data.title;
-    if (annotations.length === 0) {
-      return `${attachmentKey}${name ? ` (${name})` : ''} has no annotations — the PDF is held, but nothing is highlighted or commented.`;
-    }
-
-    const lines = annotations.map((annotation) => {
-      const annotationData = annotation.data;
-      const pageIndex = annotationPageIndex(annotationData.annotationPosition);
-      const quote = clip(annotationData.annotationText?.trim() ?? '', 300);
-      const comment = clip(annotationData.annotationComment?.trim() ?? '', 300);
-      return [
-        annotation.key,
-        annotationData.annotationType ?? 'annotation',
-        annotationData.annotationColor ?? 'no color',
-        annotationData.annotationPageLabel ? `p. ${annotationData.annotationPageLabel}` : '(no page label)',
-        pageIndex === null ? null : `pageIndex ${pageIndex}`,
-        quote.text === '' ? '(no quoted text)' : `"${quote.text}${quote.truncated ? '… [truncated]' : ''}"`,
-        comment.text === '' ? null : `comment: ${comment.text}${comment.truncated ? '… [truncated]' : ''}`,
-      ]
-        .filter(Boolean)
-        .join(' | ');
-    });
-
-    const header = `${annotations.length} annotation${annotations.length === 1 ? '' : 's'} on ${attachmentKey}${name ? ` (${name})` : ''}.`;
-    return [header, '', ...lines].join('\n');
+    const one = (attachmentKey: string) => annotationsOf(credential, library, attachmentKey, signal);
+    if (!parsed.batched) return one(parsed.keys[0] as string);
+    return batchReport('attachment', await readEach(parsed.keys, signal, one), parsed.duplicates);
   },
 };
+
+async function annotationsOf(
+  credential: ZoteroAccess | McpCoreEnv,
+  library: LibraryTarget,
+  attachmentKey: string,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const record = await zget<ZoteroItem>(
+    credential,
+    library,
+    `/items/${encodeURIComponent(attachmentKey)}`,
+    { include: 'data' },
+    signal,
+  );
+  const data: ZoteroItemData = record.data.data;
+  if (!data || typeof data.itemType !== 'string') {
+    throw new Error(
+      `${attachmentKey} did not return an item record — pass an attachment key from zotero_list_children`,
+    );
+  }
+  if (data.itemType !== 'attachment') {
+    throw new Error(
+      `${attachmentKey} is a ${data.itemType}, not an attachment — annotations belong to the PDF attachment. ` +
+        `Call zotero_list_children with ${attachmentKey} to find its attachment key, then pass that here.`,
+    );
+  }
+
+  const { data: annotations } = await zget<ZoteroAnnotationItem[]>(
+    credential,
+    library,
+    `/items/${encodeURIComponent(attachmentKey)}/children`,
+    { itemType: 'annotation' },
+    signal,
+  );
+
+  const name = data.filename ?? data.title;
+  if (annotations.length === 0) {
+    return `${attachmentKey}${name ? ` (${name})` : ''} has no annotations — the PDF is held, but nothing is highlighted or commented.`;
+  }
+
+  const lines = annotations.map((annotation) => {
+    const annotationData = annotation.data;
+    const pageIndex = annotationPageIndex(annotationData.annotationPosition);
+    const quote = clip(annotationData.annotationText?.trim() ?? '', 300);
+    const comment = clip(annotationData.annotationComment?.trim() ?? '', 300);
+    return [
+      annotation.key,
+      annotationData.annotationType ?? 'annotation',
+      annotationData.annotationColor ?? 'no color',
+      annotationData.annotationPageLabel ? `p. ${annotationData.annotationPageLabel}` : '(no page label)',
+      pageIndex === null ? null : `pageIndex ${pageIndex}`,
+      quote.text === '' ? '(no quoted text)' : `"${quote.text}${quote.truncated ? '… [truncated]' : ''}"`,
+      comment.text === '' ? null : `comment: ${comment.text}${comment.truncated ? '… [truncated]' : ''}`,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+  });
+
+  const header = `${annotations.length} annotation${annotations.length === 1 ? '' : 's'} on ${attachmentKey}${name ? ` (${name})` : ''}.`;
+  return [header, '', ...lines].join('\n');
+}
 
 // ---------------------------------------------------------------------------
 // PDF storage. The download itself is a GET through the read client; the only
@@ -2203,18 +2371,37 @@ export function changesZotero(name: string): boolean {
   return tool.annotations.readOnlyHint !== true;
 }
 
-/** Exported for the tool listing: everything a host needs, nothing internal. */
-export function toolCatalog(): {
+/** The tools whose cost a host's pacing note describes: the ones that batch keys or can fetch several pages. */
+const PACING_TOOLS: ReadonlySet<string> = new Set(['zotero_search', 'zotero_list_children', 'zotero_get_annotations']);
+
+/** The most characters of a host's note a client is shown; a runaway note must not swamp a description. */
+const MAX_PACING_NOTE_CHARS = 1000;
+
+/** The host's pacing note as it will be shown: trimmed and bounded, or null when there is none. */
+export function pacingNoteOf(host: McpHost | undefined): string | null {
+  const note = host?.pacingNote;
+  if (typeof note !== 'string') return null;
+  const trimmed = note.trim();
+  return trimmed === '' ? null : trimmed.slice(0, MAX_PACING_NOTE_CHARS);
+}
+
+/**
+ * Exported for the tool listing: everything a host needs, nothing internal. A host that meters its callers passes
+ * itself, and its pacing note joins the descriptions it applies to; with no host, or none that supplies one, the
+ * catalogue carries no deployment's limits.
+ */
+export function toolCatalog(host?: McpHost): {
   name: string;
   title: string;
   description: string;
   annotations: ToolAnnotations;
   inputSchema: Record<string, unknown>;
 }[] {
+  const note = pacingNoteOf(host);
   return TOOLS.map(({ name, title, description, annotations, inputSchema }) => ({
     name,
     title,
-    description,
+    description: note !== null && PACING_TOOLS.has(name) ? `${description} ${note}` : description,
     annotations,
     inputSchema,
   }));

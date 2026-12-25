@@ -74,6 +74,14 @@ export interface DownloadLink {
  */
 export interface McpHost {
   /**
+   * A sentence about the host's own limits, for a client to read: what a call costs, how fast it refills. The core
+   * says what its tools do and nothing about any deployment's pacing, so a host that meters its callers supplies the
+   * wording and a host that does not (a self-hosted server) supplies none and shows none. It is appended to the
+   * descriptions of the tools whose cost it changes and to the server instructions, in `tools/list`, `server/discover`
+   * and `initialize` alike. Plain text, trimmed and cut at 1,000 characters; blank means none.
+   */
+  pacingNote?: string;
+  /**
    * Make a URL for one stored copy, for clients that will not pass an embedded file to the model. Called for
    * tenant requests only, after the copy is stored. Return null, never throw, when no link can be made: a
    * missing link never fails the download.

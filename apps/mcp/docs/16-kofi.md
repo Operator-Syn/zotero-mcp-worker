@@ -31,7 +31,7 @@ In order, and each step ends the request when it fails:
 
 Only a payment that is all of these:
 
-- `type === 'Donation'`. A membership, a commission and a shop order are not donations.
+- `type` is `Donation` (a one-time tip) or `Subscription` (a monthly or membership payment, issue #364). A commission and a shop order buy something, so they are not donations. Each payment with its own `kofi_transaction_id` earns one code; Ko-fi does not document whether a renewal gets a new one, and if it reused the first the renewal would be answered as a replay.
 - `currency === DONATION_CURRENCY` (`USD`), exactly.
 - An `amount` that `donationAmountAccepted` passes against Ko-fi's own floor `KOFI_DONATION_MIN_AMOUNT` (`1.00`): a plain decimal at or above that floor and at or below `DONATION_MAX_AMOUNT` (`500.00`), compared as integers. PayPal's `DONATION_MIN_AMOUNT` (`1.25`) is not the Ko-fi floor. **A payment over the ceiling is ignored the same as one under the floor**, because a payment's value is the same constant for every amount and a donation that large is a conversation for the operator, not a Worker.
 
@@ -41,11 +41,11 @@ A qualifying payment is recorded `pending` when it carries a usable `email` (`is
 
 ## The outcomes
 
-Every delivery that passes the token leaves one `kofi_donations` row, keyed on `kofi_transaction_id`. The first delivery inserts it with `INSERT ... ON CONFLICT DO NOTHING RETURNING`; an empty answer means an earlier delivery owns the payment. The row is then read; a row that somehow vanished answers `500 { error: 'internal' }`. Every recorded delivery answers `200 { received: true, outcome, created }`: `outcome` is the stored row's outcome (the first delivery's decision) and `created` is true only for the delivery that inserted the row, false on a replay. A downstream consumer — the dedicated n8n stack's `kofi-010-donation-email` workflow — emails the donor only when `outcome: 'pending'` (first delivery or replay), asking the Worker's email state endpoints whether the send is still unsent; the classification rules stay here and are never repeated there. A database failure answers `500 { error: 'internal' }` so Ko-fi retries.
+Every delivery that passes the token leaves one `kofi_donations` row, keyed on `kofi_transaction_id`. The first delivery inserts it with `INSERT ... ON CONFLICT DO NOTHING RETURNING`; an empty answer means an earlier delivery owns the payment. The row is then read; a row that somehow vanished answers `500 { error: 'internal' }`. Every recorded delivery answers `200 { received: true, outcome, created }`: `outcome` is the stored row's outcome (the first delivery's decision) and `created` is true only for the delivery that inserted the row, false on a replay. A downstream consumer — the dedicated n8n stack: its `kofi-001-webhook-intake` receiver logs every incoming delivery's claimed `type` and facts before handing it to `kofi-010-donation-email`, which emails the donor only when `outcome: 'pending'` (first delivery or replay), asking the Worker's email state endpoints whether the send is still unsent; the classification rules stay here and are never repeated there. A database failure answers `500 { error: 'internal' }` so Ko-fi retries.
 
 | `outcome`          | Meaning                                                                                                       | Answer | Redeemable |
 | ------------------ | ------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
-| `ignored:type`     | Not a `Donation`                                                                                              | `200`  | no         |
+| `ignored:type`     | Neither a `Donation` nor a `Subscription`                                                                     | `200`  | no         |
 | `ignored:currency` | Not `USD`                                                                                                     | `200`  | no         |
 | `ignored:amount`   | Not a plain decimal inside the Ko-fi donation range ($1.00 to $500.00)                                        | `200`  | no         |
 | `no_email`         | A qualifying donation with no usable address Ko-fi shared; the operator settles it by hand                    | `200`  | no         |
@@ -96,9 +96,11 @@ the status, attempt count and timestamps — never the donor's address, the rede
 **The delivery guarantee is at-least-once with a bounded duplicate window, never exact-once:** Gmail
 has no idempotency key, so if Gmail accepts the message and the execution dies (or times out) before
 `/kofi/email/sent` marks it sent, the state stays `sending` and after the lease a Ko-fi retry may
-send again. The workflow answers Ko-fi `500` on a Gmail failure (`email_failed`) so the retry is
-meaningful, and `200` on `sent`/`not_claimable`/`email_already_sent`. `apps/n8n/workflows/kofi-010-donation-email/README.md`
-owns the workflow's side and the full guarantee wording.
+send again. `kofi-010-donation-email` returns `email_retry` on a Gmail failure (`email_failed`) and
+`ok` on `sent`/`not_claimable`/`email_already_sent`, so the intake answers Ko-fi `500` or `200`
+accordingly and the retry is meaningful. `apps/n8n/workflows/kofi-001-webhook-intake/README.md`
+and `apps/n8n/workflows/kofi-010-donation-email/README.md` own the workflow's side and the full
+guarantee wording.
 
 ## Claiming a payment
 

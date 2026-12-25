@@ -43,7 +43,7 @@ Because the whole batch is one weight in one statement, a refusal moves nothing:
 a batch the daily cap cannot cover leaves both counter rows exactly where they
 were, and a batch the bucket cannot cover leaves its tokens and instant exactly
 where they were. The calls before the refused entry are not charged. A batch
-heavier than the whole bucket — more than 120 read-equivalents unboosted, six
+heavier than the whole bucket — more than 360 read-equivalents unboosted, eighteen
 renders — can never fit a single draw and is refused `rate_limit` outright; a
 client that large has to split it. The pricing constants and the cap of four
 renders per tenant are unchanged.
@@ -75,17 +75,47 @@ would hand the next request a free refill.
 
 | Constant                 | Value | Meaning                                 |
 | ------------------------ | ----- | --------------------------------------- |
-| `RATE_BURST`             | 120   | read-equivalents spendable at once      |
+| `RATE_BURST`             | 360   | read-equivalents spendable at once      |
 | `RATE_REFILL_PER_SECOND` | 1     | 60 read-equivalents a minute, sustained |
 
 An assistant making a handful of calls per turn never meets it. A loop that would
-spend 10,000 in a minute is stopped at 120 and then paced at 60 a minute. A
-render's burst is six and its sustained ceiling three a minute, which is the
+spend 10,000 in a minute is stopped at 360 and then paced at 60 a minute; an
+empty bucket takes six minutes to refill. A
+render's burst is eighteen and its sustained ceiling three a minute, which is the
 intended consequence of charging a single-flight renderer its own weight.
 
 Both numbers are arguments to `consumeRate`, and the `usage_rate` table is one
 row per tenant regardless of them — so a tier or a route-specific limit is a
 caller's decision later, not a migration.
+
+## A call is charged by the Zotero requests it can make (issues #363, #372)
+
+Every tool is priced by the upstream Zotero requests its worst case makes, decided from the arguments **before anything upstream**: the gate prices each `tools/call` with `toolReadUnits` (`@zmcp/mcp-core`, `src/batch.ts`) and charges that many read units on the bucket and on the daily cap together. A request that spends several Zotero calls cannot cost one, or batching would be a way round the limit, and a record that costs three cannot cost one, or the detail tools would be the cheap way to walk a library.
+
+| Call                                                                       | Read units                                                   |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `zotero_collections`, `zotero_tags`, `zotero_get_note`, `zotero_libraries` | 1                                                            |
+| `zotero_list_children`, per distinct key                                   | 1, at most 25 keys                                           |
+| `zotero_get_annotations`, per distinct key                                 | 2 (the item and its children), at most 25                    |
+| `zotero_get_item`, `zotero_fulltext`                                       | 3 (record, children, collections or full text)               |
+| `zotero_citation`, per key given                                           | 1 each, at most 25                                           |
+| `zotero_download_pdf`, `zotero_pdf_pages`                                  | 2 Zotero requests (the render weight is charged beside them) |
+| `zotero_search` with a `tag`                                               | 3 (the search and up to two parent lookups)                  |
+| `zotero_search` with `hasNotes: true`                                      | 9                                                            |
+| with `hasAnnotations: true`                                                | 13                                                           |
+| with both                                                                  | 18                                                           |
+| with a tag as well                                                         | 4 pages × 3 calls + the scans, up to 26                      |
+| `zotero_create_item`, `zotero_create_collection`                           | 2 (one write, one read-back)                                 |
+| `zotero_update_item`, per item                                             | 1, plus 1 when no `version` was supplied, plus 1 read-back   |
+| `zotero_trash_item`, `zotero_restore_item`, per key                        | 2, plus 1 read-back                                          |
+| `zotero_delete_item`, per key                                              | 2, plus 1 read-back                                          |
+| `zotero_update_collection`, `zotero_delete_collection`                     | 3 (version, write, read-back)                                |
+
+The numbers are the upstream calls the call can make, worst case, from the same constants and validators the tool is bounded by, and `tests/pricing.test.ts` drives every tool at its worst case against a fake Zotero, counts the real requests and fails the moment a handler makes more than its price. The price is the ceiling and is never refunded: a cheaper answer when the library turns out small would be a price a caller could farm. The tool and the gate read the arguments through the same parser, so they cannot disagree. A malformed argument (an over-long list, a non-string entry, both key forms at once, a flag that is not `true` or `false`, a `confirm` that does not match) is refused by the tool before any request and is charged one, because a refusal does no upstream work. A repeated key is charged and fetched once. Library resolution costs nothing (a tenant's reach is local) and retries — the read client's 429 retry and the write client's one 412 retry — are not charged. The sum over a JSON-RPC batch is one draw on the bucket, so a request whose units add up to more than the bucket (360, or 720 boosted) can never fit; the refusal says to split it instead of to retry. The render weight is unchanged.
+
+## What clients are told
+
+The burst, the refill, the boost, the per-call charges and what a search or a write can cost are said to clients in one sentence, `hostedPacingNote()` in `src/pacing.ts`, built from the constants and `toolReadUnits` that enforce them. The MCP core has no copy of it: `dispatchTenantPost` hands it to `handleMcpPost` as `McpHost.pacingNote` for both tenant credentials, and the core appends it to `zotero_search`, `zotero_list_children` and `zotero_get_annotations` in `tools/list` and to the instructions in `server/discover` and `initialize`. The deployment credential is not metered, passes no host, and reads nothing about pacing; neither does any self-hosted server.
 
 ## The refusal
 
@@ -130,7 +160,7 @@ paced. Only `TENANCY_MODE=on` paths reach `consumeRate`.
 
 ## A boosted tenant
 
-A tenant with a donation boost gets double the bucket: a burst of **240** that
+A tenant with a donation boost gets double the bucket: a burst of **720** that
 refills at **2 per second**. `continueWithTenant` passes
 `limits.rateBurst` and `limits.rateRefillPerSecond` from
 `effectiveLimits(tenant.boostUntil, now)` into `consumeRate`; the numbers come

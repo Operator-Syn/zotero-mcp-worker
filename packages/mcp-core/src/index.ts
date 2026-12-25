@@ -7,6 +7,15 @@
  * says what each of those must do, and `AGENTS.md` says what may never be imported from here.
  */
 
+export {
+  ANNOTATION_SCAN_PAGES,
+  ATTACHMENT_LOOKUPS,
+  FLAG_SEARCH_PAGES,
+  MAX_ITEM_KEYS,
+  NOTE_SCAN_PAGES,
+  TAG_RESOLVE_CALLS,
+  toolReadUnits,
+} from './batch';
 export type { DownloadLink, McpCoreEnv, McpHost, ObjectStore, StoredObject, StoredObjectBody } from './env';
 export { handleMcpPost, MAX_BATCH, methodNotAllowed } from './mcp';
 export type { ReachAccess, ReachGroup, ReachInput, ReachPermissions, ReachResult, ReachTarget } from './reach';
