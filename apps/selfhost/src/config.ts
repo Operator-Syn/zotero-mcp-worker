@@ -7,6 +7,7 @@
  * `ZOTERO_WRITE_ENABLED` is absent, so this host must always say the word explicitly.
  */
 
+import { join } from 'node:path';
 import type { McpCoreEnv } from '@zmcp/mcp-core';
 
 export const DEFAULT_PORT = 8765;
@@ -22,6 +23,23 @@ export const MAX_TOKEN_LENGTH = 4096;
 /** Names a browser or a local client reaches this server by when nothing else is configured. */
 export const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
+/** How a caller proves who it is: the static bearer token (the default), Google sign-in with OAuth, or both. */
+export const AUTH_MODES = ['bearer', 'oauth', 'both'] as const;
+export type AuthMode = (typeof AUTH_MODES)[number];
+/** The only https hosts a connector may register a redirect URI on unless the operator names more. */
+export const DEFAULT_REDIRECT_HOSTS: readonly string[] = ['claude.ai', 'chatgpt.com'];
+/** A personal server has a handful of accounts; more than this is a pasted directory, not an allow-list. */
+export const MAX_ALLOWED_EMAILS = 50;
+/** Every setting only Google sign-in reads. Set while the mode is `bearer`, they would be silently ignored: a refusal. */
+const OAUTH_SETTINGS = [
+  'PUBLIC_BASE_URL',
+  'GOOGLE_CLIENT_ID',
+  'GOOGLE_CLIENT_SECRET',
+  'OAUTH_ALLOWED_EMAILS',
+  'OAUTH_STATE_DIR',
+  'OAUTH_REDIRECT_HOSTS',
+] as const;
+
 export class ConfigError extends Error {
   readonly problems: readonly string[];
 
@@ -32,11 +50,30 @@ export class ConfigError extends Error {
   }
 }
 
+/** What Google sign-in needs, present only when `authMode` is `oauth` or `both`. The secret is never logged. */
+export interface OAuthConfig {
+  /** The address clients reach this server at, as an origin: the OAuth issuer, and the base of every URL it publishes. */
+  publicBaseUrl: string;
+  /** The one resource tokens are issued for, and the audience they are bound to: `<publicBaseUrl>/mcp`. */
+  resource: string;
+  googleClientId: string;
+  googleClientSecret: string;
+  /** Lower-case, exact Google account addresses. Never empty. */
+  allowedEmails: readonly string[];
+  /** The https host names a connector may register a redirect URI on (loopback is always allowed). */
+  redirectHosts: readonly string[];
+  /** Where registered clients, grants and token hashes are kept between restarts. */
+  stateDir: string;
+}
+
 export interface Config {
   bindAddress: string;
   port: number;
-  /** The bearer token callers must present. Never logged. */
-  token: string;
+  authMode: AuthMode;
+  /** The static bearer token callers may present, or null when the mode is `oauth`. Never logged. */
+  token: string | null;
+  /** Google sign-in, or null when the mode is `bearer`. */
+  oauth: OAuthConfig | null;
   maxBodyBytes: number;
   /** Lower-case hostnames this server answers to, loopback names included. Port is not part of the name. */
   allowedHosts: readonly string[];
@@ -119,19 +156,97 @@ function hostnameEntry(entry: string): string | null {
   }
 }
 
+/** `https` only, except a loopback name for trying it on one machine; the address alone, with no path or credentials. */
+function publicOrigin(raw: string, problems: string[]): URL | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    problems.push('PUBLIC_BASE_URL must be an https address such as https://mcp.example.com');
+    return null;
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK_HOSTS.includes(url.hostname))) {
+    problems.push('PUBLIC_BASE_URL must be https; plain http is accepted only for localhost, 127.0.0.1 and [::1]');
+    return null;
+  }
+  if (url.username !== '' || url.password !== '') {
+    problems.push('PUBLIC_BASE_URL must not carry a user name or password');
+    return null;
+  }
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '') {
+    problems.push('PUBLIC_BASE_URL must be the address alone, with no path, query or fragment: serve it at the root');
+    return null;
+  }
+  return url;
+}
+
+const EMAIL_ADDRESS =
+  /^[a-z0-9.!#$%&'+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+
+/** Exact Google account addresses, lower-cased and de-duplicated. A wildcard or a bare domain is a refusal, not a guess. */
+function emailList(raw: string, problems: string[]): string[] {
+  const entries = raw.split(/[\s,;]+/).filter((entry) => entry !== '');
+  const emails: string[] = [];
+  entries.forEach((entry, index) => {
+    const email = entry.toLowerCase();
+    if (email.length > 254 || !EMAIL_ADDRESS.test(email)) {
+      problems.push(
+        `OAUTH_ALLOWED_EMAILS entry ${index + 1} is not a plain email address (wildcards, domains and display names are not supported)`,
+      );
+    } else if (!emails.includes(email)) {
+      emails.push(email);
+    }
+  });
+  if (entries.length > MAX_ALLOWED_EMAILS) {
+    problems.push(`OAUTH_ALLOWED_EMAILS lists ${entries.length} entries; at most ${MAX_ALLOWED_EMAILS} are accepted`);
+  }
+  return emails;
+}
+
+/** Host names a connector may register on: the built-in two, then the operator's, each a plain name with a dot. */
+function redirectHostList(raw: string, problems: string[]): string[] {
+  const hosts = [...DEFAULT_REDIRECT_HOSTS];
+  for (const entry of raw.split(/[\s,;]+/).filter((item) => item !== '')) {
+    const hostname = hostnameEntry(entry);
+    if (hostname === null || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(hostname) || /^[0-9.]+$/.test(hostname)) {
+      problems.push('OAUTH_REDIRECT_HOSTS entries must be plain host names such as app.example.com');
+    } else if (!hosts.includes(hostname)) {
+      hosts.push(hostname);
+    }
+  }
+  return hosts;
+}
+
+/** A Google OAuth client ID or secret: one unbroken string. Never quoted back. */
+function googleCredential(env: Record<string, string | undefined>, name: string, problems: string[]): string {
+  const value = text(env, name);
+  if (value === '') problems.push(`${name} is required: it comes from the OAuth client you create in Google Cloud`);
+  else if (/[\s\p{Cc}]/u.test(value) || value.length > 256) problems.push(`${name} is not a valid value`);
+  return value;
+}
+
 export function loadConfig(env: Record<string, string | undefined>): Config {
   const problems: string[] = [];
 
-  // Surrounding whitespace is trimmed (a `.env` line ending, a copied value); whitespace inside is refused below.
-  const token = text(env, 'MCP_AUTH_TOKEN');
-  if (token === '') {
-    problems.push(
-      'MCP_AUTH_TOKEN is required: the bearer token every request must present (try `openssl rand -hex 32`)',
-    );
-  } else {
-    const reason = tokenProblem(token);
-    if (reason !== null)
-      problems.push(`MCP_AUTH_TOKEN ${reason}; use a generated secret such as \`openssl rand -hex 32\``);
+  const modeText = text(env, 'MCP_AUTH_MODE').toLowerCase();
+  const authMode = AUTH_MODES.find((mode) => mode === modeText) ?? (modeText === '' ? 'bearer' : null);
+  if (authMode === null) problems.push('MCP_AUTH_MODE must be "bearer", "oauth" or "both" (unset means bearer)');
+  const wantsToken = authMode !== 'oauth';
+
+  // Surrounding whitespace is trimmed (a `.env` line ending, a copied value); whitespace inside is refused below. In
+  // `oauth` mode no static token is accepted, so nothing is read from the variable: a refusal about a value the server
+  // would never use is noise, and a token that stays in a shared `.env` is simply not honoured.
+  const token = wantsToken ? text(env, 'MCP_AUTH_TOKEN') : '';
+  if (wantsToken) {
+    if (token === '') {
+      problems.push(
+        'MCP_AUTH_TOKEN is required: the bearer token every request must present (try `openssl rand -hex 32`)',
+      );
+    } else {
+      const reason = tokenProblem(token);
+      if (reason !== null)
+        problems.push(`MCP_AUTH_TOKEN ${reason}; use a generated secret such as \`openssl rand -hex 32\``);
+    }
   }
 
   const zoteroKey = text(env, 'ZOTERO_API_KEY');
@@ -139,8 +254,50 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     problems.push('ZOTERO_API_KEY is required: a Zotero Web API key from https://www.zotero.org/settings/keys');
   } else if (/\s/.test(zoteroKey)) {
     problems.push('ZOTERO_API_KEY must not contain whitespace');
-  } else if (zoteroKey === token) {
+  } else if (token !== '' && zoteroKey === token) {
     problems.push('ZOTERO_API_KEY and MCP_AUTH_TOKEN must differ: one leaked value would otherwise give up both');
+  }
+
+  const storeDir = text(env, 'STORE_DIR') || './data';
+  let oauth: OAuthConfig | null = null;
+  let publicHost: string | null = null;
+  if (authMode === 'bearer') {
+    const stray = OAUTH_SETTINGS.filter((name) => text(env, name) !== '');
+    if (stray.length > 0) {
+      problems.push(
+        `${stray.join(', ')} ${stray.length === 1 ? 'is' : 'are'} set but MCP_AUTH_MODE is bearer, which would ignore ${stray.length === 1 ? 'it' : 'them'}: set MCP_AUTH_MODE to "oauth" (or "both"), or remove ${stray.length === 1 ? 'it' : 'them'}`,
+      );
+    }
+  } else if (authMode !== null) {
+    const rawBase = text(env, 'PUBLIC_BASE_URL');
+    const base = rawBase === '' ? null : publicOrigin(rawBase, problems);
+    if (rawBase === '') {
+      problems.push(
+        'PUBLIC_BASE_URL is required: the https address clients reach this server at, such as https://mcp.example.com',
+      );
+    }
+    const googleClientId = googleCredential(env, 'GOOGLE_CLIENT_ID', problems);
+    const googleClientSecret = googleCredential(env, 'GOOGLE_CLIENT_SECRET', problems);
+    const rawEmails = text(env, 'OAUTH_ALLOWED_EMAILS');
+    const allowedEmails = emailList(rawEmails, problems);
+    if (rawEmails.split(/[\s,;]+/).every((entry) => entry === '')) {
+      problems.push(
+        'OAUTH_ALLOWED_EMAILS is required: the Google accounts allowed to sign in, comma separated; an empty list would let no one in',
+      );
+    }
+    const redirectHosts = redirectHostList(text(env, 'OAUTH_REDIRECT_HOSTS'), problems);
+    if (base !== null) {
+      publicHost = base.hostname;
+      oauth = {
+        publicBaseUrl: base.origin,
+        resource: `${base.origin}/mcp`,
+        googleClientId,
+        googleClientSecret,
+        allowedEmails,
+        redirectHosts,
+        stateDir: text(env, 'OAUTH_STATE_DIR') || join(storeDir, 'oauth'),
+      };
+    }
   }
 
   const port = integer(env, 'PORT', { min: 1, max: 65535 }, problems) ?? DEFAULT_PORT;
@@ -156,7 +313,9 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     if (hostname === null) problems.push('ALLOWED_HOSTS entries must be plain host names such as mcp.example.com');
     else extraHosts.push(hostname);
   }
-  const allowedHosts = [...new Set([...LOOPBACK_HOSTS, ...extraHosts])];
+  // The public name is already stated once, in `PUBLIC_BASE_URL`; a second setting for it would only be a way to get it
+  // wrong. A proxy still has to preserve `Host`: the name is added here, not guessed from a forwarded header.
+  const allowedHosts = [...new Set([...LOOPBACK_HOSTS, ...extraHosts, ...(publicHost === null ? [] : [publicHost])])];
 
   const writeEnabled = strictBoolean(env, 'ZOTERO_WRITE_ENABLED', problems);
 
@@ -185,15 +344,16 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     }
   }
 
-  if (problems.length > 0) throw new ConfigError(problems);
+  if (problems.length > 0 || authMode === null) throw new ConfigError(problems);
 
-  const storeDir = text(env, 'STORE_DIR') || './data';
   const style = text(env, 'DEFAULT_STYLE');
 
   return {
     bindAddress,
     port,
-    token,
+    authMode,
+    token: wantsToken ? token : null,
+    oauth,
     maxBodyBytes,
     allowedHosts,
     storeDir,

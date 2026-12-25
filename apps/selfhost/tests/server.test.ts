@@ -4,7 +4,7 @@ import { clearLibraryCache } from '@zmcp/mcp-core';
 import type { Authenticator } from '../src/auth';
 import { DirectoryObjectStore } from '../src/object-store';
 import { createHandler, listen } from '../src/server';
-import { configFor, TOKEN, withTempDir } from './helpers';
+import { configFor, oauthConfigFor, TOKEN, withTempDir } from './helpers';
 
 const AUTH = { authorization: `Bearer ${TOKEN}`, host: 'localhost:8765', 'content-type': 'application/json' };
 const LIBRARY = { ZOTERO_LIBRARY_TYPE: 'group', ZOTERO_LIBRARY_ID: '6767052' };
@@ -207,6 +207,118 @@ describe('the authentication seam', () => {
       custom,
     );
     expect(seen.length).toBe(2);
+  });
+
+  describe('routes an Authenticator serves itself', () => {
+    const calls: string[] = [];
+    const withRoutes: Authenticator = {
+      authenticate: async () => ({ allowed: false, challenge: 'Bearer realm="demo"' }),
+      serve: async (request) => {
+        const { pathname } = new URL(request.url);
+        calls.push(`${request.method} ${pathname}`);
+        if (pathname === '/sign-in')
+          return new Response('<p>sign in</p>', { headers: { 'content-type': 'text/html' } });
+        if (pathname === '/cached') return new Response('x', { headers: { 'cache-control': 'max-age=60' } });
+        if (pathname === '/redirect') return Response.redirect('https://example.test/next', 302);
+        if (pathname === '/broken') throw new Error('boom');
+        return null;
+      },
+    };
+    const get = (path: string, headers: Record<string, string> = { host: 'localhost:8765' }) =>
+      new Request(`http://localhost:8765${path}`, { headers });
+
+    it('answers them before authentication, and anything it does not own still gets the one 401', async () => {
+      calls.length = 0;
+      await withHandler(
+        {},
+        async (handler) => {
+          const page = await handler(get('/sign-in'));
+          expect(page.status).toBe(200);
+          expect(await page.text()).toBe('<p>sign in</p>');
+          const unowned = await handler(get('/mcp'));
+          expect(unowned.status).toBe(401);
+          expect(unowned.headers.get('www-authenticate')).toBe('Bearer realm="demo"');
+          expect((await handler(get('/nothing-here'))).status).toBe(401);
+        },
+        withRoutes,
+      );
+      expect(calls).toEqual(['GET /sign-in', 'GET /mcp', 'GET /nothing-here']);
+    });
+
+    it('adds the security headers it did not set, and keeps the ones it did', async () =>
+      withHandler(
+        {},
+        async (handler) => {
+          const page = await handler(get('/sign-in'));
+          expect(page.headers.get('cache-control')).toBe('no-store');
+          expect(page.headers.get('x-content-type-options')).toBe('nosniff');
+          expect(page.headers.get('content-type')).toBe('text/html');
+          const cached = await handler(get('/cached'));
+          expect(cached.headers.get('cache-control')).toBe('max-age=60');
+          expect(cached.headers.get('x-content-type-options')).toBe('nosniff');
+        },
+        withRoutes,
+      ));
+
+    it('passes a redirect through whole, though a redirect response has immutable headers', async () =>
+      withHandler(
+        {},
+        async (handler) => {
+          const redirect = await handler(get('/redirect'));
+          expect(redirect.status).toBe(302);
+          expect(redirect.headers.get('location')).toBe('https://example.test/next');
+          expect(redirect.headers.get('cache-control')).toBe('no-store');
+        },
+        withRoutes,
+      ));
+
+    it('is never reached by a request the Host or Origin check refused', async () => {
+      calls.length = 0;
+      await withHandler(
+        {},
+        async (handler) => {
+          expect((await handler(get('/sign-in', { host: 'evil.example:8765' }))).status).toBe(403);
+          expect(
+            (await handler(get('/sign-in', { host: 'localhost:8765', origin: 'https://evil.example' }))).status,
+          ).toBe(403);
+        },
+        withRoutes,
+      );
+      expect(calls).toEqual([]);
+    });
+
+    it('leaves /health alone and does not ask the authenticator about it', async () => {
+      calls.length = 0;
+      await withHandler(
+        {},
+        async (handler) => {
+          expect((await handler(get('/health'))).status).toBe(200);
+        },
+        withRoutes,
+      );
+      expect(calls).toEqual([]);
+    });
+
+    it('fails closed when serving breaks: the error surfaces and no tool runs', async () =>
+      withHandler(
+        {},
+        async (handler) => {
+          await expect(handler(get('/broken'))).rejects.toThrow('boom');
+        },
+        withRoutes,
+      ));
+
+    it('is optional: the bearer authenticator serves nothing, so every path still needs the token', async () =>
+      withHandler({}, async (handler) => {
+        expect((await handler(get('/sign-in'))).status).toBe(401);
+        expect((await handler(get('/.well-known/oauth-authorization-server'))).status).toBe(401);
+      }));
+  });
+
+  it('will not build a handler for a configuration that has no static token and no Authenticator to stand in for it', () => {
+    expect(() => createHandler({ config: oauthConfigFor(), store: {} as DirectoryObjectStore })).toThrow(
+      /Authenticator/,
+    );
   });
 });
 
