@@ -23,7 +23,8 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           {PRODUCT_NAME} is a server your AI assistant connects to. With a Zotero API key you provide, it searches and
           reads your library. Changing the library (creating, editing, moving to the trash and deleting items) is
           switched off unless it is enabled for your connection, and there is no way for you to enable it yet. The
-          service is not open to everyone yet, and it may change, pause or end while it is being built.
+          service is open to anyone with a Google account and a Zotero key, and it may change, pause or end while it is
+          being built.
         </p>
         <p>
           {PRODUCT_NAME} is not affiliated with Zotero. Zotero is a separate service with its own terms, which still
