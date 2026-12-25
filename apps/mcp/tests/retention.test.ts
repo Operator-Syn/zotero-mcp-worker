@@ -1,17 +1,18 @@
 import { env } from 'cloudflare:test';
 import { FileLinksRepository, TenantsRepository } from '@zmcp/core';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import worker from '../src/index';
 import {
+  asText,
+  clearLibraryCache,
   DELETE_PAGE_CAP,
   deleteTenantCopies,
+  findTool,
   isExpired,
   RETENTION_DAYS,
   RETENTION_MS,
   tenantPrefix,
-} from '../src/retention';
-import { asText, findTool } from '../src/tools';
-import { clearLibraryCache } from '../src/zotero';
+} from '@zmcp/mcp-core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import worker from '../src/index';
 import wranglerConfig from '../wrangler.jsonc?raw';
 import { db, resetSchema, TEST_ENV } from './helpers/isolation';
 
