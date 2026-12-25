@@ -111,9 +111,25 @@ export function parseKeyArguments(args: Record<string, unknown>, preferred: 'ite
   return { ok: true, keys: [...seen], duplicates: list.length - seen.size, batched: true };
 }
 
+/**
+ * Whether a tag expression negates anything. Zotero's syntax (https://www.zotero.org/support/dev/web_api/v3/basics):
+ * `||` separates alternatives, a leading `-` negates one and `\-` is a literal first-character hyphen. A negated
+ * expression means "items lacking this tag", which is answered by the top-level items' own tags and must never be
+ * widened to the children: asked of every item, each note without the tag would match and resolve to its parent.
+ * Any negated alternative counts, so an expression this cannot tell apart is kept on the plain path.
+ */
+export function isNegatedTag(tag: string): boolean {
+  return tag.split('||').some((alternative) => alternative.trim().startsWith('-'));
+}
+
 /** What the tool sees as a tag: a non-blank string. Anything else is refused by the tool before it fetches. */
 function hasTag(args: Record<string, unknown>): boolean {
   return typeof args.tag === 'string' && args.tag.trim() !== '';
+}
+
+/** A tag filter that is resolved to parent items: present and not negated. Priced and run by the same test. */
+function resolvesTag(args: Record<string, unknown>): boolean {
+  return hasTag(args) && !isNegatedTag((args.tag as string).trim());
 }
 
 /**
@@ -131,7 +147,7 @@ export function toolReadUnits(name: string, args: Record<string, unknown>): numb
     const notes = args.hasNotes === true;
     const annotations = args.hasAnnotations === true;
     const pages = notes || annotations ? FLAG_SEARCH_PAGES : 1;
-    const perPage = 1 + (hasTag(args) ? TAG_RESOLVE_CALLS : 0);
+    const perPage = 1 + (resolvesTag(args) ? TAG_RESOLVE_CALLS : 0);
     return (
       pages * perPage + (notes ? NOTE_SCAN_PAGES : 0) + (annotations ? ANNOTATION_SCAN_PAGES + ATTACHMENT_LOOKUPS : 0)
     );
