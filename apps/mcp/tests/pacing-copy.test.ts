@@ -1,52 +1,57 @@
-import { env, SELF } from 'cloudflare:test';
 import { BOOST_MULTIPLIER, RATE_BURST, RATE_REFILL_PER_SECOND, USAGE_RENDER_WEIGHT } from '@zmcp/core';
-import { HOSTED_PACING_NOTE, MAX_ITEM_KEYS, toolCatalog } from '@zmcp/mcp-core';
+import { MAX_ITEM_KEYS, toolCatalog, toolReadUnits } from '@zmcp/mcp-core';
 import { describe, expect, it } from 'vitest';
+import { hostedPacingNote } from '../src/pacing';
 
 /**
- * What a client is told about the limits (issue #363) is the limits. The numbers are written once in `@zmcp/core`
- * and once, as a sentence, in the MCP core, which may not import them; this file is the only thing keeping the two
- * from drifting, so a changed burst fails here instead of shipping a description that promises the old one.
+ * What a client of the hosted service is told about the limits (issue #363) is the limits. The sentence is this
+ * Worker's copy, not the MCP core's: the core knows nothing of burst, refill or boost, and a self-hosted server
+ * gets none of it. The numbers are built from the constants the gate enforces, so a changed burst changes the
+ * sentence; this file pins that they are the right constants and that the note reaches the catalogue through the
+ * host. `gate.test.ts` pins the Worker paths that supply it.
  */
 
-const TOKEN = (env as unknown as { MCP_AUTH_TOKEN: string }).MCP_AUTH_TOKEN;
+describe('the hosted pacing note', () => {
+  const note = hostedPacingNote();
 
-async function instructions(): Promise<string> {
-  const response = await SELF.fetch('https://example.com/mcp', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } },
-    }),
-  });
-  const body = (await response.json()) as { result: { instructions: string } };
-  return body.result.instructions;
-}
-
-describe('the pacing sentence', () => {
-  it('states the burst, the refill, the boost and the render weight the gate enforces', () => {
-    expect(HOSTED_PACING_NOTE).toContain(`${RATE_BURST}-unit burst`);
-    expect(HOSTED_PACING_NOTE).toContain(`refills ${RATE_REFILL_PER_SECOND} a second`);
-    expect(HOSTED_PACING_NOTE).toContain(`doubles both`);
+  it('states the burst, the refill, the boost, the batch bound and the render weight the gate enforces', () => {
+    expect(note).toContain(`${RATE_BURST}-unit burst`);
+    expect(note).toContain(`refills ${RATE_REFILL_PER_SECOND} a second`);
     expect(BOOST_MULTIPLIER).toBe(2);
-    expect(HOSTED_PACING_NOTE).toContain(`a page render costs ${USAGE_RENDER_WEIGHT}`);
-    expect(HOSTED_PACING_NOTE).toContain(`at most ${MAX_ITEM_KEYS} keys per call`);
+    expect(note).toContain('doubles both');
+    expect(note).toContain(`a page render costs ${USAGE_RENDER_WEIGHT}`);
+    expect(note).toContain(`at most ${MAX_ITEM_KEYS} keys per call`);
+    expect(note).toContain('one unit per key');
   });
 
-  it('is in the description of every tool that batches keys or can fetch many pages', () => {
-    const described = new Map(toolCatalog().map((tool) => [tool.name, tool.description]));
+  it('quotes the search prices the gate charges, from the same function', () => {
+    expect(note).toContain(`a tag search up to ${toolReadUnits('zotero_search', { tag: 'x' })}`);
+    expect(note).toContain(
+      `${toolReadUnits('zotero_search', { hasNotes: true })} to ${toolReadUnits('zotero_search', {
+        hasNotes: true,
+        hasAnnotations: true,
+        tag: 'x',
+      })}`,
+    );
+  });
+
+  it('is plain text a description can carry: one paragraph, no markup', () => {
+    expect(note).not.toContain('\n');
+    expect(note.length).toBeLessThan(900);
+  });
+
+  it('lands on exactly the tools whose cost it describes when a host supplies it', () => {
+    const described = new Map(toolCatalog({ pacingNote: note }).map((tool) => [tool.name, tool.description]));
     for (const name of ['zotero_search', 'zotero_list_children', 'zotero_get_annotations']) {
-      expect(described.get(name), name).toContain(HOSTED_PACING_NOTE);
+      expect(described.get(name), name).toContain(note);
     }
+    expect(described.get('zotero_get_item')).not.toContain(note);
+    expect(toolCatalog({ pacingNote: note })).toHaveLength(20);
   });
 
   it('names the batch forms in the schemas, bounded by the same number', () => {
-    const catalogue = toolCatalog();
     const schema = (name: string) => {
-      const tool = catalogue.find((candidate) => candidate.name === name);
+      const tool = toolCatalog().find((candidate) => candidate.name === name);
       if (tool === undefined) throw new Error(`no tool ${name}`);
       return (tool.inputSchema as { properties: Record<string, { maxItems?: number }> }).properties;
     };
@@ -55,17 +60,5 @@ describe('the pacing sentence', () => {
     expect(Object.keys(schema('zotero_search'))).toEqual(
       expect.arrayContaining(['start', 'hasNotes', 'hasAnnotations']),
     );
-  });
-
-  it('is in the server instructions an initialize returns, with the batch forms and the offset', async () => {
-    const text = await instructions();
-    expect(text).toContain(HOSTED_PACING_NOTE);
-    expect(text).toContain('itemKeys');
-    expect(text).toContain('attachmentKeys');
-    expect(text).toContain('start');
-  });
-
-  it('keeps the catalogue at twenty', () => {
-    expect(toolCatalog()).toHaveLength(20);
   });
 });
