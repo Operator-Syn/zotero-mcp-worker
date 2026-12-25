@@ -74,14 +74,10 @@ OAUTH_ALLOWED_EMAILS=you@example.com         # required: exactly who may sign in
 ## Read next
 
 - [AGENTS.md](AGENTS.md) — what this workspace enforces
-<<<<<<< HEAD
+- [docs/deployment/01-docker.md](docs/deployment/01-docker.md) — the published images, compose file and assistant setup
 - [docs/security/01-request-path.md](docs/security/01-request-path.md) — token, `Host`/`Origin`, body cap, the `Authenticator` seam
 - [docs/security/02-oauth.md](docs/security/02-oauth.md) — Google sign-in: the modes, the library and why it needs no Cloudflare, what is enforced, what was verified
 - [docs/sign-in/01-connect-claude-and-chatgpt.md](docs/sign-in/01-connect-claude-and-chatgpt.md) — the guide: Google client, https, Claude and ChatGPT, troubleshooting
-=======
-- [docs/deployment/01-docker.md](docs/deployment/01-docker.md) — the published images, compose file and assistant setup
-- [docs/security/01-request-path.md](docs/security/01-request-path.md) — token, `Host`/`Origin`, body cap, the seam for #358
->>>>>>> origin/main
 - [docs/storage/01-object-store.md](docs/storage/01-object-store.md) — PDF copies on a directory, and retention
 - [docs/rendering/01-renderer.md](docs/rendering/01-renderer.md) — page rendering, and whether https is required
 
