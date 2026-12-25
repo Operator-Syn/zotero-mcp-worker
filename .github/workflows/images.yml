@@ -28,6 +28,7 @@ on:
       - .dockerignore
       - package.json
       - bun.lock
+      - patches/**
       - .github/workflows/images.yml
   workflow_dispatch:
 

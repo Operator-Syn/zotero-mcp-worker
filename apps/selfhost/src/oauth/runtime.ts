@@ -8,7 +8,8 @@
  * `instanceof` check on handler classes this server never passes: its first line takes `WorkerEntrypoint` from that module.
  *
  * So the module is supplied here, as an empty class, before the library is first imported. That is the whole of the
- * adaptation; nothing in the library is patched or copied. The import is dynamic and comes after the registration for
+ * loading adaptation here; the one change to the library itself is the bun patch from issue #388 in the root
+ * `patches/`, which `bun install` applies. The import is dynamic and comes after the registration for
  * that reason: a static import would load the library first. `tests/oauth-runtime.test.ts` proves in fresh processes
  * that the library does not load without this and does load with it, so a release that drops the import fails a test
  * (the stand-in is then dead code to delete), and one that starts to use the class for more fails it too.

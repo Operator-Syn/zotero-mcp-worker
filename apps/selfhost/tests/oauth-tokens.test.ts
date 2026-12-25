@@ -311,22 +311,21 @@ describe('refreshing', () => {
       expect(error(stale)).toBe('invalid_grant');
     }));
 
-  it('keeps the previous refresh token working as retry grace, and re-arms it on every replay', () =>
+  it('treats a replay of the previous refresh token as reuse and withdraws the sign-in (issue #388)', () =>
     withHarness(async (h) => {
-      // Rotation is not an enforced revocation property: the library keeps the immediately-previous refresh token
-      // alive so a lost response can be retried, and a replay of it re-arms that grace.
+      // The library keeps the immediately-previous token alive as retry grace; the patch in
+      // patches/ turns a replay of it into reuse detection (RFC 9700): refused, and the grant revoked.
       const { clientId, tokens } = await h.connect();
       const b = await h.refresh(clientId, tokens.refresh);
       expect(b.status).toBe(200);
-      const c = await h.refresh(clientId, tokens.refresh);
-      expect(c.status).toBe(200);
-      expect(c.refresh).not.toBe(b.refresh);
-      // B is now the previous-of-previous, so it is refused.
-      const refusedB = await h.refresh(clientId, b.refresh);
-      expect(refusedB.status).toBe(400);
-      expect(error(refusedB)).toBe('invalid_grant');
-      // A is still the previous token of the live one and can be replayed again, as many times as the caller likes.
-      expect((await h.refresh(clientId, tokens.refresh)).status).toBe(200);
+      const replayed = await h.refresh(clientId, tokens.refresh);
+      expect(replayed.status).toBe(400);
+      expect(error(replayed)).toBe('invalid_grant');
+      // The newest token goes with the grant, and so does the access token it issued.
+      const newest = await h.refresh(clientId, b.refresh);
+      expect(newest.status).toBe(400);
+      expect(error(newest)).toBe('invalid_grant');
+      expect((await h.mcp(b.access)).status).toBe(401);
     }));
 
   it('is refused for a different client than the one the token was given to', () =>

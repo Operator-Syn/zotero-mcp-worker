@@ -1,0 +1,22 @@
+diff --git a/dist/oauth-provider.js b/dist/oauth-provider.js
+index d9a46c8bf456c364ae107930f3415b71de2f44ef..0d250f998aeb2d39266ef7ba33d215a84be44296 100644
+--- a/dist/oauth-provider.js
++++ b/dist/oauth-provider.js
+@@ -4107,6 +4107,17 @@ var OAuthProviderImpl = class {
+ 			category: "refresh-token-grant",
+ 			reason: "client_mismatch"
+ 		});
++		if (isPreviousToken && !isCurrentToken) {
++			try {
++				await this.createOAuthHelpers(env).revokeGrant(grantId, userId);
++			} catch (error) {
++				console.error("Failed to revoke grant after refresh token reuse:", error);
++			}
++			return this.createErrorResponse("invalid_grant", { description: "Refresh token reuse detected; grant revoked" }, {
++				category: "refresh-token-grant",
++				reason: "refresh_token_reuse"
++			});
++		}
+ 		if (grantData.expiresAt !== void 0) {
+ 			const now$1 = Math.floor(Date.now() / 1e3);
+ 			if (grantData.expiresAt - now$1 < KV_MIN_EXPIRATION_TTL_SECONDS) return this.createErrorResponse("invalid_grant", { description: "Refresh token has expired" }, {

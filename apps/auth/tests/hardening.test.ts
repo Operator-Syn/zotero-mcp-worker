@@ -412,4 +412,175 @@ describe('authorization server hardening', () => {
     expect(await refreshed.json()).toMatchObject({ error: 'invalid_grant' });
     await expect(grantKeys()).resolves.toHaveLength(0);
   });
+
+  const refreshWith = (material: GrantMaterial, refreshToken: string): Promise<Response> =>
+    tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: material.clientId });
+
+  it('treats reuse of a rotated refresh token as grant compromise (issue #388)', async () => {
+    const material = await authorizeToCode();
+    const exchanged = await exchangeCode(material);
+    expect(exchanged.status).toBe(200);
+    const a = (await exchanged.json()) as { refresh_token: string };
+
+    const rotated = await refreshWith(material, a.refresh_token);
+    expect(rotated.status).toBe(200);
+    const b = (await rotated.json()) as { access_token: string; refresh_token: string };
+    await expect(worker.validateToken(MCP_RESOURCE, b.access_token)).resolves.not.toBeNull();
+
+    // The old token is no longer valid, and presenting it kills the whole grant.
+    const reused = await refreshWith(material, a.refresh_token);
+    expect(reused.status).toBe(400);
+    expect(await reused.json()).toMatchObject({ error: 'invalid_grant' });
+    await expect(grantKeys()).resolves.toHaveLength(0);
+
+    // The legitimate holder of the newest token is signed out too.
+    const newest = await refreshWith(material, b.refresh_token);
+    expect(newest.status).toBe(400);
+    expect(await newest.json()).toMatchObject({ error: 'invalid_grant' });
+    await expect(worker.validateToken(MCP_RESOURCE, b.access_token)).resolves.toBeNull();
+  });
+
+  it('refuses a stale token down the rotation chain, and revokes on replay of the previous one (issue #388)', async () => {
+    const material = await authorizeToCode();
+    const exchanged = await exchangeCode(material);
+    const a = (await exchanged.json()) as { refresh_token: string };
+
+    const toB = await refreshWith(material, a.refresh_token);
+    expect(toB.status).toBe(200);
+    const b = (await toB.json()) as { refresh_token: string };
+    const toC = await refreshWith(material, b.refresh_token);
+    expect(toC.status).toBe(200);
+    const c = (await toC.json()) as { access_token: string; refresh_token: string };
+
+    // A is two rotations old: the provider remembers only the previous token, so A is simply invalid.
+    const stale = await refreshWith(material, a.refresh_token);
+    expect(stale.status).toBe(400);
+    expect(await stale.json()).toMatchObject({ error: 'invalid_grant' });
+
+    // B is the previous token: replaying it is reuse and kills the grant, newest token included.
+    const replayed = await refreshWith(material, b.refresh_token);
+    expect(replayed.status).toBe(400);
+    expect(await replayed.json()).toMatchObject({ error: 'invalid_grant' });
+    await expect(grantKeys()).resolves.toHaveLength(0);
+
+    expect((await refreshWith(material, c.refresh_token)).status).toBe(400);
+    await expect(worker.validateToken(MCP_RESOURCE, c.access_token)).resolves.toBeNull();
+  });
+
+  it('refuses a two-rotations-old refresh token as a plain mismatch and leaves the grant alive (issue #388)', async () => {
+    const material = await authorizeToCode();
+    const exchanged = await exchangeCode(material);
+    const a = (await exchanged.json()) as { refresh_token: string };
+    const b = (await (await refreshWith(material, a.refresh_token)).json()) as { refresh_token: string };
+    const c = (await (await refreshWith(material, b.refresh_token)).json()) as { refresh_token: string };
+
+    // A is two rotations old: the provider remembers only the previous token, so this is a plain mismatch,
+    // not reuse, and nothing is revoked.
+    const stale = await refreshWith(material, a.refresh_token);
+    expect(stale.status).toBe(400);
+    expect(await stale.json()).toMatchObject({ error: 'invalid_grant', error_description: 'Invalid refresh token' });
+    await expect(grantKeys()).resolves.toHaveLength(1);
+    expect((await refreshWith(material, c.refresh_token)).status).toBe(200);
+  });
+
+  it('answers a previous-token replay from another client with client_mismatch and revokes nothing (issue #388)', async () => {
+    const material = await authorizeToCode();
+    const exchanged = await exchangeCode(material);
+    const a = (await exchanged.json()) as { refresh_token: string };
+    const b = (await (await refreshWith(material, a.refresh_token)).json()) as { refresh_token: string };
+    const otherClient = await registeredClient();
+
+    const wrongClient = await tokenRequest({
+      grant_type: 'refresh_token',
+      refresh_token: a.refresh_token,
+      client_id: otherClient,
+    });
+    expect(wrongClient.status).toBe(400);
+    expect(await wrongClient.json()).toMatchObject({ error: 'invalid_grant', error_description: 'Client ID mismatch' });
+    await expect(grantKeys()).resolves.toHaveLength(1);
+    expect((await refreshWith(material, b.refresh_token)).status).toBe(200);
+  });
+
+  it('revokes only the expired grant when a previous token is presented after expiry (issue #388)', async () => {
+    const doomed = await authorizeToCode();
+    const other = await authorizeToCode();
+    const a = (await (await exchangeCode(doomed)).json()) as { refresh_token: string };
+    const b = (await (await refreshWith(doomed, a.refresh_token)).json()) as { refresh_token: string };
+    const otherA = (await (await exchangeCode(other)).json()) as { refresh_token: string };
+
+    // Expire the rotated grant in KV: the reuse branch runs before the expiry check, so the previous token
+    // still trips revocation.
+    const keys = await grantKeys();
+    expect(keys).toHaveLength(2);
+    let doomedKey: string | null = null;
+    for (const key of keys) {
+      const data = (await env.OAUTH_KV.get(key, { type: 'json' })) as Record<string, unknown> | null;
+      if (data?.previousRefreshTokenId !== undefined) {
+        doomedKey = key;
+        await env.OAUTH_KV.put(key, JSON.stringify({ ...data, expiresAt: Math.floor(Date.now() / 1000) - 10 }));
+      }
+    }
+    expect(doomedKey).not.toBeNull();
+
+    const reused = await refreshWith(doomed, a.refresh_token);
+    expect(reused.status).toBe(400);
+    expect(await reused.json()).toMatchObject({ error: 'invalid_grant' });
+    const remaining = await grantKeys();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]).not.toBe(doomedKey);
+    expect((await refreshWith(doomed, b.refresh_token)).status).toBe(400);
+    expect((await refreshWith(other, otherA.refresh_token)).status).toBe(200);
+  });
+
+  it('documents the residual race: two concurrent refreshes with the same current token both succeed (issue #388)', async () => {
+    const material = await authorizeToCode();
+    const exchanged = await exchangeCode(material);
+    const a = (await exchanged.json()) as { refresh_token: string };
+
+    // Workers KV has no compare-and-set, so the provider's read-modify-write of the grant cannot be made
+    // atomic here. Hold the first grant write until both requests have read the grant, which forces the
+    // interleaving rather than hoping for it. This pins current behaviour; a fix would flip these asserts.
+    let grantReads = 0;
+    let release: () => void = () => {};
+    const bothRead = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const racingKv = new Proxy(env.OAUTH_KV, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target) as unknown;
+        if (typeof value !== 'function') return value;
+        if (property === 'get') {
+          return async (key: string, ...rest: unknown[]) => {
+            const result = await (value as (...args: unknown[]) => Promise<unknown>).call(target, key, ...rest);
+            if (key.startsWith('grant:') && ++grantReads >= 2) release();
+            return result;
+          };
+        }
+        if (property === 'put') {
+          return async (key: string, ...rest: unknown[]) => {
+            if (key.startsWith('grant:')) await bothRead;
+            return (value as (...args: unknown[]) => Promise<unknown>).call(target, key, ...rest);
+          };
+        }
+        return value.bind(target);
+      },
+    }) as unknown as KVNamespace;
+    const racingWorker = new AuthWorker({} as ExecutionContext, { ...env, OAUTH_KV: racingKv } as unknown as Env);
+    const refresh = () =>
+      racingWorker.fetch(
+        new Request('https://auth.syn-forge.com/oauth/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'refresh_token',
+            refresh_token: a.refresh_token,
+            client_id: material.clientId,
+          }).toString(),
+        }),
+      );
+
+    const [first, second] = await Promise.all([refresh(), refresh()]);
+    expect(grantReads).toBeGreaterThanOrEqual(2);
+    expect([first.status, second.status]).toEqual([200, 200]);
+  });
 });

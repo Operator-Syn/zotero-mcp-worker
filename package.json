@@ -39,5 +39,8 @@
     "workerd@1.20261216.1": true,
     "workerd@1.20260815.1": true,
     "esbuild@0.28.1": true
+  },
+  "patchedDependencies": {
+    "@cloudflare/workers-oauth-provider@1.5.0": "patches/@cloudflare%2Fworkers-oauth-provider@1.5.0.patch"
   }
 }

@@ -11,9 +11,12 @@ FROM oven/bun:1.5.0-slim AS install
 
 WORKDIR /repo
 
-# Root manifest, single lockfile and the two workspace manifests are all `bun install --frozen-lockfile` needs. Bun
-# reports the other five workspaces in the lockfile as absent and installs nothing for them.
+# Root manifest, single lockfile, the bun patches the lockfile applies and the two workspace manifests are all
+# `bun install --frozen-lockfile` needs. Bun reports the other five workspaces in the lockfile as absent and installs
+# nothing for them. `patches/` is the fix on the shared OAuth provider (reuse of a rotated refresh token revokes the
+# grant): without it `bun install` refuses the patched dependency, and the server carries the same provider.
 COPY package.json bun.lock ./
+COPY patches patches
 COPY packages/mcp-core/package.json packages/mcp-core/package.json
 COPY apps/selfhost/package.json apps/selfhost/package.json
 
