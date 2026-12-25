@@ -4,7 +4,7 @@ The hosted service at `zotero-mcp.syn-forge.com` is one deployment of this Worke
 
 ## Single-user server with Docker
 
-This page covers the hosted Worker. If you want one person's server on Bun instead of the Worker, `apps/selfhost` ships container images, a distribution compose file and an env template; the pull-and-compose guide is [apps/selfhost/docs/deployment/01-docker.md](../../selfhost/docs/deployment/01-docker.md). Its images are published only by a version tag, are private until the owner makes the packages public, and serve local agents with a bearer token. Public HTTPS with Google OAuth for web connectors such as claude.ai is issue #358 and is not shipped yet.
+This page covers the hosted Worker. If you want one person's server on Bun instead of the Worker, `apps/selfhost` ships container images, a distribution compose file and an env template; the pull-and-compose guide is [apps/selfhost/docs/deployment/01-docker.md](../../selfhost/docs/deployment/01-docker.md). Its images are published only by a version tag, are public (they inherit this repository's visibility), and serve local agents with a bearer token; opt-in Google OAuth for the web connectors over public HTTPS is built into the server (`MCP_AUTH_MODE`, guide in [apps/selfhost/docs/sign-in/01-connect-claude-and-chatgpt.md](../../selfhost/docs/sign-in/01-connect-claude-and-chatgpt.md)).
 
 ## 1. Create a Zotero Web API key
 
