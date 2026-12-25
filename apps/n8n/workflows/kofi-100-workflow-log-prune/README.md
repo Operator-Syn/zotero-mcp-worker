@@ -24,17 +24,23 @@ stays; deleting old rows never touches the diagnostic record of a live delivery 
   or a missing value.
 - `prune_log_rows(p_retention_days integer DEFAULT 90)` lives beside the table in
   `infra/postgres/01-workflow-log.sql` and deletes `logged_at < now() - make_interval(days =>
-  greatest(p_retention_days, 1))`, returning the number of rows deleted. The `greatest(..., 1)`
-  guard means a misconfigured zero or negative window cannot truncate the table.
+  greatest(p_retention_days, 7))`, returning the number of rows deleted. The documented floor is
+  7 days; the `greatest(..., 7)` guard means a missing, zero, negative or 1-6 day window in a
+  direct call clamps to the floor and can never prune more aggressively than documented.
 
 ## Nodes
 
-`Daily Schedule` → `Prepare Prune` → `Prune Old Rows` → `Prune Succeeded?` → (true) `Row Pruned` →
-`Log Pruned` / (false) `Row Prune Failed` → `Log Prune Failed`
+`Daily Schedule` → `Prepare Prune` → `Retention Valid?` → (true) `Prune Old Rows` →
+`Prune Succeeded?` → (true) `Row Pruned` → `Log Pruned` / (false or invalid window)
+`Row Prune Failed` → `Log Prune Failed`
 
 - `Daily Schedule` — `n8n-nodes-base.scheduleTrigger`, every day at 03:17 UTC.
 - `Prepare Prune` — Code node (`code/prepare-prune.js`). Reads `KOFI_100_RETENTION_DAYS` from the
-  container environment and refuses a value that is not a positive integer.
+  container environment and accepts only an integer of at least 7 days. A missing, non-integer or
+  below-floor value returns a failure item (it does not throw) and the node sets
+  `onError: continueRegularOutput`, so an unexpected exception also reaches the failure row instead
+  of silently ending the schedule with no diagnostic row.
+- `Retention Valid?` — IF node on `$json.retentionDays != null`; false routes to `Row Prune Failed`.
 - `Prune Old Rows` — Postgres node (`Eisora Log DB`) running `sql/prune-log-rows.sql` with the
   window as one parameter (`prune_log_rows($1::int)`), never SQL interpolation.
   `onError: continueRegularOutput` so a failing prune reaches the failure row below and answers
@@ -43,7 +49,8 @@ stays; deleting old rows never touches the diagnostic record of a live delivery 
 - `Row Pruned` / `Log Pruned` — one `prune` / `rows_pruned` (`level: info`) row with
   `{ deleted, retentionDays }` in `detail`.
 - `Row Prune Failed` / `Log Prune Failed` — one `prune` / `prune_failed` (`level: error`) row with
-  the Postgres error message in `error`.
+  the validation or Postgres error message in `error` and `retentionDays: null` when the window
+  itself was rejected.
 
 ## Logging
 
