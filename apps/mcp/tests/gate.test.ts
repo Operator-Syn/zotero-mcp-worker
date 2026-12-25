@@ -725,7 +725,8 @@ describe('a batch is charged per tool call', () => {
       if (call.url.pathname === `/users/${OWN}/items/top`) {
         return Response.json([], { headers: { 'Total-Results': '0' } });
       }
-      return new Response('unavailable', { status: 503 });
+      // 500, not 503: a read that gets a 503 is now retried after real waits, and this stub only needs the render to fail.
+      return new Response('unavailable', { status: 500 });
     });
   }
 
