@@ -7,13 +7,13 @@ import { Sheet } from './Sheet';
 import { SignInLink } from './SignInLink';
 
 const FACTS = [
-  'The service is not open yet.',
-  'There is no price and no launch date.',
+  'The service is open to anyone with a Google account and a Zotero key.',
+  'There is no charge for using it.',
   'It is unofficial: not affiliated with, or endorsed by, Zotero.',
   'Every author, title, key and library on this page is invented.',
 ] as const;
 
-/** The close: a submission form, and the plain facts a visitor should know before putting their name down. */
+/** The close: the sign-in link, and the plain facts a visitor should know before starting. */
 export function Submit() {
   return (
     <section
@@ -36,7 +36,7 @@ export function Submit() {
                 id="submit-title"
                 className="font-serif text-[clamp(2.2rem,4.8vw,4.2rem)] font-bold leading-[1.02] tracking-tight"
               >
-                Submit your name.
+                Start with your library.
               </h2>
               <SquiggleMark className="mt-3 h-4 w-44 text-red-pen" />
               <p className="mt-6 max-w-xl text-[1.15rem] text-ink-soft">
