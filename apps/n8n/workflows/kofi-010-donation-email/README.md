@@ -151,7 +151,8 @@ the parsed delivery item on `When Executed by Another Workflow` (passthrough inp
   never blocks the handoff answer.
 - `Result OK`, `Result Worker Failed`, `Result Email Retry` — one-line Code nodes that return the
   terminal answer item `{ respond: 'ok' | 'worker_failed' | 'email_retry' }` the intake reads. Each
-  branch ends at one of them, so the sub-workflow always returns exactly one item to its caller.
+  branch ends at one of them, so a run that completes returns exactly one item to its caller; a run
+  that crashes returns none, and the intake logs `handoff_retry` and answers Ko-fi `500`.
 
 ## Logging
 
