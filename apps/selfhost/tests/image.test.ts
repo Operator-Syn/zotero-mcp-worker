@@ -110,9 +110,18 @@ describe('the self-host server image', () => {
       'bun.lock',
       'package.json',
       'packages/mcp-core/package.json',
+      'patches',
     ]);
     expect(install.body).toContain('RUN bun install --frozen-lockfile --production');
     expect(DOCKERFILE).not.toMatch(/^COPY\s+\.\s+/m);
+  });
+
+  it('copies the bun patches the root manifest declares, so the install applies them', () => {
+    const declared = Object.values(rootManifest.patchedDependencies ?? {});
+    expect(declared.length).toBeGreaterThan(0);
+    // The patch file name carries a literal %2F (bun encodes the scope slash), so join paths instead of new URL().
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    for (const file of declared) expect(readFileSync(`${root}${file}`, 'utf8').length).toBeGreaterThan(0);
   });
 
   it('copies only the selfhost app, the MCP core workspace files and the license into the runtime stage', () => {
@@ -378,6 +387,7 @@ describe('the images workflow', () => {
       '.dockerignore',
       'package.json',
       'bun.lock',
+      'patches/**',
       '.github/workflows/images.yml',
     ]) {
       expect(workflow).toContain(`      - ${path}`);
