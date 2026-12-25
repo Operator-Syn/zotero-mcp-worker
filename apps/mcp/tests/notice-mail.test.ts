@@ -1,8 +1,8 @@
 import { MAILJET_SEND_URL, TenantsRepository, USAGE_NOTICE_SPENT, usageDay } from '@zmcp/core';
+import { clearLibraryCache } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import migration0021 from '../../../packages/core/migrations/0021_email_log.sql?raw';
 import { mailNotice, noticeMailKey } from '../src/notice-mail';
-import { clearLibraryCache } from '../src/zotero';
 import { db, resetSchema, runTool, seed, stubWorld, tenantA, tenantEnv, toolOutcome } from './helpers/isolation';
 
 /**
