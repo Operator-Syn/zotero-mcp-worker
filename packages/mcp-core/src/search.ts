@@ -16,6 +16,7 @@ import {
   ANNOTATION_SCAN_PAGES,
   ATTACHMENT_LOOKUPS,
   FLAG_SEARCH_PAGES,
+  isNegatedTag,
   NOTE_SCAN_PAGES,
   SCAN_PAGE_SIZE,
   SEARCH_RAW_PAGE,
@@ -56,6 +57,29 @@ interface Entry {
 }
 
 const ITEM_KEY_CHUNK = 50;
+
+/**
+ * Whether an item type satisfies a Zotero `itemType` expression, for the one place the type is applied here rather
+ * than by Zotero: items found through their children. The syntax is Zotero's own: `a || b` is OR, a leading `-`
+ * excludes a type and `\-` is a literal hyphen. A value matches when it is one of the positive terms (any, if there
+ * are none) and none of the excluded ones.
+ */
+export function matchesItemType(itemType: string, expression: string): boolean {
+  const positive: string[] = [];
+  const negative: string[] = [];
+  for (const raw of expression.split('||')) {
+    const term = raw.trim();
+    if (term.startsWith('\\-')) positive.push(term.slice(1));
+    else if (term.startsWith('-')) negative.push(term.slice(1));
+    else if (term !== '') positive.push(term);
+  }
+  return (positive.length === 0 || positive.includes(itemType)) && !negative.includes(itemType);
+}
+
+/** Whether the search is answered through the children's tags: a tag is given and it is not negated. */
+function resolvesTag(query: Pick<SearchQuery, 'tag'>): boolean {
+  return query.tag !== undefined && !isNegatedTag(query.tag);
+}
 
 function plural(count: number, one: string, many: string): string {
   return count === 1 ? one : many;
@@ -218,7 +242,10 @@ export async function searchLibrary(
   query: SearchQuery,
   signal?: AbortSignal,
 ): Promise<SearchOutcome> {
-  const tagged = query.tag !== undefined;
+  // A negated tag ("items without foo") is answered by the top-level items' own tags, exactly as before: widened to
+  // every item it would match each note that lacks the tag and list its parent. Only a positive tag is resolved.
+  const negatedTag = query.tag !== undefined && isNegatedTag(query.tag);
+  const tagged = query.tag !== undefined && !negatedTag;
   const flagged = query.hasNotes || query.hasAnnotations;
   const collection = query.collection === undefined ? '' : `/collections/${encodeURIComponent(query.collection)}`;
   // Children carry the tag, so a tag search must see every item; otherwise only the top-level ones are asked for.
@@ -250,9 +277,10 @@ export async function searchLibrary(
     if (!tagged) return page.map((item, index) => ({ item, raw: firstRaw + index }));
     const resolved = await resolveToTopLevel(credential, library, page, firstRaw, signal);
     unreadable += resolved.unreadable;
-    return query.itemType === undefined
+    const wanted = query.itemType;
+    return wanted === undefined
       ? resolved.entries
-      : resolved.entries.filter((entry) => entry.item.data.itemType === query.itemType);
+      : resolved.entries.filter((entry) => matchesItemType(entry.item.data.itemType, wanted));
   };
 
   let items: ZoteroItem[];
@@ -311,6 +339,12 @@ export async function searchLibrary(
         `listed here as the items they belong to.`,
     );
   }
+  if (negatedTag) {
+    notes.unshift(
+      'A negated tag filter applies to the own tags of top-level items; tags on their child notes, attachments or ' +
+        'annotations are not considered.',
+    );
+  }
   if (unreadable > 0) {
     notes.push(
       `${unreadable} ${plural(unreadable, 'match belongs', 'matches belong')} to an item that could not be read ` +
@@ -327,7 +361,7 @@ export function formatSearch(outcome: SearchOutcome, query: SearchQuery, emptyHi
   const nextLine = next === null ? null : `More remain: call again with start=${next} for the next page.`;
 
   if (items.length === 0) {
-    if (!flagged && query.tag === undefined && query.start > 0 && total !== null && total > 0 && query.start >= total) {
+    if (!flagged && !resolvesTag(query) && query.start > 0 && total !== null && total > 0 && query.start >= total) {
       return [
         `No items at offset ${query.start}: the search matches ${total} in total, so start must be below ${total}.`,
       ].join('\n');
@@ -342,7 +376,7 @@ export function formatSearch(outcome: SearchOutcome, query: SearchQuery, emptyHi
 
   const from = query.start > 0 ? ` (from offset ${query.start})` : '';
   const counted =
-    !flagged && query.tag === undefined && total !== null && (total > items.length || query.start > 0)
+    !flagged && !resolvesTag(query) && total !== null && (total > items.length || query.start > 0)
       ? `Showing ${items.length} of ${total} matching items${from}.`
       : `${items.length} matching ${plural(items.length, 'item', 'items')}${from}.`;
   const closing = nextLine ?? (counted.startsWith('Showing') ? 'That is the last page.' : null);
