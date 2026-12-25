@@ -27,6 +27,7 @@ import migration0006 from '../../../packages/core/migrations/0006_usage_rate.sql
 import migration0010 from '../../../packages/core/migrations/0010_access_tokens.sql?raw';
 import migration0013 from '../../../packages/core/migrations/0013_admissions.sql?raw';
 import worker from '../src/index';
+import { hostedPacingNote } from '../src/pacing';
 import { authorizeTenantRequest } from '../src/principal';
 
 /**
@@ -1116,6 +1117,83 @@ describe('a batched call is charged per key', () => {
 
     expect(response.status).toBe(200);
     expect(await tokens()).toBeNull();
+  });
+});
+
+/**
+ * Issue #363: the hosted limits are told to the clients of the hosted tenant paths, and to no one else. The MCP core
+ * carries no pacing copy; this Worker supplies it through the host, so the deployment credential (not metered, so
+ * nothing to say) and any self-hosted server see none.
+ */
+describe('the pacing text a client reads', () => {
+  const note = hostedPacingNote();
+  const COSTED = ['zotero_search', 'zotero_list_children', 'zotero_get_annotations'];
+  const MODERN = '2026-07-28';
+
+  function stubKey(): void {
+    stubFetch((call) => {
+      if (call.url.pathname === '/keys/current') return Response.json(KEY_BODY);
+      if (call.url.pathname === `/users/${OWN}/groups`) return Response.json([]);
+      return new Response('unexpected', { status: 500 });
+    });
+  }
+
+  type Listed = { name: string; description: string }[];
+  const listed = async (response: Response) => ((await response.json()) as { result: { tools: Listed } }).result.tools;
+  const instructionsOf = async (response: Response) =>
+    ((await response.json()) as { result: { instructions: string } }).result.instructions;
+  const modern = (method: string) => ({ 'MCP-Protocol-Version': MODERN, 'Mcp-Method': method });
+  const initialize = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } };
+  const offEnv = () => ({ ...(env as unknown as Env), TENANCY_MODE: 'off' }) as unknown as Env;
+
+  it('puts the note on the three costed tools in a tenant tools/list, legacy and modern', async () => {
+    await seedTenant({ credential: 'plain' });
+    stubKey();
+
+    const eras: [Record<string, unknown>, Record<string, string>][] = [
+      [{}, {}],
+      [{ _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN } }, modern('tools/list')],
+    ];
+    for (const [params, headers] of eras) {
+      const tools = await listed(await run(mcpRequest('tools/list', params, TOKEN_A, headers)));
+      const withNote = tools.filter((tool) => tool.description.includes(note)).map((tool) => tool.name);
+      expect(withNote.sort()).toEqual([...COSTED].sort());
+    }
+  });
+
+  it('puts the note in the instructions of a tenant initialize and server/discover', async () => {
+    await seedTenant({ credential: 'plain' });
+    stubKey();
+
+    expect(await instructionsOf(await run(mcpRequest('initialize', initialize)))).toContain(note);
+    const discover = await run(
+      mcpRequest(
+        'server/discover',
+        { _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN } },
+        TOKEN_A,
+        modern('server/discover'),
+      ),
+    );
+    expect(await instructionsOf(discover)).toContain(note);
+  });
+
+  it('gives the unmetered deployment credential no pacing text anywhere', async () => {
+    await seedTenant();
+    stubFetch(() => {
+      throw new Error('listing tools must not reach Zotero');
+    });
+    const operator = (method: string, params: Record<string, unknown> = {}, headers: Record<string, string> = {}) =>
+      run(mcpRequest(method, params, OPERATOR_TOKEN, headers), offEnv());
+
+    for (const tool of await listed(await operator('tools/list'))) expect(tool.description).not.toContain(note);
+    expect(await instructionsOf(await operator('initialize', initialize))).not.toContain(note);
+    const discover = await operator(
+      'server/discover',
+      { _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN } },
+      modern('server/discover'),
+    );
+    expect(await instructionsOf(discover)).not.toContain(note);
+    expect(await instructionsOf(await operator('initialize', initialize))).not.toMatch(/burst|refill|boost/i);
   });
 });
 
