@@ -60,6 +60,9 @@ id exists in the database before the intake is armed.
   sub-workflow call.
 - `Run Donation Email` — Execute Workflow, database source, workflow id `eIs0rAK0fI010Wf1`,
   passthrough input, waits for the sub-workflow. Its input is the parsed delivery item.
+  It runs with `onError: continueRegularOutput`, so a crash inside the sub-workflow still reaches the
+  retry branch: the item carries no `respond`, a `handoff_retry` row is written with
+  `child_returned_no_respond`, and Ko-fi gets `500 { error: 'workflow_retry' }`.
 - `Workflow OK?` — `$json.respond === 'ok'` (the sub-workflow's terminal `Result …` Code node
   returns `{ respond: 'ok' | 'worker_failed' | 'email_retry' }`).
 - `Log Handoff OK` / `Log Handoff Retry` — one `handed_off` (`stage: 'handoff'`, `level: 'info'`) or
