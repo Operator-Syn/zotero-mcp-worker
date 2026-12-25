@@ -2,6 +2,10 @@
 
 The hosted service at `zotero-mcp.syn-forge.com` is one deployment of this Worker. This page is how to run your own: the Zotero key, the secrets, the bucket, the checks and the deploy.
 
+## Single-user server with Docker
+
+This page covers the hosted Worker. If you want one person's server on Bun instead of the Worker, `apps/selfhost` ships container images, a distribution compose file and an env template; the pull-and-compose guide is [apps/selfhost/docs/deployment/01-docker.md](../../selfhost/docs/deployment/01-docker.md). Its images are published only by a version tag, are private until the owner makes the packages public, and serve local agents with a bearer token. Public HTTPS with Google OAuth for web connectors such as claude.ai is issue #358 and is not shipped yet.
+
 ## 1. Create a Zotero Web API key
 
 At <https://www.zotero.org/settings/keys> → _Create new private key_. Grant **write** access to every library you want the tools to be able to change: your own library, and each group. A group left at read-only is still listed by `zotero_libraries`, and its writes are then rejected by Zotero rather than by this Worker. A key without any write scope still serves the twelve read tools.
