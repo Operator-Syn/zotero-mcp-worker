@@ -1,114 +1,124 @@
 ---
+
 name: Eisora
 description: A thesis draft handed back with notes in the margin, and every note answered from the researcher's own library.
+
 colors:
-  desk: "#d8d1bd"
-  desk-deep: "#c6bda3"
-  paper: "#f8f5ec"
-  paper-old: "#efe9d8"
-  ink: "#1d1b18"
-  ink-soft: "#4a463f"
-  red-pen: "#bf352b"
-  blue-pen: "#25408a"
-  marker: "#ffe566"
-  manila: "#e3c887"
-  manila-deep: "#cfae63"
+
+    desk: "#d8d1bd"
+    desk-deep: "#c6bda3"
+    paper: "#f8f5ec"
+    paper-old: "#efe9d8"
+    ink: "#1d1b18"
+    ink-soft: "#4a463f"
+    red-pen: "#bf352b"
+    blue-pen: "#25408a"
+    marker: "#ffe566"
+    manila: "#e3c887"
+    manila-deep: "#cfae63"
+
 typography:
-  display:
-    fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
-    fontSize: "clamp(2.5rem, 5.3vw, 4.7rem)"
-    fontWeight: 700
-    lineHeight: 0.98
-    letterSpacing: "-0.025em"
-  headline:
-    fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
-    fontSize: "clamp(2.2rem, 4.8vw, 4.2rem)"
-    fontWeight: 700
-    lineHeight: 1.02
-    letterSpacing: "-0.025em"
-  headline-operate:
-    fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
-    fontSize: "clamp(1.9rem, 4.4vw, 2.9rem)"
-    fontWeight: 700
-    lineHeight: 1.05
-    letterSpacing: "-0.025em"
-  title:
-    fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
-    fontSize: "1.3rem"
-    fontWeight: 700
-  body:
-    fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
-    fontSize: "1.0625rem"
-    fontWeight: 400
-    lineHeight: 1.7
-  pen-action:
-    fontFamily: '"Reenie Beanie", "Segoe Print", "Bradley Hand", cursive'
-    fontSize: "2rem"
-    fontWeight: 400
-    lineHeight: 1
-  pen-action-small:
-    fontFamily: '"Reenie Beanie", "Segoe Print", "Bradley Hand", cursive'
-    fontSize: "1.5rem"
-    fontWeight: 400
-    lineHeight: 1
-  pen-label:
-    fontFamily: '"Reenie Beanie", "Segoe Print", "Bradley Hand", cursive'
-    fontSize: "1.6rem"
-    fontWeight: 400
-    lineHeight: 1
-  code:
-    fontFamily: 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace'
-    fontSize: "0.95rem"
-    fontWeight: 400
+
+    display:
+        fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
+        fontSize: "clamp(2.5rem, 5.3vw, 4.7rem)"
+        fontWeight: 700
+        lineHeight: 0.98
+        letterSpacing: "-0.025em"
+    headline:
+        fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
+        fontSize: "clamp(2.2rem, 4.8vw, 4.2rem)"
+        fontWeight: 700
+        lineHeight: 1.02
+        letterSpacing: "-0.025em"
+    headline-operate:
+        fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
+        fontSize: "clamp(1.9rem, 4.4vw, 2.9rem)"
+        fontWeight: 700
+        lineHeight: 1.05
+        letterSpacing: "-0.025em"
+    title:
+        fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
+        fontSize: "1.3rem"
+        fontWeight: 700
+    body:
+        fontFamily: '"Libre Caslon Text", "Iowan Old Style", "Palatino Linotype", Georgia, serif'
+        fontSize: "1.0625rem"
+        fontWeight: 400
+        lineHeight: 1.7
+    pen-action:
+        fontFamily: '"Reenie Beanie", "Segoe Print", "Bradley Hand", cursive'
+        fontSize: "2rem"
+        fontWeight: 400
+        lineHeight: 1
+    pen-action-small:
+        fontFamily: '"Reenie Beanie", "Segoe Print", "Bradley Hand", cursive'
+        fontSize: "1.5rem"
+        fontWeight: 400
+        lineHeight: 1
+    pen-label:
+        fontFamily: '"Reenie Beanie", "Segoe Print", "Bradley Hand", cursive'
+        fontSize: "1.6rem"
+        fontWeight: 400
+        lineHeight: 1
+    code:
+        fontFamily: 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace'
+        fontSize: "0.95rem"
+        fontWeight: 400
+
 rounded:
-  focus: "4px"
-  drawer: "4px"
-  stamp: "6px"
-  folder-tab: "0.7rem"
-  pill: "999px"
+
+    focus: "4px"
+    drawer: "4px"
+    stamp: "6px"
+    folder-tab: "0.7rem"
+    pill: "999px"
+
 components:
-  pen-button:
-    backgroundColor: "transparent"
-    textColor: "{colors.red-pen}"
-    typography: "{typography.pen-action}"
-    padding: "0.35rem 1.5rem 0.5rem"
-  pen-button-hover:
-    backgroundColor: "{colors.red-pen}"
-    textColor: "{colors.paper}"
-  pen-button-blue:
-    backgroundColor: "transparent"
-    textColor: "{colors.blue-pen}"
-    typography: "{typography.pen-action}"
-  pen-button-blue-hover:
-    backgroundColor: "{colors.blue-pen}"
-    textColor: "{colors.paper}"
-  pen-button-small:
-    textColor: "{colors.red-pen}"
-    typography: "{typography.pen-action-small}"
-    padding: "0.2rem 1rem 0.35rem"
-  sheet:
-    backgroundColor: "{colors.paper}"
-    textColor: "{colors.ink}"
-  sheet-old:
-    backgroundColor: "{colors.paper-old}"
-    textColor: "{colors.ink}"
-  field:
-    backgroundColor: "transparent"
-    textColor: "{colors.ink}"
-    typography: "{typography.code}"
-    padding: "0.5rem 0.25rem"
-  stamp:
-    rounded: "{rounded.stamp}"
-    padding: "0.15em 0.6em"
-  folder-tab:
-    backgroundColor: "{colors.manila}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.folder-tab}"
-    padding: "0.35rem 1.1rem 0.45rem"
-  drawer:
-    backgroundColor: "{colors.paper-old}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.drawer}"
+
+    pen-button:
+        backgroundColor: "transparent"
+        textColor: "{colors.red-pen}"
+        typography: "{typography.pen-action}"
+        padding: "0.35rem 1.5rem 0.5rem"
+    pen-button-hover:
+        backgroundColor: "{colors.red-pen}"
+        textColor: "{colors.paper}"
+    pen-button-blue:
+        backgroundColor: "transparent"
+        textColor: "{colors.blue-pen}"
+        typography: "{typography.pen-action}"
+    pen-button-blue-hover:
+        backgroundColor: "{colors.blue-pen}"
+        textColor: "{colors.paper}"
+    pen-button-small:
+        textColor: "{colors.red-pen}"
+        typography: "{typography.pen-action-small}"
+        padding: "0.2rem 1rem 0.35rem"
+    sheet:
+        backgroundColor: "{colors.paper}"
+        textColor: "{colors.ink}"
+    sheet-old:
+        backgroundColor: "{colors.paper-old}"
+        textColor: "{colors.ink}"
+    field:
+        backgroundColor: "transparent"
+        textColor: "{colors.ink}"
+        typography: "{typography.code}"
+        padding: "0.5rem 0.25rem"
+    stamp:
+        rounded: "{rounded.stamp}"
+        padding: "0.15em 0.6em"
+    folder-tab:
+        backgroundColor: "{colors.manila}"
+        textColor: "{colors.ink}"
+        rounded: "{rounded.folder-tab}"
+        padding: "0.35rem 1.1rem 0.45rem"
+    drawer:
+        backgroundColor: "{colors.paper-old}"
+        textColor: "{colors.ink}"
+        rounded: "{rounded.drawer}"
+
 ---
 
 # Design System: Eisora
@@ -139,14 +149,14 @@ The voice is plain and in the second person. It says what is true today, names w
 
 A polish pass keeps these differences. They follow from what the visitor is there to do.
 
-| Surface                       | Mode     | What leads                                                                           | What it holds back                                                                                    |
-| ----------------------------- | -------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| Landing homepage              | Persuade | Display type up to 4.7rem, a 88rem canvas, working demos, scroll reveals, a 3D stack | Nothing on it is needed to understand the page if the motion or the 3D is withheld                    |
-| Dashboard                     | Operate  | One 44rem ruled sheet, drawers whose tabs state the answer while shut                | No scroll reveals, no drawn-in strokes, no sheet that leans toward the pointer                        |
-| Privacy and terms             | Read     | One sheet of prose at 1.0625rem on 1.75, a contents list in the margin               | No bullet lists, and one to three highlighted sentences a page                                        |
-| Receipt                       | Read     | The amount, a facts table, a thank-you; the page is also the printed document        | No ruled lines behind the figures, no tilt, and in print no desk, shadow or controls                  |
-| Consent and unsubscribe pages | Operate  | One decision on one card                                                             | No script and no webfont; the consent page's policy (`default-src 'none'`) lets nothing load          |
-| Mail                          | Read     | A 560px sheet with a manila header band and a short red rule                         | Inline styles only, system fonts only, no custom properties, no tilt                                  |
+| Surface                       | Mode     | What leads                                                                           | What it holds back                                                                           |
+| ----------------------------- | -------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| Landing homepage              | Persuade | Display type up to 4.7rem, a 88rem canvas, working demos, scroll reveals, a 3D stack | Nothing on it is needed to understand the page if the motion or the 3D is withheld           |
+| Dashboard                     | Operate  | One 44rem ruled sheet, drawers whose tabs state the answer while shut                | No scroll reveals, no drawn-in strokes, no sheet that leans toward the pointer               |
+| Privacy and terms             | Read     | One sheet of prose at 1.0625rem on 1.75, a contents list in the margin               | No bullet lists, and one to three highlighted sentences a page                               |
+| Receipt                       | Read     | The amount, a facts table, a thank-you; the page is also the printed document        | No ruled lines behind the figures, no tilt, and in print no desk, shadow or controls         |
+| Consent and unsubscribe pages | Operate  | One decision on one card                                                             | No script and no webfont; the consent page's policy (`default-src 'none'`) lets nothing load |
+| Mail                          | Read     | A 560px sheet with a manila header band and a short red rule                         | Inline styles only, system fonts only, no custom properties, no tilt                         |
 
 ## Colors
 
