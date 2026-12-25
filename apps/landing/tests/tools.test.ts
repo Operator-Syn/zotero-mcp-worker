@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { TOOLS, toolsWithAccess } from '~/content/tools';
 
-const WORKER_TOOLS = fileURLToPath(new URL('../../mcp/src/tools.ts', import.meta.url));
+const WORKER_TOOLS = fileURLToPath(new URL('../../../packages/mcp-core/src/tools.ts', import.meta.url));
 
 function toolNamesDeclaredByTheWorker(): string[] {
   const source = readFileSync(WORKER_TOOLS, 'utf8');
