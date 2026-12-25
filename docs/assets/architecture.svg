@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-labelledby="eisora-arch-title eisora-arch-desc">
+  <title id="eisora-arch-title">How Eisora works</title>
+  <desc id="eisora-arch-desc">Your assistant talks to Eisora over MCP over HTTPS. Eisora talks to your Zotero library through the Zotero Web API. A one-time setup signs you in with Google and stores your Zotero key encrypted.</desc>
+  <defs>
+    <marker id="eisora-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#4a463f"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="560" fill="#d8d1bd"/>
+  <rect x="16" y="16" width="1168" height="528" rx="10" fill="#f8f5ec"/>
+  <text x="64" y="78" font-family="Georgia, 'Times New Roman', serif" font-size="34" font-weight="bold" fill="#1d1b18">How Eisora works</text>
+
+  <rect x="56" y="110" width="280" height="140" rx="14" fill="#f8f5ec" stroke="#1d1b18" stroke-width="2"/>
+  <text x="196" y="168" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-weight="bold" fill="#1d1b18">Your assistant</text>
+  <text x="196" y="200" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="16" fill="#4a463f">Claude, ChatGPT,</text>
+  <text x="196" y="224" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="16" fill="#4a463f">any MCP client</text>
+
+  <line x1="336" y1="180" x2="444" y2="180" stroke="#4a463f" stroke-width="2.5" marker-end="url(#eisora-arrow)"/>
+  <text x="390" y="164" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="13" fill="#4a463f">MCP over HTTPS</text>
+
+  <rect x="456" y="110" width="288" height="140" rx="14" fill="#efe9d8" stroke="#bf352b" stroke-width="3"/>
+  <text x="600" y="168" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="26" font-weight="bold" fill="#bf352b">Eisora</text>
+  <text x="600" y="200" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="16" fill="#4a463f">Cloudflare Workers</text>
+  <text x="600" y="224" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="16" fill="#4a463f">20 MCP tools</text>
+
+  <line x1="744" y1="180" x2="852" y2="180" stroke="#4a463f" stroke-width="2.5" marker-end="url(#eisora-arrow)"/>
+  <text x="798" y="164" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="13" fill="#4a463f">Zotero Web API</text>
+
+  <rect x="864" y="110" width="280" height="140" rx="14" fill="#f8f5ec" stroke="#1d1b18" stroke-width="2"/>
+  <text x="1004" y="168" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-weight="bold" fill="#1d1b18">Your Zotero library</text>
+  <text x="1004" y="200" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="16" fill="#4a463f">your own library</text>
+  <text x="1004" y="224" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#4a463f">and every group your key reaches</text>
+
+  <line x1="600" y1="310" x2="600" y2="256" stroke="#4a463f" stroke-width="2.5" marker-end="url(#eisora-arrow)"/>
+
+  <rect x="456" y="310" width="688" height="150" rx="14" fill="#efe9d8" stroke="#c6bda3" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="480" y="350" font-family="Georgia, 'Times New Roman', serif" font-size="20" font-weight="bold" fill="#1d1b18">One-time setup</text>
+  <text x="480" y="388" font-family="Georgia, 'Times New Roman', serif" font-size="16" fill="#4a463f">1. Sign in with Google at dash.eisora.syn-forge.com</text>
+  <text x="480" y="420" font-family="Georgia, 'Times New Roman', serif" font-size="16" fill="#4a463f">2. Paste your Zotero Web API key. It is stored encrypted.</text>
+
+  <text x="600" y="506" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="16" fill="#4a463f">Nothing runs on your laptop: your assistant reaches Eisora over HTTPS, and Eisora holds the key.</text>
+</svg>
