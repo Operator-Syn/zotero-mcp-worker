@@ -79,7 +79,7 @@ export function Item({ title, children }: { readonly title: string; readonly chi
 /** The cookies the service sets: real data, so a ruled list earns its place here. */
 export function CookieList() {
   return (
-    <dl className="divide-y divide-dashed divide-ink/25 border-y border-dashed border-ink/25">
+    <dl className="divide-y divide-dashed divide-ink/30 border-y border-dashed border-ink/30">
       {COOKIES.map((cookie) => (
         <div key={cookie.name} className="grid gap-1 py-3.5 sm:grid-cols-[11.5rem_minmax(0,1fr)] sm:gap-6">
           <dt>
@@ -267,12 +267,15 @@ export function LegalPage({ path, title, lede, sections }: LegalPageProps) {
           </Sheet>
 
           <div className="mt-8 flex flex-wrap items-baseline justify-between gap-x-8 gap-y-3">
-            <a href="/" className="text-[0.95rem] text-ink-soft underline underline-offset-4">
+            <a
+              href="/"
+              className="inline-flex min-h-11 items-center text-[0.95rem] text-ink-soft underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
+            >
               Back to {PRODUCT_NAME}
             </a>
             <a
               href={other.href}
-              className="font-pen text-[1.9rem] leading-none text-blue-pen underline decoration-2 underline-offset-[0.3em]"
+              className="inline-flex min-h-11 items-center font-pen text-[1.9rem] leading-none text-blue-pen underline decoration-2 underline-offset-[0.3em]"
             >
               Next, the {other.name}
             </a>
