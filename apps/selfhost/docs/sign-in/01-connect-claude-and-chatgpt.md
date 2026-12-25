@@ -50,7 +50,7 @@ ZOTERO_API_KEY=<your Zotero key>
 
 - **`OAUTH_ALLOWED_EMAILS` is the whole access control.** Exactly the addresses listed, nobody else. An empty or missing list is a refusal to start, not "everyone". Anyone on it reaches your whole Zotero library through your one Zotero key, so list only people you would hand the key to.
 - **`MCP_AUTH_MODE=oauth` turns the static `MCP_AUTH_TOKEN` off.** It is not read and not accepted, even if it is still in your `.env`. If a local agent or a script still needs the token, use `MCP_AUTH_MODE=both` instead; then `MCP_AUTH_TOKEN` is required and works as before, next to the web connectors. `oauth` is the safer choice for a server on the internet; use `both` on purpose.
-- **`PUBLIC_BASE_URL` is the origin and nothing else**: `https`, no path, no trailing slash. It is the name clients are told to use, so it must be the name your proxy answers on.
+- **`PUBLIC_BASE_URL` is the origin and nothing else**: `https` and no path; a trailing slash is dropped, and a path is a refusal to start. It is the name clients are told to use, so it must be the name your proxy answers on.
 - **Keep the sign-in state across restarts.** It lives in `OAUTH_STATE_DIR`, by default `<STORE_DIR>/oauth`. In a container, put it on a volume; without that, each restart signs every connector out.
 
 Start it and read the first line. For the example above it reads:
