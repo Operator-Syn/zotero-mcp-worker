@@ -115,22 +115,27 @@ describe('the self-host server image', () => {
     expect(DOCKERFILE).not.toMatch(/^COPY\s+\.\s+/m);
   });
 
-  it('copies only the selfhost app and the MCP core workspace files into the runtime stage', () => {
+  it('copies only the selfhost app, the MCP core workspace files and the license into the runtime stage', () => {
     const copies = copiesIn(runtime.body);
     const local = copies.filter((copy) => copy.from === null);
     expect(local.map((copy) => `${copy.sources.join(' ')} -> ${copy.destination}`).sort()).toEqual([
+      'LICENSE -> /app/LICENSE',
       'apps/selfhost/package.json -> /app/apps/selfhost/package.json',
       'apps/selfhost/src -> /app/apps/selfhost/src',
       'packages/mcp-core/package.json -> /app/packages/mcp-core/package.json',
       'packages/mcp-core/src -> /app/packages/mcp-core/src',
     ]);
     for (const copy of local) {
-      expect(copy.sources.join(' ')).toMatch(/^(apps\/selfhost|packages\/mcp-core)\/(src|package\.json)$/);
+      expect(copy.sources.join(' ')).toMatch(/^(LICENSE|(apps\/selfhost|packages\/mcp-core)\/(src|package\.json))$/);
     }
     const linked = copies.filter((copy) => copy.from !== null);
     expect(linked.map((copy) => `${copy.from}:${copy.sources.join(' ')} -> ${copy.destination}`)).toEqual([
       'install:/repo/node_modules -> /app/node_modules',
     ]);
+  });
+
+  it('ships the AGPL license text in the runtime stage', () => {
+    expect(runtime.body).toContain('COPY --chown=bun:bun LICENSE /app/LICENSE');
   });
 
   it('names no hosted app, package or MCP core package in the runtime stage', () => {
@@ -243,6 +248,21 @@ describe('the distribution compose file and its env template', () => {
     expect(compose).toContain('${IMAGE_TAG:-');
   });
 
+  it('forwards the documented optional server variables as empty passthroughs and keeps BIND_ADDRESS fixed', () => {
+    for (const key of [
+      'MAX_BODY_BYTES',
+      'DEFAULT_STYLE',
+      'ZOTERO_LIBRARY_TYPE',
+      'ZOTERO_LIBRARY_ID',
+      'ZOTERO_USER_ID',
+      'ZOTERO_MAX_CONCURRENCY',
+    ]) {
+      expect(compose).toMatch(new RegExp(`^\\s+${key}: \\$\\{${key}:-\\}$`, 'm'));
+    }
+    expect(compose).toContain('BIND_ADDRESS: 0.0.0.0');
+    expect(compose).not.toMatch(/BIND_ADDRESS:\s*\$\{/);
+  });
+
   it('ships the env template with exactly the documented variables, one comment line each', () => {
     const env = envAssignments(ENV_EXAMPLE);
     expect(Object.keys(env).sort()).toEqual([
@@ -296,8 +316,9 @@ describe('the images workflow', () => {
     return next === -1 ? body : body.slice(0, next + 1);
   }
 
-  it('publishes only on a version tag or a dispatch, never on a branch push or a pull request', () => {
-    expect(workflow).toMatch(/^ {2}push:\n {4}tags:\n {6}- "v\*"$/m);
+  it('publishes only on a semantic-version tag or a dispatch, never on a branch push or a pull request', () => {
+    expect(workflow).toMatch(/^ {2}push:\n {4}tags:\n {6}- "v\[0-9\]\+\.\[0-9\]\+\.\[0-9\]\+"$/m);
+    expect(workflow).not.toContain('- "v*"');
     expect(workflow).not.toMatch(/^ {4}branches:/m);
     expect(workflow).toMatch(/^ {2}workflow_dispatch:$/m);
     expect(workflow).toMatch(/^ {2}pull_request:\n {4}paths:/m);
@@ -307,6 +328,44 @@ describe('the images workflow', () => {
     expect(release).toMatch(/^ {4}needs: publish$/m);
     expect(release).toMatch(/^ {4}if: github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m);
     expect(workflow).not.toContain('pull_request_target');
+  });
+
+  it('guards both publishing jobs at runtime so a non-version tag cannot publish or release', () => {
+    const guard = "grep -Eq '^v[0-9]+\\.[0-9]+\\.[0-9]+$'";
+    const semverTag = /^v[0-9]+\.[0-9]+\.[0-9]+$/;
+    for (const tag of ['v0.1.0', 'v12.34.56']) expect(semverTag.test(tag)).toBe(true);
+    for (const tag of ['vtest', 'v1', 'v0.1', 'v1.2.3-rc1', 'v1.2.3.4', '1.2.3']) {
+      expect(semverTag.test(tag)).toBe(false);
+    }
+
+    const publish = job('publish');
+    expect(publish).toContain(guard);
+    expect(publish).toMatch(/^ {8}if: github\.event_name == 'push'$/m);
+    expect(publish).toContain('exit 1');
+
+    const release = job('release');
+    expect(release).toContain(guard);
+    expect(release).toContain('exit 1');
+  });
+
+  it('greps the image source for every import form of the hosted core', () => {
+    const verify = job('verify');
+    const pattern = /! grep -RE "([^"]+)" \/app\/apps\/selfhost\/src/.exec(verify)?.[1];
+    expect(pattern).toBeDefined();
+    const hostedCore = new RegExp(pattern ?? '');
+    for (const line of [
+      "import { x } from '@zmcp/core';",
+      'import { x } from "@zmcp/core";',
+      "import '@zmcp/core';",
+      'import "@zmcp/core";',
+      "const m = await import('@zmcp/core');",
+      'const c = require("@zmcp/core");',
+    ]) {
+      expect(hostedCore.test(line)).toBe(true);
+    }
+    for (const line of ["import { x } from '@zmcp/mcp-core';", "import { x } from '../config';"]) {
+      expect(hostedCore.test(line)).toBe(false);
+    }
   });
 
   it('watches every path that feeds the images on a pull request', () => {
@@ -351,6 +410,11 @@ describe('the images workflow', () => {
     expect(publish).toContain('tags: ghcr.io/operator-syn/eisora-mcp:${{ env.IMAGE_TAG }}');
     expect(publish).toContain('tags: ghcr.io/operator-syn/eisora-renderer:${{ env.IMAGE_TAG }}');
     expect(workflow).toContain("github.event_name == 'workflow_dispatch' && 'test' || github.ref_name");
+  });
+
+  it('labels both published images with the AGPL license', () => {
+    const publish = job('publish');
+    expect((publish.match(/org\.opencontainers\.image\.licenses=AGPL-3\.0-only/g) ?? []).length).toBe(2);
   });
 
   it('proves on a pull request that the built server image carries no hosted business code', () => {
