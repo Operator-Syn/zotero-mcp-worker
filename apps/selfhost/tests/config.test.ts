@@ -43,9 +43,11 @@ describe('the token', () => {
   it('refuses a token longer than the authenticator can ever accept, at the same limit', () => {
     // One constant: what config accepts is exactly what the bearer check can compare.
     expect(MAX_TOKEN_LENGTH).toBe(4096);
-    expect(tokenProblem('a1'.repeat(MAX_TOKEN_LENGTH / 2))).toBeNull();
-    expect(tokenProblem(`${'a1'.repeat(MAX_TOKEN_LENGTH / 2)}x`)).toContain('longer than 4096');
-    expect(refusal(baseEnv({ MCP_AUTH_TOKEN: `${'a1'.repeat(MAX_TOKEN_LENGTH / 2)}x` }))).toContain('MCP_AUTH_TOKEN');
+    const longest = '0123456789abcdef'.repeat(MAX_TOKEN_LENGTH / 16);
+    expect(longest.length).toBe(MAX_TOKEN_LENGTH);
+    expect(tokenProblem(longest)).toBeNull();
+    expect(tokenProblem(`${longest}x`)).toContain('longer than 4096');
+    expect(refusal(baseEnv({ MCP_AUTH_TOKEN: `${longest}x` }))).toContain('MCP_AUTH_TOKEN');
   });
 
   it('trims surrounding whitespace from the token, as a .env line ending or a copied value brings, and refuses it inside', () => {
