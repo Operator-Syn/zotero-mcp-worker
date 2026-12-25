@@ -2,15 +2,15 @@
 
 Every request passes the same gates in this order (`src/server.ts`), and each can end it.
 
-| Step | Check                                                                                          | Refusal                                       |
-| ---- | ---------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| 1    | `Host` is a configured name; `Origin`, if sent, is that host                                   | `403 {"error":"Forbidden"}`                   |
-| 2    | `GET /health`                                                                                  | `200 {"ok":true}`, no credential, no detail   |
+| Step | Check                                                                                         | Refusal                                       |
+| ---- | --------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| 1    | `Host` is a configured name; `Origin`, if sent, is that host                                  | `403 {"error":"Forbidden"}`                   |
+| 2    | `GET /health`                                                                                 | `200 {"ok":true}`, no credential, no detail   |
 | 3    | `Authenticator.serve(request)`, if it has one: Google sign-in does, the bearer check does not | its own answer for the routes it owns         |
-| 4    | `Authenticator.authenticate(request)`                                                          | `401 {"error":"Unauthorized"}`, one challenge |
-| 5    | `POST /mcp`; other methods on it; other paths                                                  | `405` with `Allow: POST`; `404`               |
-| 6    | Body read under `MAX_BODY_BYTES`                                                               | `413`                                         |
-| 7    | `handleMcpPost` from `@zmcp/mcp-core`                                                          | the core's own answers                        |
+| 4    | `Authenticator.authenticate(request)`                                                         | `401 {"error":"Unauthorized"}`, one challenge |
+| 5    | `POST /mcp`; other methods on it; other paths                                                 | `405` with `Allow: POST`; `404`               |
+| 6    | Body read under `MAX_BODY_BYTES`                                                              | `413`                                         |
+| 7    | `handleMcpPost` from `@zmcp/mcp-core`                                                         | the core's own answers                        |
 
 ## DNS rebinding
 
@@ -27,7 +27,7 @@ This is the default, and `MCP_AUTH_MODE=oauth` replaces it: see [02-oauth.md](02
 
 ## The seam for Google sign-in
 
-`src/auth.ts` defines `Authenticator { authenticate(request): Promise<{allowed:true} | {allowed:false, challenge}>; serve?(request): Promise<Response | null> }`. `createHandler` takes one in `deps.authenticator`; `src/index.ts` gives it the bearer check, or, when `MCP_AUTH_MODE` is `oauth` or `both`, the one built by `src/oauth/authenticator.ts`. `authenticate` validates a credential however the implementation likes and returns a `WWW-Authenticate` challenge on refusal (the OAuth one names the protected-resource metadata, which is how a connector learns where to sign in). `serve` answers the routes a caller must reach *before* it has a credential: discovery, registration, the consent page, the return from Google and the token endpoint. It runs after `Host`/`Origin` and `/health` and before `authenticate`; a path it does not own returns `null` and then needs a credential as usual, and a throw is a failure, never "not mine". The decision deliberately carries no user or library: this server serves one key. Nothing in `src/server.ts` knows an OAuth route.
+`src/auth.ts` defines `Authenticator { authenticate(request): Promise<{allowed:true} | {allowed:false, challenge}>; serve?(request): Promise<Response | null> }`. `createHandler` takes one in `deps.authenticator`; `src/index.ts` gives it the bearer check, or, when `MCP_AUTH_MODE` is `oauth` or `both`, the one built by `src/oauth/authenticator.ts`. `authenticate` validates a credential however the implementation likes and returns a `WWW-Authenticate` challenge on refusal (the OAuth one names the protected-resource metadata, which is how a connector learns where to sign in). `serve` answers the routes a caller must reach _before_ it has a credential: discovery, registration, the consent page, the return from Google and the token endpoint. It runs after `Host`/`Origin` and `/health` and before `authenticate`; a path it does not own returns `null` and then needs a credential as usual, and a throw is a failure, never "not mine". The decision deliberately carries no user or library: this server serves one key. Nothing in `src/server.ts` knows an OAuth route.
 
 Every answer above carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, the `405` included.
 
