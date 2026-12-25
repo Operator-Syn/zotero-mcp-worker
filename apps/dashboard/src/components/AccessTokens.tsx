@@ -265,7 +265,7 @@ export function AccessTokens({ api, address, onSignedOut }: AccessTokensProps) {
               <button
                 type="button"
                 onClick={() => setShown(null)}
-                className="min-h-11 font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen disabled:opacity-55"
+                className="min-h-11 font-serif text-[1rem] text-ink underline decoration-blue-pen decoration-2 underline-offset-4 hover:text-blue-pen"
               >
                 I have copied it
               </button>
