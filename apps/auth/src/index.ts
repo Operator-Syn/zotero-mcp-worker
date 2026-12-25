@@ -25,12 +25,16 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import {
   AuthorizationError,
   type AuthRequest,
+  type ClientRegistrationCallbackResult,
   type ConsentDescription,
   OAuthAuthorizationServer,
+  type OAuthAuthorizationServerOptions,
+  OAuthError,
+  type TokenExchangeCallbackOptions,
 } from '@cloudflare/workers-oauth-provider';
 import { AccountDeletionRepository, AccountsRepository } from '@zmcp/core';
 import { encodeBase64url } from './base64url';
-import { handleConnect } from './connect';
+import { handleConnect, rateLimitClientKey, rateLimitExceeded } from './connect';
 import { consentContentSecurityPolicy, renderConsentPage } from './consent';
 import { exchangeGoogleCode, GOOGLE_ISSUER, GoogleAuthError, googleAuthorizeUrl, verifyGoogleIdToken } from './google';
 import { MCP_RESOURCE } from './resource';
@@ -49,6 +53,129 @@ const STATE_TTL_SECONDS = 10 * 60;
 const CONSENT_TTL_SECONDS = 10 * 60;
 const CONSENT_PREFIX = 'consent:';
 const CONSENT_ID = /^[A-Za-z0-9_-]{16,64}$/;
+
+/**
+ * Dynamic client registration caps (issue #375). The provider already refuses a body over 1 MiB;
+ * this Worker refuses one over `MAX_DCR_BODY_BYTES` before parsing it, and the registration
+ * callback refuses metadata whose serialized form is over `MAX_CLIENT_METADATA_BYTES` or whose
+ * individual fields are oversized, so no single anonymous request can plant a large KV record.
+ */
+const MAX_DCR_BODY_BYTES = 8 * 1024;
+const MAX_CLIENT_METADATA_BYTES = 4096;
+const MAX_CLIENT_NAME_LENGTH = 200;
+const MAX_REDIRECT_URIS = 10;
+const MAX_REDIRECT_URI_LENGTH = 2048;
+const MAX_CLIENT_URI_LENGTH = 512;
+const MAX_CONTACTS = 5;
+const MAX_CONTACT_LENGTH = 320;
+const CLIENT_URI_FIELDS = ['logo_uri', 'client_uri', 'policy_uri', 'tos_uri', 'jwks_uri'] as const;
+
+/**
+ * The account row's durable revocation truth for OAuth token use (issue #390): a scheduled-for-deletion
+ * (pending) account, or one whose row is already purged, may not validate a token, exchange a code or
+ * refresh one. The D1 row is the authority so an in-flight exchange that writes a grant back after
+ * `revokeAccountGrants` cannot resurrect access.
+ */
+const ACCOUNT_DELETION_STATE_SQL = 'SELECT deletion_requested_at FROM accounts WHERE id = ?';
+
+/**
+ * True when the account behind a provider `userId` is scheduled for deletion or no longer exists.
+ * A userId that is not a numeric account id is refused too: no grant can name one. A D1 failure
+ * throws, which refuses the operation rather than believing the account is healthy.
+ */
+async function accountRevoked(db: D1Database, userId: string): Promise<boolean> {
+  const accountId = Number(userId);
+  if (!Number.isSafeInteger(accountId) || accountId < 1) return true;
+  const row = await db
+    .prepare(ACCOUNT_DELETION_STATE_SQL)
+    .bind(accountId)
+    .first<{ deletion_requested_at: number | null }>();
+  return row === null || row.deletion_requested_at !== null;
+}
+
+function registrationRejection(description: string): ClientRegistrationCallbackResult {
+  return { code: 'invalid_client_metadata', description };
+}
+
+/**
+ * The DCR policy the provider calls before it stores a client (issue #375): metadata must be small
+ * in total and in every field that lands in the client record. Returns nothing to allow the
+ * registration, or a rejection the provider answers as `invalid_client_metadata` (`400`).
+ */
+function validateClientRegistration(metadata: Record<string, unknown>): ClientRegistrationCallbackResult | undefined {
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(metadata);
+  } catch {
+    return registrationRejection('Client metadata is not serializable');
+  }
+  if (new TextEncoder().encode(serialized).byteLength > MAX_CLIENT_METADATA_BYTES) {
+    return registrationRejection('Client metadata is too large');
+  }
+
+  for (const field of ['client_name', ...CLIENT_URI_FIELDS] as const) {
+    const value = metadata[field];
+    if (typeof value !== 'string') continue;
+    const limit = field === 'client_name' ? MAX_CLIENT_NAME_LENGTH : MAX_CLIENT_URI_LENGTH;
+    if (value.length > limit) return registrationRejection(`${field} is too long`);
+  }
+
+  const redirectUris = metadata.redirect_uris;
+  if (Array.isArray(redirectUris)) {
+    if (redirectUris.length > MAX_REDIRECT_URIS) return registrationRejection('Too many redirect URIs');
+    for (const uri of redirectUris) {
+      if (typeof uri === 'string' && uri.length > MAX_REDIRECT_URI_LENGTH) {
+        return registrationRejection('A redirect URI is too long');
+      }
+    }
+  }
+
+  const contacts = metadata.contacts;
+  if (Array.isArray(contacts)) {
+    if (contacts.length > MAX_CONTACTS) return registrationRejection('Too many contacts');
+    for (const contact of contacts) {
+      if (typeof contact === 'string' && contact.length > MAX_CONTACT_LENGTH) {
+        return registrationRejection('A contact is too long');
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/** True when the request body is over `maxBytes`, from its declared length or by reading a clone up to the cap. */
+async function bodyOverLimit(request: Request, maxBytes: number): Promise<boolean> {
+  const declared = request.headers.get('content-length');
+  if (declared !== null) {
+    const length = Number(declared);
+    if (Number.isFinite(length)) return length > maxBytes;
+  }
+  if (request.body === null) return false;
+  const reader = request.clone().body?.getReader();
+  if (reader === undefined) return false;
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      total += value.byteLength;
+      if (total > maxBytes) return true;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+function oauthErrorResponse(status: number, code: string, description: string, retryAfter?: string): Response {
+  return new Response(JSON.stringify({ error: code, error_description: description }), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...(retryAfter === undefined ? {} : { 'retry-after': retryAfter }),
+    },
+  });
+}
 
 interface StatePayload {
   /** The authorization request, exactly as the client sent it. */
@@ -112,12 +239,21 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
 
   constructor(ctx: ExecutionContext, env: Env) {
     super(ctx, env);
-    this.oauth = new OAuthAuthorizationServer<Env>({
-      issuer: env.ISSUER,
+    this.oauth = new OAuthAuthorizationServer<Env>(this.oauthOptions());
+  }
+
+  /** The provider options shared by every instance; per-request callbacks are layered on top. */
+  private oauthOptions(
+    overrides: Partial<OAuthAuthorizationServerOptions<Env>> = {},
+  ): OAuthAuthorizationServerOptions<Env> {
+    return {
+      issuer: this.env.ISSUER,
       resources: [MCP_RESOURCE],
       scopesSupported: SCOPES,
       clientRegistrationEndpoint: '/oauth/register',
-    });
+      clientRegistrationCallback: ({ clientMetadata }) => validateClientRegistration(clientMetadata),
+      ...overrides,
+    };
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -127,12 +263,77 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
     if (pathname === '/auth/google/callback') return this.handleCallback(request);
     if (pathname === '/authorize/consent') return this.handleConsent(request);
     if (pathname === '/connect' || pathname.startsWith('/connect/')) return handleConnect(request, this.env);
-    return this.oauth.fetch(request, this.env, this.ctx);
+    if (pathname === '/oauth/register') return this.handleRegister(request);
+    return this.handleProvider(request);
   }
 
   /** RPC for the resource server's Service Binding; never a public route. */
-  validateToken(resource: string, token: string) {
-    return this.oauth.validateToken(resource, token, this.env);
+  async validateToken(resource: string, token: string) {
+    const validated = await this.oauth.validateToken(resource, token, this.env);
+    if (validated === null) return null;
+    // Revocation is authoritative on use (issue #390): a token whose grant an in-flight exchange wrote
+    // back after deletion started must not authenticate once the account is pending or purged.
+    return (await accountRevoked(this.env.DB, validated.userId)) ? null : validated;
+  }
+
+  /**
+   * Dynamic client registration, bounded before the provider parses the body and sized by the
+   * registration callback (issue #375). Both refusals happen before any KV write.
+   */
+  private async handleRegister(request: Request): Promise<Response> {
+    if (request.method === 'POST') {
+      if (
+        await rateLimitExceeded([
+          { limiter: this.env.AUTH_REGISTER_RATE_LIMIT, key: rateLimitClientKey(request) },
+          { limiter: this.env.AUTH_ABUSE_RATE_LIMIT, key: 'register:global' },
+        ])
+      ) {
+        return oauthErrorResponse(
+          429,
+          'temporarily_unavailable',
+          'Too many registration attempts. Try again in a minute.',
+          '60',
+        );
+      }
+      if (await bodyOverLimit(request, MAX_DCR_BODY_BYTES)) {
+        return oauthErrorResponse(413, 'invalid_request', 'Request payload too large, must be under 8 KiB');
+      }
+    }
+    return this.oauth.fetch(request, this.env, this.ctx);
+  }
+
+  /**
+   * The provider-owned endpoints (token, revocation, discovery, registration). A fresh server carries a
+   * per-request token-exchange callback that refuses a pending or purged account (issue #390), and the
+   * response is re-checked: if deletion started while the exchange was in flight, any grant or token
+   * the provider just wrote is revoked again and the answer becomes `invalid_grant`.
+   */
+  private async handleProvider(request: Request): Promise<Response> {
+    let touchedUserId: string | null = null;
+    const oauth = new OAuthAuthorizationServer<Env>(
+      this.oauthOptions({
+        tokenExchangeCallback: async (options: TokenExchangeCallbackOptions<Env>) => {
+          touchedUserId = options.userId;
+          if (await accountRevoked(this.env.DB, options.userId)) {
+            throw new OAuthError('invalid_grant', { description: 'This account is scheduled for deletion.' });
+          }
+        },
+      }),
+    );
+    const response = await oauth.fetch(request, this.env, this.ctx);
+    if (response.ok && touchedUserId !== null && (await accountRevoked(this.env.DB, touchedUserId))) {
+      const accountId = Number(touchedUserId);
+      if (Number.isSafeInteger(accountId) && accountId > 0) {
+        try {
+          await this.revokeGrantsFor(accountId);
+        } catch (error) {
+          console.error('oauth: could not revoke grants after an in-flight exchange on a deleted account', error);
+        }
+      }
+      await response.body?.cancel().catch(() => undefined);
+      return oauthErrorResponse(400, 'invalid_grant', 'This account is scheduled for deletion.');
+    }
+    return response;
   }
 
   /**
@@ -160,6 +361,11 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
    * exhausted; a failure throws and the caller leaves the account due for the next sweep.
    */
   async revokeAccountGrants(accountId: number): Promise<number> {
+    return this.revokeGrantsFor(accountId);
+  }
+
+  /** List and revoke every provider grant for `String(accountId)`, paging until the cursor is exhausted. */
+  private async revokeGrantsFor(accountId: number): Promise<number> {
     const api = this.oauth.getOAuthApi(this.env);
     const userId = String(accountId);
     let revoked = 0;
@@ -378,6 +584,18 @@ export default class AuthWorker extends WorkerEntrypoint<Env> {
       }));
     } catch (error) {
       return authorizationErrorResponse(error);
+    }
+
+    // Deletion may have started (or the account been purged) while the grant was being written. It is
+    // authoritative: revoke what was just created and answer with the ordinary refusal instead of the
+    // code (issue #390).
+    if (await accountRevoked(this.env.DB, String(pending.accountId))) {
+      try {
+        await this.revokeGrantsFor(pending.accountId);
+      } catch (error) {
+        console.error('oauth: could not revoke grants issued concurrently with a deletion request', error);
+      }
+      return denyRedirect(authRequest, 'This account is scheduled for deletion.');
     }
 
     return Response.redirect(redirectTo, 302);

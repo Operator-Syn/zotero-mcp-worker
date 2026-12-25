@@ -17,6 +17,7 @@ import {
   RENDER_QUEUE_WAIT_MS,
   type RenderQueueState,
   releaseHostSlot,
+  renewHostSlot,
 } from '../src/renderqueue';
 import { resetSchema, seed, tenantA } from './helpers/isolation';
 
@@ -260,6 +261,35 @@ describe('the render host queue', () => {
     const state = await queueState();
     expect(state.waiters).toHaveLength(0);
     expect(Object.keys(state.holders)).toHaveLength(1);
+  });
+
+  it('keeps a renewed host lease past the TTL, and cannot revive an expired one', async () => {
+    expect(RENDER_QUEUE_TTL_MS).toBe(120_000);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = new Date('2099-01-01T00:00:00.000Z');
+    vi.setSystemTime(start);
+
+    const held = leaseOf(await acquireHostSlot(testEnv, 'tenant-renewed'));
+    // Renew shortly before the first expiry, as a batched entry does.
+    vi.setSystemTime(new Date(start.getTime() + RENDER_QUEUE_TTL_MS - 10_000));
+    expect(await renewHostSlot(testEnv, held)).toBe(true);
+
+    // Past the original TTL the renewal still holds the one host, so the next
+    // tenant waits instead of being granted it.
+    vi.setSystemTime(new Date(start.getTime() + RENDER_QUEUE_TTL_MS + 10_000));
+    const waiter = waitingOn('tenant-second');
+    await eventually(async () => (await queueState()).waiters.length === 1);
+    expect(Object.keys((await queueState()).holders)).toEqual([held.id]);
+
+    await releaseHostSlot(testEnv, held);
+    const next = leaseOf(await waiter);
+    await releaseHostSlot(testEnv, next);
+
+    // A lease left past the TTL is already reclaimable; a late renewal is
+    // refused rather than reviving it behind the queue's back.
+    const stale = leaseOf(await acquireHostSlot(testEnv, 'tenant-stale'));
+    vi.setSystemTime(new Date(start.getTime() + RENDER_QUEUE_TTL_MS * 3));
+    expect(await renewHostSlot(testEnv, stale)).toBe(false);
   });
 });
 

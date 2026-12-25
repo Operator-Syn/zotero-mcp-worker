@@ -6,6 +6,7 @@ import {
   RENDER_SLOT_TTL_MS,
   type RenderLease,
   releaseRender,
+  renewRender,
 } from '../src/rendergate';
 
 /**
@@ -108,5 +109,28 @@ describe('the render gate', () => {
     ]);
     expect(leftover).toEqual([]);
     expect(await acquireRender(env, 'tenant-abandoned')).not.toBeNull();
+  });
+
+  it('keeps a renewed slot counted past the TTL but cannot revive an expired one', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now());
+
+    const leases = await holdFour('tenant-renewed');
+    // Renew shortly before the first expiry: this is the refresh a batched
+    // entry makes between sequential renders.
+    vi.setSystemTime(new Date(now().getTime() + RENDER_SLOT_TTL_MS - 10_000));
+    for (const lease of leases) expect(await renewRender(env, 'tenant-renewed', lease)).toBe(true);
+
+    // Past the original TTL, still at four because the renewal restarted it.
+    vi.setSystemTime(new Date(now().getTime() + RENDER_SLOT_TTL_MS + 20_000));
+    expect(await acquireRender(env, 'tenant-renewed')).toBeNull();
+
+    // Once the renewed lease is itself past the TTL it is reclaimable, and a
+    // late renewal is refused rather than reviving a lease that was reclaimed.
+    vi.setSystemTime(new Date(now().getTime() + RENDER_SLOT_TTL_MS * 3));
+    const [first] = leases;
+    if (first === undefined) throw new Error('expected a first lease');
+    expect(await renewRender(env, 'tenant-renewed', first)).toBe(false);
+    expect(await acquireRender(env, 'tenant-renewed')).not.toBeNull();
   });
 });

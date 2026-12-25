@@ -31,7 +31,9 @@
  *
  * A killed Worker must not hold the host slot forever, so a lease older than
  * `RENDER_QUEUE_TTL_MS` is reclaimed by the alarm — the same reasoning and the
- * same 120 seconds as the per-tenant gate.
+ * same 120 seconds as the per-tenant gate. A live batch renews the host lease
+ * before each entry, so a long run of sequential renders is not reclaimed out
+ * from under itself; a dead Worker's lease still ages out on the same TTL.
  */
 
 import { DurableObject } from 'cloudflare:workers';
@@ -161,6 +163,15 @@ export async function releaseHostSlot(env: Env, lease: HostLease): Promise<void>
   await env.RENDER_QUEUE.get(env.RENDER_QUEUE.idFromName(RENDER_QUEUE_NAME)).release(lease.id);
 }
 
+/**
+ * Refresh a live host lease's acquired-at instant. A lease already past the TTL
+ * is not revived: it has been reclaimed and may already belong to another
+ * tenant, so `false` tells the caller the host was taken over.
+ */
+export async function renewHostSlot(env: Env, lease: HostLease): Promise<boolean> {
+  return env.RENDER_QUEUE.get(env.RENDER_QUEUE.idFromName(RENDER_QUEUE_NAME)).renew(lease.id);
+}
+
 export class RenderQueue extends DurableObject<Env> {
   /**
    * The resolvers of the requests this instance is holding. A resolved entry
@@ -228,6 +239,19 @@ export class RenderQueue extends DurableObject<Env> {
     });
 
     for (const entry of settled) this.settle(entry.id, entry.decision);
+  }
+
+  /** Keep a live holder counted for another TTL; `false` means it was already reclaimable. */
+  async renew(id: string): Promise<boolean> {
+    return this.ctx.blockConcurrencyWhile(async (): Promise<boolean> => {
+      const now = Date.now();
+      const state = await this.load(now);
+      const acquiredAt = state.holders[id];
+      if (acquiredAt === undefined) return false;
+      state.holders[id] = now;
+      await this.persist(state);
+      return true;
+    });
   }
 
   /**

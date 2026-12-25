@@ -1,7 +1,16 @@
-import { env, reset } from 'cloudflare:test';
+import { env, reset, runInDurableObject } from 'cloudflare:test';
 import { clearLibraryCache } from '@zmcp/mcp-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type Fixture, resetSchema, runTool, seed, tenantA, tenantB } from './helpers/isolation';
+import { acquireRender } from '../src/rendergate';
+import {
+  acquireHostSlot,
+  type HostSlotOutcome,
+  RENDER_QUEUE_NAME,
+  RENDER_QUEUE_STATE_KEY,
+  type RenderQueueState,
+  releaseHostSlot,
+} from '../src/renderqueue';
+import { type Fixture, invoke, post, resetSchema, runTool, seed, tenantA, tenantB, toolRpc } from './helpers/isolation';
 
 /**
  * M5 evidence: two tenants rendering at once, measured through the dispatch path.
@@ -181,6 +190,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe('two tenants rendering at once', () => {
@@ -241,5 +251,236 @@ describe('two tenants rendering at once', () => {
     expect(lastEnded).toBeLessThan(5_000);
     // Serialized, not parallel: four renders of 120 ms cannot finish faster than one at a time.
     expect(lastEnded).toBeGreaterThanOrEqual(4 * RENDER_MS - 40);
+  });
+});
+
+const SLOW_ENTRY_MS = 75_000;
+
+describe('a batched render keeps its leases', () => {
+  it('renews before the second slow entry, so the host and a full gate stay held past the TTL', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2099-01-01T00:00:00.000Z'));
+    const runtime = env as unknown as Env;
+    await seed(tenantA());
+    await seed(tenantB());
+
+    // Three of tenant-a's four admission slots are already in use. The batch
+    // takes the fourth; on the unfixed tree its lease ages out at 120 s and a
+    // fourth extra acquire succeeds by the second entry.
+    for (let index = 0; index < 3; index += 1) {
+      expect(await acquireRender(runtime, 'tenant-a')).not.toBeNull();
+    }
+
+    const observed: {
+      renderCalls: number;
+      admittedLate: boolean[];
+      steal: Promise<HostSlotOutcome> | null;
+      stealSettledEarly: boolean;
+      queueStateAtSecondEntry: RenderQueueState | null;
+    } = { renderCalls: 0, admittedLate: [], steal: null, stealSettledEarly: false, queueStateAtSecondEntry: null };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        const key = new Headers(init?.headers).get('Zotero-API-Key') ?? '';
+        const fixture = key === tenantB().key ? tenantB() : tenantA();
+
+        if (url.hostname === 'pdf-render.example') {
+          const form = init?.body instanceof FormData ? init.body : null;
+          const asked = String(form?.get('pages') ?? '');
+          const pages = asked
+            .split(',')
+            .map((page) => Number(page))
+            .filter((page) => Number.isInteger(page) && page > 0);
+          observed.renderCalls += 1;
+          // Two slow entries: 150 s in total, past the 120 s lease TTL.
+          vi.setSystemTime(new Date(Date.now() + SLOW_ENTRY_MS));
+
+          if (observed.renderCalls === 2) {
+            // At +150 s the fixed tree has a renewed lease (75 s old). Four
+            // gate acquires must stop at the fourth slot held by the batch;
+            // the unfixed tree admits all four after the original lease aged out.
+            const attempts: boolean[] = [];
+            for (let index = 0; index < 4; index += 1) {
+              attempts.push((await acquireRender(runtime, 'tenant-a')) !== null);
+            }
+            observed.admittedLate = attempts;
+
+            // Another tenant asks for the single host while entry two is still
+            // running: it must queue, not be granted the host.
+            const steal = acquireHostSlot(runtime, 'tenant-b');
+            observed.steal = steal;
+            const early: { outcome: HostSlotOutcome | null } = { outcome: null };
+            steal.then((outcome) => {
+              early.outcome = outcome;
+            });
+            steal.catch(() => {});
+            await new Promise<void>((resolve) => setTimeout(resolve, 25));
+            observed.stealSettledEarly = early.outcome !== null;
+            observed.queueStateAtSecondEntry = await runInDurableObject(
+              runtime.RENDER_QUEUE.get(runtime.RENDER_QUEUE.idFromName(RENDER_QUEUE_NAME)),
+              async (_instance, state) =>
+                (await state.storage.get<RenderQueueState>(RENDER_QUEUE_STATE_KEY)) ?? { holders: {}, waiters: [] },
+            );
+          }
+
+          return Response.json({
+            pageCount: 2,
+            rendered: pages.map((page) => ({ page, width: 1020, height: 1320, pngBase64: PNG_BASE64 })),
+          });
+        }
+
+        if (url.pathname === '/keys/current') {
+          return Response.json({
+            userID: Number(fixture.zoteroUserId),
+            username: fixture.username,
+            access: fixture.access,
+          });
+        }
+        const groups = /^\/users\/(\d+)\/groups$/.exec(url.pathname);
+        if (groups !== null) {
+          return Response.json(fixture.groups.map((group) => ({ id: Number(group.id), data: { name: group.name } })));
+        }
+        if (url.pathname.endsWith('/file')) {
+          return new Response(pdfFor(fixture.id), { headers: { 'content-type': 'application/pdf' } });
+        }
+        const attachment = url.pathname.split('/').pop() ?? '';
+        return Response.json({
+          key: attachment,
+          version: 1,
+          data: {
+            key: attachment,
+            itemType: 'attachment',
+            filename: `${attachment}.pdf`,
+            contentType: 'application/pdf',
+            linkMode: 'imported_file',
+          },
+        });
+      }),
+    );
+
+    const attachment = ATTACHMENTS['tenant-a'] ?? 'ATTAAAA1';
+    const request = post(
+      [
+        toolRpc(1, 'zotero_pdf_pages', { attachmentKey: attachment, pages: '1' }),
+        toolRpc(2, 'zotero_pdf_pages', { attachmentKey: attachment, pages: '2' }),
+      ],
+      tenantA().token,
+    );
+    const response = await invoke(request);
+
+    let stealOutcome: HostSlotOutcome | null = null;
+    if (observed.steal !== null) {
+      stealOutcome = await observed.steal;
+      if (stealOutcome.ok) await releaseHostSlot(runtime, stealOutcome.lease);
+    }
+
+    const payload = (await response.json()) as Array<{
+      result?: { isError?: boolean; content?: { type: string; text?: string }[] };
+    }>;
+    expect(response.status).toBe(200);
+    expect(observed.renderCalls).toBe(2);
+    expect(payload).toHaveLength(2);
+    expect(payload.every((answer) => answer.result?.isError !== true)).toBe(true);
+
+    // The batch's own lease was renewed, so only three more admission slots
+    // existed by the second entry; the fourth acquire was refused.
+    expect(observed.admittedLate).toEqual([true, true, true, false]);
+
+    // The host stayed with the batch: another tenant queued and was served only
+    // after the batch released it.
+    expect(observed.stealSettledEarly).toBe(false);
+    expect(stealOutcome?.ok).toBe(true);
+    expect(Object.keys(observed.queueStateAtSecondEntry?.holders ?? {})).toHaveLength(1);
+    expect(observed.queueStateAtSecondEntry?.waiters).toHaveLength(1);
+  });
+
+  it('fails closed: renewal returning false before a later entry leaves that entry undispatched', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2099-01-01T00:00:00.000Z'));
+    await seed(tenantA());
+
+    let renderCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        const key = new Headers(init?.headers).get('Zotero-API-Key') ?? '';
+        const fixture = key === tenantB().key ? tenantB() : tenantA();
+
+        if (url.hostname === 'pdf-render.example') {
+          const form = init?.body instanceof FormData ? init.body : null;
+          const asked = String(form?.get('pages') ?? '');
+          const pages = asked
+            .split(',')
+            .map((page) => Number(page))
+            .filter((page) => Number.isInteger(page) && page > 0);
+          renderCalls += 1;
+          // The first entry overruns the TTL. The renewal before entry two
+          // therefore finds the lease already reclaimed and returns false.
+          vi.setSystemTime(new Date(Date.now() + 130_000));
+          return Response.json({
+            pageCount: 2,
+            rendered: pages.map((page) => ({ page, width: 1020, height: 1320, pngBase64: PNG_BASE64 })),
+          });
+        }
+
+        if (url.pathname === '/keys/current') {
+          return Response.json({
+            userID: Number(fixture.zoteroUserId),
+            username: fixture.username,
+            access: fixture.access,
+          });
+        }
+        const groups = /^\/users\/(\d+)\/groups$/.exec(url.pathname);
+        if (groups !== null) {
+          return Response.json(fixture.groups.map((group) => ({ id: Number(group.id), data: { name: group.name } })));
+        }
+        if (url.pathname.endsWith('/file')) {
+          return new Response(pdfFor(fixture.id), { headers: { 'content-type': 'application/pdf' } });
+        }
+        const attachment = url.pathname.split('/').pop() ?? '';
+        return Response.json({
+          key: attachment,
+          version: 1,
+          data: {
+            key: attachment,
+            itemType: 'attachment',
+            filename: `${attachment}.pdf`,
+            contentType: 'application/pdf',
+            linkMode: 'imported_file',
+          },
+        });
+      }),
+    );
+
+    const attachment = ATTACHMENTS['tenant-a'] ?? 'ATTAAAA1';
+    const response = await invoke(
+      post(
+        [
+          toolRpc(1, 'zotero_pdf_pages', { attachmentKey: attachment, pages: '1' }),
+          toolRpc(2, 'zotero_pdf_pages', { attachmentKey: attachment, pages: '2' }),
+        ],
+        tenantA().token,
+      ),
+    );
+    const payload = (await response.json()) as Array<{
+      id?: number;
+      result?: { isError?: boolean };
+      error?: { code: number; message: string; data?: { code?: string; retryAfter?: number } };
+    }>;
+
+    // Entry one ran; entry two was refused before dispatch, so the renderer
+    // never saw its page even though its JSON-RPC id is answered.
+    expect(renderCalls).toBe(1);
+    expect(response.status).toBe(503);
+    expect(payload).toHaveLength(2);
+    expect(payload[0]?.result?.isError).not.toBe(true);
+    expect(payload[1]?.error).toMatchObject({
+      code: -32000,
+      data: { code: 'render_concurrency', retryAfter: 1 },
+    });
+    expect(payload[1]?.error?.message).toMatch(/lease/i);
   });
 });
