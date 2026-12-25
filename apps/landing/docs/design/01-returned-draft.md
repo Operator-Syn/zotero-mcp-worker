@@ -48,7 +48,7 @@ One authored moment: the hero's marks draw in and notes resolve. Everything else
 
 ## Open
 
-The real endpoint (the product name, Eisora, is settled), and the terms and privacy pages. Both are in `PRODUCT.md`. The call to action's copy ("Not open to everyone yet. You can sign in, connect a library and add it to your assistant now.") is true while the production MCP Worker runs with `TENANCY_MODE` on (since issue #59), and has to be rewritten if it goes off again.
+The product name (Eisora), endpoint and the terms and privacy pages are settled. The call to action's copy ("Open now. You can sign in, connect a library and add it to your assistant.") is true while the production MCP Worker runs with `TENANCY_MODE` on and the beta is open; rewrite it if tenancy goes off or the beta closes.
 
 ## The paper stack
 
