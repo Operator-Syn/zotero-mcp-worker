@@ -416,6 +416,25 @@ describe('POST /connect/donate', () => {
     expect(await keyOf('INV2-TEST-1')).toBe(idempotencyKey);
   });
 
+  it('5a: retries of a pending intent are answered from the stored payer URL, not one PayPal read each (#387)', async () => {
+    const accountId = await account();
+    const env = envFor({ accountId });
+    const idempotencyKey = crypto.randomUUID();
+
+    const first = (await (await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env)).json()) as Record<
+      string,
+      unknown
+    >;
+    const readsAfterFirst = paypal.calls.filter((call) => call.method === 'GET').length;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const retry = await donate(LIVE_SESSION, { amount: '25.00', idempotencyKey }, env);
+      expect(retry.status).toBe(200);
+      expect(await retry.json()).toEqual({ ...first, reused: true });
+    }
+    expect(paypal.calls.filter((call) => call.method === 'GET')).toHaveLength(readsAfterFirst);
+    expect(createCalls()).toHaveLength(1);
+  });
+
   it('5b: a retried intent that carries another amount is still the stored invoice, at the stored amount', async () => {
     const accountId = await account();
     const env = envFor({ accountId });

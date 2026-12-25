@@ -1223,6 +1223,36 @@ function donationWait(error: string, seconds: number): Response {
 }
 
 /**
+ * The payer URL of an invoice this isolate read recently, so a retry of a pending intent does not read PayPal again
+ * (issue #387). The URL of an invoice never changes, and the intent row, not PayPal, decides whether the answer is
+ * still `pending`, so a cached URL is only ever served for a row already known to be pending. The window is short and
+ * the map is bounded; a miss is one upstream read, exactly as before.
+ */
+const PAY_URL_CACHE_MS = 60_000;
+const PAY_URL_CACHE_MAX = 200;
+const payUrlCache = new Map<string, { payUrl: string; at: number }>();
+
+function cachedPayUrl(invoiceId: string, now: number): string | null {
+  const hit = payUrlCache.get(invoiceId);
+  if (hit === undefined) return null;
+  if (now - hit.at >= PAY_URL_CACHE_MS || now < hit.at) {
+    payUrlCache.delete(invoiceId);
+    return null;
+  }
+  return hit.payUrl;
+}
+
+function rememberPayUrl(invoiceId: string, payUrl: string, now: number): void {
+  payUrlCache.delete(invoiceId);
+  payUrlCache.set(invoiceId, { payUrl, at: now });
+  while (payUrlCache.size > PAY_URL_CACHE_MAX) {
+    const oldest = payUrlCache.keys().next().value;
+    if (oldest === undefined) break;
+    payUrlCache.delete(oldest);
+  }
+}
+
+/**
  * The answer for an intent that already has a row: what the stored row says,
  * never what the request says. `amount` is the row's, so a retried intent that
  * carries another amount is still the same invoice.
@@ -1259,11 +1289,12 @@ async function answerIntent(
   if (row.status !== 'pending') {
     return json({ invoiceId: row.invoiceId, amount: row.amount, status: row.status, reused: true });
   }
-  const payUrl = recipientViewUrl(await readInvoice(env, row.invoiceId));
+  const payUrl = cachedPayUrl(row.invoiceId, now) ?? recipientViewUrl(await readInvoice(env, row.invoiceId));
   if (payUrl === null) {
     console.error(`donate: PayPal returned no payer URL for ${row.invoiceId}`);
     return json({ error: 'paypal_unavailable' }, 502);
   }
+  rememberPayUrl(row.invoiceId, payUrl, now);
   return json({ invoiceId: row.invoiceId, amount: row.amount, payUrl, status: 'pending', reused: true });
 }
 
@@ -1441,6 +1472,7 @@ async function handleDonate(request: Request, env: Env): Promise<Response> {
         console.error(`donate: PayPal returned no payer URL for ${invoiceId}`);
         return json({ error: 'paypal_unavailable' }, 502);
       }
+      rememberPayUrl(invoiceId, payUrl, now);
       return json({ invoiceId, amount, payUrl, status: 'pending', reused: false });
     } catch (error) {
       // A row that never became the invoice's own row gives its place back, so a
@@ -1533,11 +1565,13 @@ async function handleDisconnect(request: Request, env: Env): Promise<Response> {
     // has been deleted yet and the customer can retry.
     await new TenantsRepository(env.DB).deleteAccessTokens(tenant.id);
     await new FileLinksRepository(env.DB).deleteForTenant(tenant.id);
-    // Whether there was a key to remove decides the mail below, so it is read before the delete:
-    // a repeat disconnect finds none, and "your key was removed" would then be false.
-    const hadCredential = (await new TenantsRepository(env.DB).getCredential(tenant.id)) !== null;
-    await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ?').bind(tenant.id).run();
-    const auditId = await audit(env, tenant.id, accountId, 'disconnect');
+    // The delete itself says whether this request removed a key, so the audit row and the mail below belong to the
+    // request whose delete won. Reading the credential first let two concurrent disconnects both see one (issue #381).
+    const removed = await env.DB.prepare('DELETE FROM zotero_credentials WHERE tenant_id = ? RETURNING tenant_id')
+      .bind(tenant.id)
+      .first<{ tenant_id: string }>();
+    const hadCredential = removed !== null;
+    const auditId = hadCredential ? await audit(env, tenant.id, accountId, 'disconnect') : null;
 
     // The mail for this event, keyed on its audit row like `key-added` (issue #247). The address
     // comes from `accounts`, which this handler never touches, so reading it after the deletes
@@ -1632,7 +1666,10 @@ async function handleAccountDeletion(request: Request, env: Env): Promise<Respon
     return response;
   }
 
-  await repository.cancel(accountId);
+  // A purge that has claimed the account is past the point of cancelling: answer 409 and clear nothing.
+  if (!(await repository.cancel(accountId))) {
+    return json({ error: 'The account is being deleted now and can no longer be restored.' }, 409);
+  }
   try {
     await (env.AUTH as unknown as ConnectAuthBinding).clearAccountPending(accountId);
   } catch (error) {

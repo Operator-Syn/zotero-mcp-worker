@@ -2355,6 +2355,69 @@ describe('key mails on connect and disconnect', () => {
     expect((await logRows()).map((row) => row.status)).toEqual(['failed']);
   });
 
+  it('f: two concurrent disconnects remove the key once: one audit row and one key-removed mail (#381)', async () => {
+    const accountId = await accountWithEmail();
+    const env = envFor({ accountId }, () => {}, MAIL_ENV);
+    expect((await worker.fetch(postKey(LIVE_SESSION, ZOTERO_KEY), env, CTX)).status).toBe(200);
+
+    // Hold both requests at the credential DELETE until each has reached it, so each has read the credential (the old
+    // code's check) before either deletes it.
+    const realDb = env.DB;
+    let arrived = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const held = {
+      ...(env as unknown as Record<string, unknown>),
+      DB: new Proxy(realDb, {
+        get(target, property) {
+          const value = Reflect.get(target, property, target) as unknown;
+          if (property !== 'prepare' || typeof value !== 'function') return value;
+          return (sql: string) => {
+            const statement = (value as (sql: string) => D1PreparedStatement).call(target, sql);
+            if (!sql.startsWith('DELETE FROM zotero_credentials')) return statement;
+            return new Proxy(statement, {
+              get(inner, name) {
+                const member = Reflect.get(inner, name, inner) as unknown;
+                if (name === 'bind' && typeof member === 'function') {
+                  return (...args: unknown[]) => {
+                    const bound = (member as (...a: unknown[]) => D1PreparedStatement).apply(inner, args);
+                    return new Proxy(bound, {
+                      get(boundInner, boundName) {
+                        const run = Reflect.get(boundInner, boundName, boundInner) as unknown;
+                        if ((boundName === 'first' || boundName === 'run') && typeof run === 'function') {
+                          return async (...rest: unknown[]) => {
+                            arrived += 1;
+                            if (arrived >= 2) release();
+                            await Promise.race([gate, new Promise((resolve) => setTimeout(resolve, 500))]);
+                            return (run as (...a: unknown[]) => Promise<unknown>).apply(boundInner, rest);
+                          };
+                        }
+                        return typeof run === 'function' ? run.bind(boundInner) : run;
+                      },
+                    });
+                  };
+                }
+                return typeof member === 'function' ? member.bind(inner) : member;
+              },
+            });
+          };
+        },
+      }),
+    } as unknown as Env;
+
+    const [one, two] = await Promise.all([disconnect(held), disconnect(held)]);
+    expect([one.status, two.status]).toEqual([200, 200]);
+
+    expect((await auditIds()).filter((event) => event.action === 'disconnect')).toHaveLength(1);
+    expect((await logRows()).filter((row) => row.template === 'key-removed')).toHaveLength(1);
+    const credentials = await db()
+      .prepare('SELECT COUNT(*) AS count FROM zotero_credentials')
+      .first<{ count: number }>();
+    expect(credentials?.count).toBe(0);
+  });
+
   it('e: disconnecting a tenant with no credential, the idempotent repeat, sends no second key-removed', async () => {
     const accountId = await accountWithEmail();
     const env = envFor({ accountId }, () => {}, MAIL_ENV);
