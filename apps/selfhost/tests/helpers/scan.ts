@@ -4,7 +4,18 @@
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
+
+/**
+ * The one package this app takes from Cloudflare: the OAuth library `apps/auth` runs. It needs no Cloudflare account or
+ * service, only a stand-in for one module the Workers runtime provides, and only `OAUTH_PROVIDER_FILE` may import it, so
+ * the rest of `src/` still sees no Cloudflare at all (`docs/security/02-oauth.md`).
+ */
+export const OAUTH_PROVIDER_PACKAGE = '@cloudflare/workers-oauth-provider';
+/** The only file, relative to `src/`, that may import the provider or name the module it needs a stand-in for. */
+export const OAUTH_PROVIDER_FILE = 'oauth/runtime.ts';
+/** The module only the Workers runtime has. Never imported here; the one file above registers a stand-in for it. */
+export const WORKERS_RUNTIME_MODULE = 'cloudflare:workers';
 
 /** Every module specifier a source file imports, re-exports or loads dynamically with a literal. */
 export function specifiersOf(source: string): string[] {
@@ -17,13 +28,23 @@ export function specifiersOf(source: string): string[] {
   return patterns.flatMap((pattern) => [...source.matchAll(pattern)].map((match) => match[1] ?? ''));
 }
 
-/** Why a specifier is not allowed here, or null. Only the MCP core, Node and Bun built-ins and this app's own files pass. */
-export function forbidden(specifier: string): string | null {
+/**
+ * Why a specifier is not allowed in `file` (relative to `src/`), or null. Only the MCP core, Node and Bun built-ins, this
+ * app's own files and, from `OAUTH_PROVIDER_FILE` alone, the OAuth provider library pass.
+ */
+export function forbidden(specifier: string, file?: string): string | null {
   if (specifier === '@zmcp/mcp-core') return null;
   if (specifier.startsWith('@zmcp/'))
     return 'a workspace package other than the MCP core (accounts, D1, mail and donations live there)';
   if (/(^|\/)apps\//.test(specifier) || /(^|\/)packages\//.test(specifier)) return 'another workspace by path';
-  if (specifier.startsWith('cloudflare:') || specifier.startsWith('@cloudflare/')) return 'the Cloudflare runtime';
+  if (specifier === OAUTH_PROVIDER_PACKAGE) {
+    return file === OAUTH_PROVIDER_FILE
+      ? null
+      : `the OAuth provider library, which only ${OAUTH_PROVIDER_FILE} may import`;
+  }
+  if (specifier.startsWith('cloudflare:') || specifier.startsWith('@cloudflare/') || specifier === 'wrangler') {
+    return 'the Cloudflare runtime';
+  }
   if (specifier.startsWith('./')) return null;
   if (specifier.startsWith('node:') || specifier === 'bun') return null;
   return 'a package the app does not declare';
@@ -113,8 +134,9 @@ export function sourceFiles(root: string): string[] {
 export function scanTree(root: string): string[] {
   return sourceFiles(root).flatMap((file) => {
     const text = readFileSync(file, 'utf8');
+    const name = relative(root, file).split(sep).join('/');
     return specifiersOf(text).flatMap((specifier) => {
-      const why = forbidden(specifier);
+      const why = forbidden(specifier, name);
       return why === null ? [] : [`${file}: imports "${specifier}": ${why}`];
     });
   });
