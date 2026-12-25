@@ -11,7 +11,7 @@ services:
     image: ghcr.io/operator-syn/eisora-mcp:${IMAGE_TAG:-v0.1.0}
     restart: unless-stopped
     environment:
-      # A published port is reached from outside the container's loopback, so bind all interfaces.
+      # Hard-coded, not forwarded from .env: a published port is reached from outside loopback, so bind all interfaces.
       BIND_ADDRESS: 0.0.0.0
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       ZOTERO_API_KEY: ${ZOTERO_API_KEY:-}
@@ -19,6 +19,13 @@ services:
       PORT: ${PORT:-8765}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       STORE_DIR: ${STORE_DIR:-/data}
+      # Optional server limits and core defaults: forwarded only when set in .env; empty leaves the server's default.
+      MAX_BODY_BYTES: ${MAX_BODY_BYTES:-}
+      DEFAULT_STYLE: ${DEFAULT_STYLE:-}
+      ZOTERO_LIBRARY_TYPE: ${ZOTERO_LIBRARY_TYPE:-}
+      ZOTERO_LIBRARY_ID: ${ZOTERO_LIBRARY_ID:-}
+      ZOTERO_USER_ID: ${ZOTERO_USER_ID:-}
+      ZOTERO_MAX_CONCURRENCY: ${ZOTERO_MAX_CONCURRENCY:-}
       # Both renderer variables appear only when RENDER_TOKEN is set: the server refuses to start with one of the pair.
       RENDER_URL: ${RENDER_TOKEN:+http://renderer:8000}
       RENDER_TOKEN: ${RENDER_TOKEN:-}
