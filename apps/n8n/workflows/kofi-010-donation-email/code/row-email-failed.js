@@ -10,7 +10,7 @@ return [
       kofiTransactionId: fetched.delivery?.kofiTransactionId ?? null,
       messageId: fetched.delivery?.messageId ?? null,
       outcome: 'email_failed',
-      detail: { codeStatus: fetched.codeStatus ?? null, codeError: fetched.codeError ?? null, amount: fetched.delivery?.amount ?? null, emailAttempt: input.attempt ?? null, stateMarked: input.marked ?? null, markStatus: input.markStatus ?? null, markError: input.markError ?? null, gmailError: input.gmailError ?? null },
+      detail: { codeStatus: fetched.codeStatus ?? null, codeError: fetched.codeError ?? null, amount: fetched.amount ?? null, emailAttempt: input.attempt ?? null, stateMarked: input.marked ?? null, markStatus: input.markStatus ?? null, markError: input.markError ?? null, gmailError: input.gmailError ?? null },
       error: input.gmailError ?? 'gmail send failed',
     },
   },

@@ -180,7 +180,12 @@ describe('the claim email state routes: authentication and shape', () => {
     }
     const claim = await call('/kofi/email/claim', { kofi_transaction_id: TX, attempt: 'ignored' });
     expect(claim.status).toBe(200);
-    expect(await claim.json()).toEqual({ send: true, attempt: 1 });
+    expect(await claim.json()).toEqual({
+      send: true,
+      attempt: 1,
+      recipient: ADDRESS,
+      amount: '5.00',
+    });
   });
 });
 
@@ -189,7 +194,12 @@ describe('POST /kofi/email/claim: one sender per payment', () => {
     await seedKofi();
     const first = await call('/kofi/email/claim', { kofi_transaction_id: TX });
     expect(first.status).toBe(200);
-    expect(await first.json()).toEqual({ send: true, attempt: 1 });
+    expect(await first.json()).toEqual({
+      send: true,
+      attempt: 1,
+      recipient: ADDRESS,
+      amount: '5.00',
+    });
 
     const sent = await call('/kofi/email/sent', { kofi_transaction_id: TX, attempt: 1 });
     expect(sent.status).toBe(200);
@@ -210,6 +220,8 @@ describe('POST /kofi/email/claim: one sender per payment', () => {
     expect(await (await call('/kofi/email/claim', { kofi_transaction_id: TX })).json()).toEqual({
       send: true,
       attempt: 1,
+      recipient: ADDRESS,
+      amount: '5.00',
     });
     expect(await (await call('/kofi/email/claim', { kofi_transaction_id: TX })).json()).toEqual({
       send: false,
@@ -223,6 +235,8 @@ describe('POST /kofi/email/claim: one sender per payment', () => {
     expect(await (await call('/kofi/email/claim', { kofi_transaction_id: TX })).json()).toEqual({
       send: true,
       attempt: 2,
+      recipient: ADDRESS,
+      amount: '5.00',
     });
   });
 
@@ -244,6 +258,8 @@ describe('POST /kofi/email/claim: one sender per payment', () => {
     expect(await (await call('/kofi/email/claim', { kofi_transaction_id: TX })).json()).toEqual({
       send: true,
       attempt: 1,
+      recipient: ADDRESS,
+      amount: '5.00',
     });
     expect(await (await call('/kofi/email/failed', { kofi_transaction_id: TX, attempt: 1 })).json()).toEqual({
       marked: true,
@@ -253,6 +269,8 @@ describe('POST /kofi/email/claim: one sender per payment', () => {
     expect(await (await call('/kofi/email/claim', { kofi_transaction_id: TX })).json()).toEqual({
       send: true,
       attempt: 2,
+      recipient: ADDRESS,
+      amount: '5.00',
     });
     expect(await (await call('/kofi/email/sent', { kofi_transaction_id: TX, attempt: 1 })).json()).toEqual({
       marked: false,
@@ -309,25 +327,121 @@ describe('POST /kofi/email/claim: one sender per payment', () => {
     }
   });
 
-  it('never returns the donor address or a redeem code from the state routes', async () => {
+  it('returns the stored recipient and amount on a granted claim, and never logs them or returns them on the other state routes', async () => {
     await seedKofi();
     const captured = captureConsole();
-    let bodies: string[];
+    let claimBody: Record<string, unknown>;
+    let otherBodies: string[];
     try {
-      const claim = await call('/kofi/email/claim', { kofi_transaction_id: TX });
+      const claim = await call('/kofi/email/claim', {
+        kofi_transaction_id: TX,
+        email: 'attacker@evil.example',
+        amount: '500.00',
+      });
+      claimBody = (await claim.json()) as Record<string, unknown>;
       const sent = await call('/kofi/email/sent', { kofi_transaction_id: TX, attempt: 1 });
       const replay = await call('/kofi/email/claim', { kofi_transaction_id: TX });
-      bodies = [await claim.text(), await sent.text(), await replay.text()];
+      const failed = await call('/kofi/email/failed', { kofi_transaction_id: TX, attempt: 1 });
+      otherBodies = [await sent.text(), await replay.text(), await failed.text()];
     } finally {
       captured.restore();
     }
-    for (const body of bodies) {
+    expect(claimBody).toEqual({ send: true, attempt: 1, recipient: ADDRESS, amount: '5.00' });
+    expect(JSON.stringify(claimBody)).not.toContain(TOKEN);
+    expect(JSON.stringify(claimBody)).not.toContain('Jo Donor');
+    for (const body of otherBodies) {
       expect(body).not.toContain(ADDRESS);
       expect(body).not.toContain('Jo Donor');
     }
     for (const line of captured.lines) {
       expect(line).not.toContain(ADDRESS);
       expect(line).not.toContain(TOKEN);
+    }
+  });
+
+  it('returns the stored recipient and amount after a replay with changed fields (issue #391)', async () => {
+    const WEBHOOK_TOKEN = 'kofi-webhook-token-0123456789abcdef';
+    const webhookEnv = env({ KOFI_WEBHOOK_TOKEN: WEBHOOK_TOKEN });
+    const deliver = (fields: Record<string, unknown> = {}) => {
+      const payload = {
+        verification_token: WEBHOOK_TOKEN,
+        message_id: 'msg-stored',
+        type: 'Donation',
+        amount: '5.00',
+        currency: 'USD',
+        email: ADDRESS,
+        from_name: 'Jo Donor',
+        kofi_transaction_id: TX,
+        ...fields,
+      };
+      return worker.fetch(
+        new Request(new URL('/kofi/webhook', RESOURCE), {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ data: JSON.stringify(payload) }).toString(),
+        }),
+        webhookEnv,
+        CTX,
+      );
+    };
+
+    const first = await deliver();
+    expect(first.status).toBe(200);
+    const firstText = await first.text();
+    expect(JSON.parse(firstText)).toEqual({ received: true, outcome: 'pending', created: true });
+    expect(firstText).not.toContain(ADDRESS);
+
+    const replay = await deliver({
+      message_id: 'msg-replay',
+      type: 'Commission',
+      amount: '500.00',
+      email: 'attacker@evil.example',
+    });
+    expect(replay.status).toBe(200);
+    const replayText = await replay.text();
+    expect(JSON.parse(replayText)).toEqual({ received: true, outcome: 'pending', created: false });
+    expect(replayText).not.toContain('attacker@evil.example');
+    expect(replayText).not.toContain(ADDRESS);
+
+    const claim = await call('/kofi/email/claim', {
+      kofi_transaction_id: TX,
+      email: 'attacker@evil.example',
+      amount: '500.00',
+    });
+    expect(claim.status).toBe(200);
+    expect(await claim.json()).toEqual({
+      send: true,
+      attempt: 1,
+      recipient: ADDRESS,
+      amount: '5.00',
+    });
+  });
+
+  it('fails closed with 500 when the stored pending row has no address or amount (issue #391)', async () => {
+    await seedKofi('no-address', { email: null, amount: '5.00', outcome: 'pending' });
+    await seedKofi('no-amount', { email: ADDRESS, amount: null, outcome: 'pending' });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    for (const target of ['no-address', 'no-amount']) {
+      const response = await call('/kofi/email/claim', {
+        kofi_transaction_id: target,
+        email: 'attacker@evil.example',
+        amount: '500.00',
+      });
+      expect(response.status, target).toBe(500);
+      const text = await response.text();
+      expect(JSON.parse(text), target).toEqual({ error: 'internal' });
+      expect(text, target).not.toContain('attacker@evil.example');
+      if (target === 'no-amount') expect(text, target).not.toContain(ADDRESS);
+      const stored = await row(target);
+      expect(stored?.email_status, target).toBe('none');
+      expect(stored?.email_attempts, target).toBe(0);
+    }
+    expect(consoleError).toHaveBeenCalled();
+    for (const [, ...args] of consoleError.mock.calls) {
+      const line = args.map(String).join(' ');
+      expect(line).not.toContain(ADDRESS);
+      expect(line).not.toContain('attacker@evil.example');
     }
   });
 });

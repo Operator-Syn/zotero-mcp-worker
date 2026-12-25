@@ -45,6 +45,15 @@
                 "operation": "equals"
               },
               "rightValue": 200
+            },
+            {
+              "id": "worker-contract",
+              "leftValue": "={{ typeof $json.body === 'object' && $json.body !== null && $json.body.received === true && typeof $json.body.outcome === 'string' }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "rightValue": true
             }
           ],
           "combinator": "and"
