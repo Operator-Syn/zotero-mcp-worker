@@ -3,15 +3,17 @@
 Twelve weeks at roughly ten hours a week. The schedule was anchored on Monday 2026-12-22; M0
 and M1 were finished before week one began, so the remaining eight weeks are re-anchored from
 that Monday. The finish line is a **free beta opening 2027-02-09**, after hardening is complete —
-not a paid launch, and not a beta with the hardening deferred under it: payment is designed and
-unconnected (M6), so the product ships to testers first and sells later. Every date below is the
-end of the week named beside it, and every milestone is gated on evidence rather than on effort
-spent.
+not a paid launch, and not a beta with the hardening deferred under it. **Status 2026-12-25: the
+beta opened early, on 2026-12-21 (#132)** — anyone who signs in with Google is in — so the dates
+below are the original plan, not a forecast. Money is a donation, not a sale (M6). Every date below
+is the end of the week named beside it, and every milestone is gated on evidence rather than on
+effort spent.
 
 The plan behind this is a hosted service where each customer's agent reads that customer's own
-Zotero library. The repository now serves many tenants for reads and gated writes; what remains
-is the authorization server, onboarding, caps, the hardening a beta needs, and — built
-but unconnected — payment.
+Zotero library. The repository now serves many tenants for reads and gated writes, with its own
+authorization server, a Connect page, caps, the hardening a beta needs, donations (PayPal and
+Ko-fi) and email. What is not proven is stated per milestone: a milestone whose evidence was never
+filed says so rather than claiming it.
 
 ## Definition of done
 
@@ -37,7 +39,8 @@ around, not a design choice to rely on.
 
 ## M1 — Tenancy · done 2026-12-20
 
-Merged on `main` at `83d1073`, gate green at 26 core + 309 MCP + 103 landing tests.
+Merged on `main` at `83d1073`, gate green at 26 core + 309 MCP + 103 landing tests (counts as of
+that commit, not today's).
 
 - D1 schema for accounts, tenants, credentials and daily usage; keys encrypted at rest with
   AES-GCM and the tenant id bound as additional authenticated data, so a ciphertext that
@@ -61,6 +64,10 @@ answers 403 or 404 for a library a key cannot reach. `apps/mcp/scripts/verify-is
 is the read-only attempt that settles it, and it needs a second identity — most cheaply a
 second key on the same account, scoped to one group and not the other. Run it before quoting
 the isolation guarantee to a customer, and file the result under `docs/planning/evidence/m1/`.
+
+**Status 2026-12-25: still not attempted.** `docs/planning/evidence/m1/m1-foreign-library.md` is the
+template and says so itself ("pending — not yet attempted"); no second Zotero key exists, so there
+is no recorded foreign-library result. The stub-driven isolation suite is the only isolation evidence.
 
 **Pilot gate:** hand-provisioned invited users are possible now, without payment or caps.
 
@@ -115,6 +122,14 @@ assertions to make a slice pass, which is how a suite stops meaning anything.
 successful request, captured under `docs/planning/evidence/m2/`; a tenant resolved from a token;
 and the auth Worker's discovery document as served.
 
+**Status 2026-12-25: built, evidence not filed.** `apps/auth` exists with its `OAUTH_KV` namespace
+and the `auth.syn-forge.com` custom domain (`apps/auth/wrangler.jsonc`); `apps/mcp` binds it as `AUTH`
+and validates tokens over that binding (`apps/mcp/wrangler.jsonc`, `validateToken` in
+`apps/mcp/src/index.ts`); and production runs `TENANCY_MODE=on` with the shared operator token
+retired (#60). `docs/planning/evidence/m2/` does not exist: none of the captures above was recorded,
+so the milestone's own definition of done is not met, however complete the code looks. Nothing is
+backfilled here.
+
 ## M3 — Connect Zotero
 
 **Weeks 3–4, ending 2027-01-19.**
@@ -130,10 +145,10 @@ credential. It is a later refinement, not a milestone.
 
 - One Connect page: paste a key, validate it, show the libraries it can reach, disconnect.
 - **Validation at intake is the scope control.** `GET /keys/current` reports the key's
-  permissions; a key broader than the tier bought is refused with the same refusal shape the
-  tenant gate produces, so the customer learns the limit and nobody silently holds more
-  access than the product sold. Permissions are recorded with the credential, and a key with
-  no personal-library access is refused at paste time rather than at first use.
+  permissions, which are recorded with the credential, and a key with no personal-library access
+  is refused at paste time rather than at first use (`apps/mcp/src/connect.ts`). **The tier
+  refusal this bullet originally promised does not exist:** there are no tiers, and a key that can
+  write is accepted with a `write_scope` warning (`summarizePermissions`), not refused.
 - Read-only is enforced by us, in the tenant `read_only` status, because a pasted key's
   scopes were chosen by the customer and cannot be narrowed after creation. Zotero fixes
   scopes at key creation; a customer who granted write still gets `zotero_delete_item`
@@ -141,9 +156,12 @@ credential. It is a later refinement, not a milestone.
 - Disconnect deletes the stored credential and marks the tenant revoked. The customer's key
   remains theirs to delete at zotero.org; a service cannot revoke a key it did not create.
 
-**Evidence:** a fresh account linked end to end with a real key, a key rejected at intake for
-exceeding the tier, a read-only tenant refused a write, and a disconnect that leaves no
-usable credential.
+**Evidence:** a fresh account linked end to end with a real key, a key rejected at intake, a
+read-only tenant refused a write, and a disconnect that leaves no usable credential.
+
+**Status 2026-12-25: built, evidence not filed.** The Connect flow and disconnect are in
+`apps/mcp/src/connect.ts` and covered by tests, but there is no `docs/planning/evidence/m3/` and no
+recorded end-to-end link with a real key. "Rejected for exceeding the tier" is retired with the tier.
 
 **If OAuth 1.0a is added later** (for conversion, not capability): request-token, authorize
 and access-token signed HMAC-SHA1 through WebCrypto, the same `tenants` and `crypto` model,
@@ -189,7 +207,7 @@ The product ships to testers as a **free beta**, and everything that makes a bet
 built **before** it opens rather than patched under it. No money is collected: payment is designed
 and unconnected (M6).
 
-- **A renderer queue.** The renderer is single-flight on one host, so in a beta with more than one
+- **A renderer queue — shipped (#24, #34).** The renderer is single-flight on one host, so in a beta with more than one
   tester an unqueued render is already an outage for everyone else. This is the item that cannot
   wait, because the beta is exactly the load profile that exposes it.
 
@@ -198,22 +216,32 @@ and unconnected (M6).
   about the tenant; never what is in their library. The vocabulary that carries no caller (a term
   granted, a tenant suspended) went with the prepaid model; the actions that exist and are still
   unaudited — access-token create and revoke, admission — are #25.
-- **Backups with a restore that has actually been drilled**, written down with timestamps. A beta
+  **Shipped (#25, closed 2026-12-21):** the vocabulary in force is `connect`, `credential_rotated`,
+  `disconnect`, `donation_received`, `donation_refunded`, `suspended`, `resumed`
+  (`packages/core/src/audit.ts`), and a library read cannot be written as an event. Access-token
+  create/revoke is not an audit action, and admission is covered by `tenant_admissions` instead,
+  per #25's closing note.
+- **Backups with a restore that has actually been drilled**, written down with timestamps
+  (**shipped, #29**: `evidence/m5/29-restore-drill.md`, `packages/core/docs/13-backups.md`). A beta
   tester's library key is the one thing they cannot get back from us if we lose it.
 - **Terms and a privacy policy** that state what is stored — an encrypted Zotero key and its scopes,
   the account email, and how long any downloaded file survives — and how to have it deleted. A free
   beta still stores a credential and a mailbox, so this is beta-necessary, not launch polish.
-- **Admission is an operator action**, one tenant at a time, with the person told what is stored
-  about them before their key is pasted. **Shipped (#30):** an allow-list in `tenant_admissions`,
-  an unadmitted account refused `403 not_admitted` before any budget is spent, `/connect/state` the
-  one route that answers it, `apps/mcp/scripts/admit.mjs` the one way a row is made after the
-  migration's backfill, and the Connect page stating the four storage facts above the key field.
+  **Shipped:** `/privacy` and `/terms` on the landing site, revised as payments and deletion changed
+  (#201, #214, #281, #336), and self-service account deletion with a 7-day grace (#324, #327) as the
+  "how to have it deleted".
+- **Admission was an operator action, and is no longer a gate.** #30 shipped an allow-list in
+  `tenant_admissions` with a `403 not_admitted` refusal. **That gate was removed when the beta opened
+  on 2026-12-21 (#132):** `admitIfNeeded` records a first sighting and the request continues, the
+  `admitted` field is gone from `/connect/state`, and the waiting page went with it
+  (`apps/mcp/docs/13-admission.md`). The table and `admit.mjs` remain as a record. What survives of
+  the item is the Connect page stating the four storage facts above the key field.
 - **No term exists to lapse**, so no tester can be suspended on our schedule: donations replaced
   prepaid terms (M6), and nothing expires except a boost, which returns the tenant to the base rate.
 - **A tester is warned before a limit bites**, on both surfaces, because a refusal is currently the
   first news: the boost ending at a week, three days and the day (#28, #109, #110), and the daily
-  allowance at 50/75/90/when it is spent (#113, #115, #116). One notice per threshold, never one per
-  call. The allowance half rested on #114, which settled that the cap is one pooled budget over two
+  allowance at 50/75/90/when it is spent (#113, #115, #116). **All of it shipped** (#28, #109, #110, #113, #115, #116, closed
+  2026-12-21). One notice per threshold, never one per call. The allowance half rested on #114, which settled that the cap is one pooled budget over two
   rows, so a percentage of the allowance is now an honest number.
 - M4's caps are the load-bearing protection for a multi-tester beta: a tester who renders in a loop
   must hit their own ceiling, not everyone's.
@@ -255,16 +283,15 @@ count is committed here. Measuring one render is the precondition for every numb
 **Evidence:** the two-tenant concurrent render is measured and recorded —
 `docs/planning/evidence/m5/two-tenant-render.md`, with the queue admitting one render at a time and
 every page staying under its own tenant; the restore drill is written down with timestamps
-(`docs/planning/evidence/m5/29-restore-drill.md`); a beta tenant is admitted without money by one
-operator command and refused everything until then (proved in workerd, not yet by a real sign-in);
-and the four storage facts now sit above the key field, so the privacy page is reachable before the
+(`docs/planning/evidence/m5/29-restore-drill.md`); and the four storage facts now sit above the key field, so the privacy page is reachable before the
 first paste.
 
-**Still open on M5:** #113's warnings, which #114 has unblocked — the daily cap is now one pool over
-two rows, so a refusal coincides with the meter reading 100% and a percentage of the allowance means
-what it says.
+**Nothing named here is still open.** #113 and its siblings landed once #114 settled the cap as one
+pool over two rows, so a refusal coincides with the meter reading 100%. The evidence item that
+described admitting one tenant by operator command, refused until then, is retired with the gate.
+Unmeasured still: per-render cost (above), and the restore drill is a single dated run.
 
-**The beta opens when this lands.**
+**The beta opened 2026-12-21** (#132), before this list finished landing; the list is now landed.
 
 ## M6 — Donations: what is built, and what the customer is told
 
@@ -279,8 +306,11 @@ the base rate, and the only thing that ends is the boost.
 
 What is built:
 
-- **PayPal invoicing** (`sandbox` while in beta, live by flipping one var and the secret pair
-  together). `POST /connect/donate` creates and sends an invoice for the signed-in account and takes
+- **PayPal invoicing**, pointed at the **live** API: `PAYPAL_API_BASE` is `https://api-m.paypal.com`
+  in `apps/mcp/wrangler.jsonc` (#189, PR #283, merged 2026-12-24), pinned by
+  `apps/mcp/tests/deployment.test.ts`. #189 records the three live secrets set and a live webhook
+  registered; **no real payment end to end is recorded** (its step 5, "one real minimum donation",
+  was left to be paid by hand). The sandbox is a local override only (`.dev.vars.example`). `POST /connect/donate` creates and sends an invoice for the signed-in account and takes
   `{amount}` only — the tenant and the address come from the session, because an endpoint that mails
   invoices to an arbitrary address is an invoice cannon wearing the business name.
 - **A customer reaches that route from the dashboard** (#151): the allowance drawer carries the
@@ -298,24 +328,34 @@ What is built:
 - **A refund is recorded, never clawed back.** `INVOICING.INVOICE.REFUNDED` writes
   `donation_refunded` and leaves `boost_until` alone: a donation is not a purchase with a return
   policy (Yashindo, 2026-12-21).
-- **Admission stays an operator action** (#30). The allow-list decides who is in the product; a
-  donation decides only how much allowance they get while they are.
+- **Admission no longer gates anything** (#30, then #132): everyone who signs in is in; a donation
+  decides only how much allowance they get.
+- **Ko-fi, and redeem codes** (#154, #278, #310, #320): a donor can pay through Ko-fi
+  (`POST /kofi/webhook`, $1.00 floor), the Worker derives a code for the payment, and the n8n stack
+  (`apps/n8n`) emails it; the code is spent through `POST /connect/donate/redeem`, signed in, which
+  grants the same boost (`apps/mcp/docs/16-kofi.md`). The statement lists codes beside PayPal
+  payments (#171).
+- **A receipt mail** for a verified PayPal payment (#137), and the dashboard's own statement (M8).
 
 What the customer is told today: **the dashboard says it.** `/connect/usage` answers `boostUntil` and
 `UsagePanel` names the day the boost ends and the days left, says `Donor boost ends today.` on its last
 day, and says the day it ended once it has lapsed (#110) — so an allowance halving is explained rather
-than silent. What is still missing is the timed warning (#28: a week before, three days before, and the
-day it ends) and the tool-result half of it (#109), alongside the allowance thresholds at
-50/75/90/when it is spent (#113, #115, #116).
+than silent. The timed warning (#28: a week before, three days before, and the
+day it ends), the tool-result half of it (#109) and the allowance thresholds at
+50/75/90/when it is spent (#113, #115, #116) have all shipped; the two that are a wall or a
+deadline also go by email (#138, `apps/mcp/src/notice-mail.ts`).
 
-Still open before M6 is finished:
+Open before M6 is finished:
 
-- **The notices above**, which is the only customer-facing gap left in the money path.
+- **A live payment, observed.** The configuration is live, but #189 says nothing had been paid on
+  the live app, and nothing in the repository records a real PayPal donation reaching a grant. The
+  evidence below is from the sandbox era.
 - **The #114 question is settled**: the daily cap is charged as one pool over two rows, so
   `/connect/usage` reports exactly what the charge enforces and the allowance share cannot exceed
   100% with nothing refused. The allowance alerts (#113, #115, #116) can be honest now.
-- **Going live**: a live PayPal app, a live webhook id, and `PAYPAL_API_BASE` plus the secret pair
-  flipped in one change. Operator steps, not code.
+- **Going live — done in configuration (#189), not yet shown in use.** That the three PayPal secrets
+  are set on the deployed Worker rests on #189's comment (`wrangler secret list`); this plan did not
+  query production.
 - **What a suspended tenant is told** (#111): `status = 'suspended'` is only ever set by an
   operator. `/connect/state` answers the session's own tenant with `suspended: true` and the
   operator's note, or a sentence to act on; `/mcp`, `/connect/key` and `/connect/usage` keep the
@@ -326,7 +366,7 @@ Still open before M6 is finished:
   `status` field that the two audit rebuilds had dropped, and the standing sentence now names the
   operator's address instead of an invitation email the deployment never sent.
 
-**Evidence:** two paid sandbox invoices granted thirty and sixty cumulative days on `acct_1`, each
+**Evidence (sandbox era; the live path has none yet):** two paid sandbox invoices granted thirty and sixty cumulative days on `acct_1`, each
 with a `donation_received` audit row; an unsigned delivery refused `400`; the donate route refusing
 an unauthenticated call; and a schema built from every migration into an empty database.
 
@@ -346,7 +386,19 @@ What it is now, 2026-12-21: **a rail, and four messages on it.** Mailjet sends f
 welcome that would have run on key connect was retired as copy and replanned for first sign-in
 (#135, #249); a Zotero key added or removed mails every time (#247); an access token created or
 revoked mails every time (#248); every message is written on the product's own paper (#252). The
-rest of the table below is still the plan.
+table below was the plan; the paragraph after it gives where each slice stands on 2026-12-25.
+
+**Where the six slices stand, 2026-12-25.** Every row of the table has an issue and every issue is
+closed: the sending identity (#133), the mailer and send log (#134), the welcome, replanned from
+first key to first sign-in (#135, #249; `apps/auth/src/welcome.ts`), consent and leaving (#136; the
+`/email/unsubscribe/<token>` route in `apps/mcp/docs/17-email-consent.md`, migration `0027`),
+receipts (#137; a `receipt` mail for a verified PayPal payment), and notices by email (#138; the
+allowance wall and the boost's last day, `apps/mcp/src/notice-mail.ts`). Beyond the table: the
+key-added/removed and token created/revoked mails (#247, #248), a farewell on account deletion
+(#334), and a Ko-fi claim email sent by `apps/n8n` rather than the Mailjet rail
+(`apps/mcp/docs/16-kofi.md`). Issue state and code were checked; no delivered-mail evidence beyond
+the #133 probe below was re-run for this update. The unsubscribe page sends no `X-Frame-Options` or
+`frame-ancestors` (found in review of #342, tracked in #345).
 
 ### The sending identity, decided (#133)
 
@@ -429,18 +481,22 @@ they land, are money too and belong in the same list.
 
 **Slices, in order.**
 
-| Issue | What it delivers                                      | Waits on   | State     |
-| ----- | ----------------------------------------------------- | ---------- | --------- |
-| #161  | The currency on every stored amount                   | —          | landed    |
-| #164  | `paid` means paid, in the grant's batch               | —          | landed    |
-| #166  | `paid_at`, and a refund state the page can read       | #161, #164 | landed    |
-| #168  | `GET /connect/payments`: the customer's own list      | #166       | landed    |
-| #169  | The statement page, reached from the allowance drawer | #168       | landed    |
-| #170  | One transaction in full: the receipt                  | #166, #168 | in review |
-| #171  | A redeemed code appears in the same history           | #154       | open      |
-| #172  | What the history says after the key is gone           | #168       | open      |
-| #182  | An unpaid invoice expires, and a sweep closes it      | #166       | open      |
-| #179  | Reconcile invoices paid before #164 with PayPal       | #164       | in review |
+| Issue | What it delivers                                      | Waits on   | State  |
+| ----- | ----------------------------------------------------- | ---------- | ------ |
+| #161  | The currency on every stored amount                   | —          | landed |
+| #164  | `paid` means paid, in the grant's batch               | —          | landed |
+| #166  | `paid_at`, and a refund state the page can read       | #161, #164 | landed |
+| #168  | `GET /connect/payments`: the customer's own list      | #166       | landed |
+| #169  | The statement page, reached from the allowance drawer | #168       | landed |
+| #170  | One transaction in full: the receipt                  | #166, #168 | landed |
+| #171  | A redeemed code appears in the same history           | #154       | landed |
+| #172  | What the history says after the key is gone           | #168       | landed |
+| #182  | An unpaid invoice expires, and a sweep closes it      | #166       | landed |
+| #179  | Reconcile invoices paid before #164 with PayPal       | #164       | landed |
+
+State as of 2026-12-25: every issue above and #154 is closed, and #179 landed through #190. "Landed"
+here means the issue is closed and its work is merged; the done-when below was not re-run as an
+end-to-end check for this update.
 
 **The shape that has to hold.** One list, newest first, one row per payment, each naming its amount,
 its currency, its status and the days it added. Nothing that looks like a balance: donations buy time,
@@ -458,7 +514,8 @@ tenant's money, a payment that is not theirs, or a single library title.
 
 ## Deliberately not built
 
-- A web dashboard. The v1 surface is one Connect page plus the processor's own checkout.
+- A web dashboard beyond the signed-in surface that exists (`apps/dashboard`: Connect, usage,
+  statement, donate). No team views, no admin screens; operator work stays in scripts.
 - Team or shared-account tenancy. Group libraries already work because one person's key can
   reach them.
 - Recurring subscriptions, proration and dunning. There is nothing to dun: nothing lapses, and the
