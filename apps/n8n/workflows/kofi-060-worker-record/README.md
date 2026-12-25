@@ -17,9 +17,13 @@ workflow only carries the bytes there and reports the answer.
   with `emailHint`). `Forward to Worker` posts `delivery.formBody` and nothing else, so the body the
   Worker receives is byte-identical to what the intake built: Ko-fi's `data` field as sent, the one
   exception being the test sample's rewritten `kofi_transaction_id` (done once, in the intake).
-- A non-200 or an unreachable Worker never throws: `status` is the HTTP status, or `0` with
-  `forwardError`.
-- Output on a 200: `{ recorded: true, status, body, delivery }`, which is exactly the input
+- `Worker Accepted?` requires HTTP `200` **and** the Worker's JSON contract: an object body with
+  `received === true` and `typeof outcome === 'string'` (issue #393). A `200` from a proxy or a
+  maintenance page without that body is refused `worker_failed`, as a non-200 is, so a `200` alone
+  never looks like a recorded payment.
+- A non-200, a contract-less 200 or an unreachable Worker never throws: `status` is the HTTP status,
+  or `0` with `forwardError`.
+- Output on an accepted 200: `{ recorded: true, status, body, delivery }`, which is exactly the input
   `kofi-010-donation-email` reads. Output otherwise: `{ respond: 'worker_failed' }` after one
   `forward` row (`worker_unreachable` or `worker_http_<status>`, level `error`) under this
   workflow's name. A crash returns nothing, and the caller treats that as a failure too.

@@ -1,6 +1,6 @@
 # Workflows: authoring, versioning, running
 
-Status: nine workflows implemented, one webhook intake (`kofi-001`), five type workflows (`kofi-020`, `-030`, `-040`, `-050`, `-070`) and three shared steps (`kofi-010` send, `kofi-060` record, `kofi-090` log). Written for n8n 2.44.5.
+Status: ten workflows implemented, one webhook intake (`kofi-001`), five type workflows (`kofi-020`, `-030`, `-040`, `-050`, `-070`), three shared steps (`kofi-010` send, `kofi-060` record, `kofi-090` log) and the scheduled retention job (`kofi-100` prune). Written for n8n 2.44.5.
 Paths here are relative to `apps/n8n`.
 
 ## Naming
@@ -31,6 +31,7 @@ workflows/
                                one workflow per type; each calls the shared steps below
   kofi-060-worker-record/      shared: forward the delivery to the Worker
   kofi-090-workflow-log/       shared: the one workflow_log writer
+  kofi-100-workflow-log-prune/ scheduled: delete workflow_log rows past the retention window
   kofi-010-donation-email/     shared: claim, code, send and settle the claim email
 ```
 
@@ -165,6 +166,10 @@ So **every workflow writes its terminal rows to the stack's Postgres `workflow_l
   node not fed by a logging call, a logging call without `onError: continueRegularOutput`, execution
   storage not pinned off, a Row node reading a secret field, n8n `staticData`, or a Gmail workflow
   missing the three `KOFI_010_EMAIL_*` env references/definitions fails the gate.
+- **`workflow_log` has a time bound.** `kofi-100-workflow-log-prune` runs daily at 03:17 UTC and deletes
+  rows older than `KOFI_100_RETENTION_DAYS` (default 90; the 7-day floor is enforced by
+  `check-instance-env.py`, `prepare-prune.js` and `prune_log_rows()`'s `greatest(..., 7)`), logging its
+  `prune` outcome through the shared logger like every other workflow.
 
 ## The claim email's durable state belongs to the Worker, not n8n
 
