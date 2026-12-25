@@ -42,7 +42,8 @@ openssl rand -hex 32
 
 Put the generated value in `MCP_AUTH_TOKEN`, and a Zotero Web API key from
 <https://www.zotero.org/settings/keys> in `ZOTERO_API_KEY`. The template's values are documented in
-[../configuration/01-environment.md](../configuration/01-environment.md); in short:
+[../configuration/01-environment.md](../configuration/01-environment.md), including the distribution's `PORT`,
+`STORE_DIR` and `IMAGE_TAG`; in short:
 
 - `ZOTERO_WRITE_ENABLED` stays `false` unless you want the eight write tools, and only the exact word `true` turns them
   on.
@@ -55,6 +56,11 @@ Put the generated value in `MCP_AUTH_TOKEN`, and a Zotero Web API key from
 - `RENDER_TOKEN` is the optional renderer's shared secret; leave it empty to run without page rendering.
 - `IMAGE_TAG` is the image version to run; the Release's `.env.example` already names the Release tag.
 
+The compose file also forwards the optional server variables (`MAX_BODY_BYTES`, `DEFAULT_STYLE`, `ZOTERO_LIBRARY_TYPE`,
+`ZOTERO_LIBRARY_ID`, `ZOTERO_USER_ID`, `ZOTERO_MAX_CONCURRENCY`) from `.env` when set; they are documented in
+[../../README.md](../../README.md#configuration). `BIND_ADDRESS` stays fixed at `0.0.0.0` in the compose file: the
+published port reaches the container from outside its loopback.
+
 ## 4. Start it
 
 ```bash
@@ -63,9 +69,9 @@ docker compose ps
 curl -s http://127.0.0.1:8765/health      # {"ok":true}
 ```
 
-The image runs as the unprivileged `bun` user and carries the server and the MCP core only: none of the hosted apps'
-code (`apps/mcp`, `apps/auth`, `apps/dashboard`, `apps/landing`) or `packages/core` is in it. Its health check probes
-`/health` without a token.
+The image runs as the unprivileged `bun` user and carries the server, the MCP core and the AGPL `LICENSE` only: none
+of the hosted apps' code (`apps/mcp`, `apps/auth`, `apps/dashboard`, `apps/landing`) or `packages/core` is in it. Its
+health check probes `/health` without a token.
 
 ## 5. First tool call
 
@@ -101,7 +107,8 @@ straight to it with no domain, no HTTPS and no Google setup. The URL is `http://
   ```
 
 - **Hermes** (the CLI writes the config; `${MCP_AUTH_TOKEN}` is resolved from the profile `.env`, so the secret stays
-  out of `config.yaml`):
+  out of `config.yaml`; the same `MCP_AUTH_TOKEN` must be set in that profile `.env` — `~/.hermes/.env` for the default
+  profile — not only in the compose `.env`, because the header fails to resolve without it):
 
   ```bash
   hermes config set mcp_servers.eisora.url http://127.0.0.1:8765/mcp
@@ -147,11 +154,12 @@ Rolling back is the previous tag: put it in `IMAGE_TAG`, pull, and bring the sta
 
 ## Publishing, for the record
 
-`.github/workflows/images.yml` builds and pushes both images only on a `v*` tag push (and on a manual dispatch, which
-publishes to the single `test` tag and creates no Release). The tag push also creates the GitHub Release carrying the
-version-pinned `compose.yaml` and `.env.example`. A pull request builds both images for `linux/amd64` without pushing
-and greps the server image to prove no hosted business code is in it. The packages stay private until the owner
-changes their visibility on GitHub.
+`.github/workflows/images.yml` builds and pushes both images only on a semantic-version tag push
+(`v<major>.<minor>.<patch>`, e.g. `v0.1.0`; a manual dispatch publishes to the single `test` tag and creates no
+Release). The publish and release jobs repeat the check as a runtime regex guard, so a non-version tag fails instead of
+publishing or releasing. The tag push also creates the GitHub Release carrying the version-pinned `compose.yaml` and
+`.env.example`. A pull request builds both images for `linux/amd64` without pushing and greps the server image to
+prove no hosted business code is in it. The packages stay private until the owner changes their visibility on GitHub.
 
 Read next: [../configuration/01-environment.md](../configuration/01-environment.md) ·
 [../security/01-request-path.md](../security/01-request-path.md) ·
