@@ -395,4 +395,92 @@ describe('a batched render keeps its leases', () => {
     expect(Object.keys(observed.queueStateAtSecondEntry?.holders ?? {})).toHaveLength(1);
     expect(observed.queueStateAtSecondEntry?.waiters).toHaveLength(1);
   });
+
+  it('fails closed: renewal returning false before a later entry leaves that entry undispatched', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2099-01-01T00:00:00.000Z'));
+    await seed(tenantA());
+
+    let renderCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        const key = new Headers(init?.headers).get('Zotero-API-Key') ?? '';
+        const fixture = key === tenantB().key ? tenantB() : tenantA();
+
+        if (url.hostname === 'pdf-render.example') {
+          const form = init?.body instanceof FormData ? init.body : null;
+          const asked = String(form?.get('pages') ?? '');
+          const pages = asked
+            .split(',')
+            .map((page) => Number(page))
+            .filter((page) => Number.isInteger(page) && page > 0);
+          renderCalls += 1;
+          // The first entry overruns the TTL. The renewal before entry two
+          // therefore finds the lease already reclaimed and returns false.
+          vi.setSystemTime(new Date(Date.now() + 130_000));
+          return Response.json({
+            pageCount: 2,
+            rendered: pages.map((page) => ({ page, width: 1020, height: 1320, pngBase64: PNG_BASE64 })),
+          });
+        }
+
+        if (url.pathname === '/keys/current') {
+          return Response.json({
+            userID: Number(fixture.zoteroUserId),
+            username: fixture.username,
+            access: fixture.access,
+          });
+        }
+        const groups = /^\/users\/(\d+)\/groups$/.exec(url.pathname);
+        if (groups !== null) {
+          return Response.json(fixture.groups.map((group) => ({ id: Number(group.id), data: { name: group.name } })));
+        }
+        if (url.pathname.endsWith('/file')) {
+          return new Response(pdfFor(fixture.id), { headers: { 'content-type': 'application/pdf' } });
+        }
+        const attachment = url.pathname.split('/').pop() ?? '';
+        return Response.json({
+          key: attachment,
+          version: 1,
+          data: {
+            key: attachment,
+            itemType: 'attachment',
+            filename: `${attachment}.pdf`,
+            contentType: 'application/pdf',
+            linkMode: 'imported_file',
+          },
+        });
+      }),
+    );
+
+    const attachment = ATTACHMENTS['tenant-a'] ?? 'ATTAAAA1';
+    const response = await invoke(
+      post(
+        [
+          toolRpc(1, 'zotero_pdf_pages', { attachmentKey: attachment, pages: '1' }),
+          toolRpc(2, 'zotero_pdf_pages', { attachmentKey: attachment, pages: '2' }),
+        ],
+        tenantA().token,
+      ),
+    );
+    const payload = (await response.json()) as Array<{
+      id?: number;
+      result?: { isError?: boolean };
+      error?: { code: number; message: string; data?: { code?: string; retryAfter?: number } };
+    }>;
+
+    // Entry one ran; entry two was refused before dispatch, so the renderer
+    // never saw its page even though its JSON-RPC id is answered.
+    expect(renderCalls).toBe(1);
+    expect(response.status).toBe(503);
+    expect(payload).toHaveLength(2);
+    expect(payload[0]?.result?.isError).not.toBe(true);
+    expect(payload[1]?.error).toMatchObject({
+      code: -32000,
+      data: { code: 'render_concurrency', retryAfter: 1 },
+    });
+    expect(payload[1]?.error?.message).toMatch(/lease/i);
+  });
 });
