@@ -1,0 +1,183 @@
+# Build and publish the self-hosted images, and attach the distribution files to the GitHub Release.
+#
+# Publishing happens only for a version tag push (`v*`). A merge that touches the images or this workflow publishes
+# nothing: pushes to `main` do not trigger this workflow at all. A pull request runs `verify`, which builds both images
+# for linux/amd64 without pushing and proves the server image carries no hosted business code; it watches the paths
+# that feed the images. `workflow_dispatch` is the testing lane: it publishes the same build under the single `:test`
+# tag and creates no Release.
+#
+# Image names and tags: ghcr.io/operator-syn/eisora-mcp and ghcr.io/operator-syn/eisora-renderer, tagged with the pushed
+# version tag (`v0.1.0` for tag `v0.1.0`), or `test` on dispatch; never `:latest`. The only credential is the job's
+# GITHUB_TOKEN. The build context is the repository root for the server (apps/selfhost/Dockerfile) and apps/render for
+# the renderer. Guide: apps/selfhost/docs/deployment/01-docker.md.
+name: images
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - apps/selfhost/**
+      - packages/mcp-core/**
+      - apps/render/**
+      - compose.yaml
+      - .env.example
+      - .dockerignore
+      - package.json
+      - bun.lock
+      - .github/workflows/images.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the self-host server image for linux/amd64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/selfhost/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: eisora-mcp:verify
+      - name: Build the renderer image for linux/amd64
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: apps/render
+          file: apps/render/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: eisora-renderer:verify
+      - name: Prove the server image carries no hosted business code
+        run: |
+          docker run --rm --entrypoint sh eisora-mcp:verify -c '
+            set -eu
+            test "$(ls -A /app/apps)" = "selfhost"
+            test "$(ls -A /app/packages)" = "mcp-core"
+            for path in apps/mcp apps/auth apps/dashboard apps/landing packages/core node_modules/@zmcp/core; do
+              test ! -e "/app/$path" || { echo "forbidden path in the image: $path" >&2; exit 1; }
+            done
+            ! grep -RE "(from|require\() *.@zmcp/core." /app/apps/selfhost/src /app/packages/mcp-core/src
+            ! grep -F "@zmcp/core" /app/apps/selfhost/package.json /app/packages/mcp-core/package.json
+            echo "no hosted business code"
+          '
+      - name: Start the built server image and probe /health
+        run: |
+          token=$(openssl rand -hex 32)
+          docker run --rm -d --name eisora-verify -p 127.0.0.1:18765:8765 \
+            -e "MCP_AUTH_TOKEN=${token}" \
+            -e "ZOTERO_API_KEY=zk_verify_dummy_key_0000" \
+            eisora-mcp:verify
+          for attempt in $(seq 1 30); do
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 http://127.0.0.1:18765/health || true)
+            if [ "$code" = "200" ]; then
+              echo "GET /health -> 200"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs eisora-verify
+          exit 1
+
+  publish:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # A dispatch is a test publish and never moves a version tag; it also never creates a Release.
+      IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && 'test' || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up QEMU for the arm64 build
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push the self-host server image (amd64 + arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/selfhost/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/operator-syn/eisora-mcp:${{ env.IMAGE_TAG }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/operator-syn/zotero-mcp-worker
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.IMAGE_TAG }}
+          cache-from: type=gha,scope=eisora-mcp
+          cache-to: type=gha,mode=max,scope=eisora-mcp
+      - name: Build and push the renderer image (amd64 + arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: apps/render
+          file: apps/render/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/operator-syn/eisora-renderer:${{ env.IMAGE_TAG }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/operator-syn/zotero-mcp-worker
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.IMAGE_TAG }}
+          cache-from: type=gha,scope=eisora-renderer
+          cache-to: type=gha,mode=max,scope=eisora-renderer
+
+  release:
+    needs: publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pin the release assets to the version tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p release
+          test -f compose.yaml
+          sed -E "s/(IMAGE_TAG:-)v[0-9]+\.[0-9]+\.[0-9]+/\1${TAG}/g" compose.yaml > release/compose.yaml
+          grep -Fq "IMAGE_TAG:-${TAG}" release/compose.yaml
+          cp .env.example release/.env.example
+          sed -i -E "s/^IMAGE_TAG=.*/IMAGE_TAG=${TAG}/" release/.env.example
+          grep -Fqx "IMAGE_TAG=${TAG}" release/.env.example
+          ls -la release
+      - name: Create the GitHub Release with compose.yaml and .env.example
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release/compose.yaml
+            release/.env.example
