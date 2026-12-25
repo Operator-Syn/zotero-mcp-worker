@@ -617,6 +617,59 @@ describe('connect sign-in', () => {
       const row = await d1Session(id);
       expect(row?.expires_at).toBe(0);
     });
+
+    it('makes sign-out win when a renewal has written D1 and is paused before its KV put (issue #389)', async () => {
+      const id = await seeded(10, 5 * DAY);
+      const sessionKey = `connect_session:${id}`;
+      let releaseKvPut: () => void = () => {};
+      const kvPutGate = new Promise<void>((resolve) => {
+        releaseKvPut = resolve;
+      });
+      let signalKvPut: () => void = () => {};
+      const kvPutStarted = new Promise<void>((resolve) => {
+        signalKvPut = resolve;
+      });
+      const gatedKv = new Proxy(env.OAUTH_KV, {
+        get(target, property) {
+          if (property === 'put') {
+            return async (
+              key: string,
+              value: string,
+              options?: { expiration?: number; expirationTtl?: number; metadata?: unknown },
+            ) => {
+              if (key === sessionKey) {
+                signalKvPut();
+                await kvPutGate;
+              }
+              return target.put(key, value, options);
+            };
+          }
+          const value = Reflect.get(target, property) as unknown;
+          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      });
+      const gatedWorker = new AuthWorker(
+        {} as ExecutionContext,
+        {
+          ...env,
+          OAUTH_KV: gatedKv,
+        } as unknown as Env,
+      );
+
+      // The renewal's D1 upsert has landed; it pauses before writing KV, and sign-out completes meanwhile.
+      const validating = gatedWorker.validateConnectSession(id);
+      await kvPutStarted;
+      await expect(gatedWorker.endConnectSession(id)).resolves.toBeUndefined();
+
+      releaseKvPut();
+      await expect(validating).resolves.toBeNull();
+
+      // The delayed KV put is cleaned up: the old cookie no longer validates and no live copy survives.
+      await expect(env.OAUTH_KV.get(sessionKey)).resolves.toBeNull();
+      await expect(gatedWorker.validateConnectSession(id)).resolves.toBeNull();
+      const row = await d1Session(id);
+      expect(row?.expires_at).toBe(0);
+    });
   });
 
   it('endConnectSession makes a live id unknown at once, and ending it again or an unknown id is quiet', async () => {
