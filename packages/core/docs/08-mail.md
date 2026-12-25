@@ -1,9 +1,9 @@
 # Sending mail
 
-Issue #134. `packages/core/src/mail.ts` is the only code in this repository that sends email, and it has
-six call sites: four in the MCP Worker's connect routes (issues #135, #247 and #248), the PayPal webhook
-(issue #137), and the authorization server's two sign-in callbacks (issue #249), all described below. The
-table it writes is documented in `packages/core/docs/07-email-log.md`.
+Issue #134. `packages/core/src/mail.ts` is the only code in this repository that sends email; its call
+sites live in the MCP Worker's connect routes, its PayPal webhook and notice paths, and the authorization
+server's sign-in callbacks, all described below. The table it writes is documented in
+`packages/core/docs/07-email-log.md`.
 
 **The mailer lives in `@zmcp/core`, not in a Worker (issue #249).** It started in `apps/mcp`, but the
 welcome has to be sent where an account is first written, which is `apps/auth`, and a second sender would
@@ -17,7 +17,7 @@ script to import, never retyped.
 
 **The class decides the gate, and issue #136 records the decision.** `packages/core/docs/09-email-classes.md`
 owns the classes and the rules. `welcome`, `key-added`, `key-removed`, `token-created`, `token-revoked`,
-`receipt`, `allowance-spent`, `boost-ending` and `policy-updated` are `service`: they answer the customer's own
+`receipt`, `allowance-spent`, `boost-ending`, `policy-updated` and `farewell` are `service`: they answer the customer's own
 action or a fact about their own account, so they need no consent record and carry no footer or removal link.
 A template that is not `service` is `marketing` (non-transactional): the mailer reads the per-address decision
 after claiming the log row, refuses with the named `consent` failure when the record is missing or withdrawn,
@@ -103,14 +103,15 @@ security-subject rule and the quiet-hours rule.
 
 ## The call sites
 
-Six. Four are in `apps/mcp/src/connect.ts` and each answers something the customer just did; the fifth is the PayPal webhook, described in its own section below the connect routes ("The receipt for a donation"); the sixth is the sign-in in `apps/auth`, described in "The welcome".
+The connect routes in `apps/mcp/src/connect.ts` each answer something the customer just did; the PayPal webhook, the account-deletion farewell and the sign-in welcome are described in their own sections below.
 
-| Route                                               | Template        | `idempotencyKey`                    | Vars                             |
-| --------------------------------------------------- | --------------- | ----------------------------------- | -------------------------------- |
-| `POST /connect/key` (`handleKey`)                   | `key-added`     | `` `key-added:${auditId}` ``        | `{ endpoint: env.MCP_RESOURCE }` |
-| `POST /connect/disconnect` (`handleDisconnect`)     | `key-removed`   | `` `key-removed:${auditId}` ``      | none                             |
-| `POST /connect/tokens/create` (`handleTokenCreate`) | `token-created` | `` `token-created:${created.id}` `` | `{ label: created.label }`       |
-| `POST /connect/tokens/revoke` (`handleTokenRevoke`) | `token-revoked` | `` `token-revoked:${id}` ``         | none                             |
+| Route                                                      | Template        | `idempotencyKey`                    | Vars                             |
+| ---------------------------------------------------------- | --------------- | ----------------------------------- | -------------------------------- |
+| `POST /connect/key` (`handleKey`)                          | `key-added`     | `` `key-added:${auditId}` ``        | `{ endpoint: env.MCP_RESOURCE }` |
+| `POST /connect/disconnect` (`handleDisconnect`)            | `key-removed`   | `` `key-removed:${auditId}` ``      | none                             |
+| `POST /connect/tokens/create` (`handleTokenCreate`)        | `token-created` | `` `token-created:${created.id}` `` | `{ label: created.label }`       |
+| `POST /connect/tokens/revoke` (`handleTokenRevoke`)        | `token-revoked` | `` `token-revoked:${id}` ``         | none                             |
+| `POST /connect/account/deletion` (`handleAccountDeletion`) | `farewell`      | `` `farewell:${requestedAt}` ``     | `{ deletedOn }`                  |
 
 - **When, and the ordering.** `key-added` is sent after the key passed every check, `replaceCredential`
   stored it, the `connect` or `credential_rotated` audit row was written and `admitIfNeeded` ran. Every
@@ -202,7 +203,7 @@ once, too late to help.
 
 ## The receipt for a donation
 
-Issue #137. The fifth call site is `POST /paypal/webhook` (`handleDonationWebhook` in `apps/mcp/src/donations.ts`), template `receipt`. PayPal invoices the donor and sends its own receipt; this one says what PayPal's cannot, which is what the donation bought here.
+Issue #137. The PayPal webhook is `POST /paypal/webhook` (`handleDonationWebhook` in `apps/mcp/src/donations.ts`), template `receipt`. PayPal invoices the donor and sends its own receipt; this one says what PayPal's cannot, which is what the donation bought here.
 
 - **When.** Only for a delivery that granted: a verified, fully paid `INVOICING.INVOICE.PAID` whose event id was new. It is sent after the boost is granted, the `donation_received` audit row is written and the outcome is recorded. A replay returns before any of that, so it sends nothing and does not extend the boost again; a refused, ignored or partial delivery sends nothing.
 - **Key.** `receipt:<eventId>` (`receiptMailKey`), the donation event id PayPal assigned. The replay is already skipped by `recordIfNew`; the key is the second lock, so a replay that did get past it would still be a `duplicate` with no fetch.
@@ -212,6 +213,31 @@ Issue #137. The fifth call site is `POST /paypal/webhook` (`handleDonationWebhoo
 - **The marked line.** Exactly one paragraph is marked: if the amount or the dates look wrong, write to `RECEIPT_REPLY_ADDRESS` and we will look at it. The address is a copy of the first entry of the landing page's `CONTACT_EMAILS`, because this Worker imports nothing from `apps/landing`, and `apps/dashboard/tests/jsdom/receipt-copy.test.ts` reads both files so the copy cannot drift. It is named in the sentence only; there is no reply-to header. There is no unsubscribe line, no footer and no request for another donation.
 - **A failed send is never the webhook's.** The helper is awaited inline and never throws; a failure is logged and the response is still `200`, so PayPal does not retry a delivery that already granted. The key stays spent, as everywhere.
 - **Tests.** `apps/mcp/tests/receipt.test.ts` covers the template and the webhook: one `email_log` row per grant, none on a replay, the dates and limits checked against `letterInstant` and `effectiveLimits`, no address, and a Mailjet 500 that leaves the `200` and the grant.
+
+## The account-deletion farewell
+
+Issue #334. The account-deletion request is `POST /connect/account/deletion` (`handleAccountDeletion` in
+`apps/mcp/src/connect.ts`), template `farewell`. It is a `service` message: the person's own request caused it.
+
+- **When.** Only after `AccountDeletionRepository.request` has recorded the schedule and `revokeConnectedAccess`
+  and `deleteTenantTokens` have succeeded, so the letter can truthfully say the account is signed out and agents
+  have lost access. A `502` on failed revocation sends nothing; the retry that succeeds sends under the same key.
+  `DELETE` (Cancel deletion) and a repeat `POST` send nothing.
+- **Key and account prefix.** `email_log` claims `('account:<id>', 'farewell', 'farewell:<requestedAt>')`. The
+  account prefix keeps this account-level message out of a tenant's unique-index slot (the welcome uses the same
+  convention), and the first request instant makes a repeat POST or concurrent retry a `duplicate` with no fetch
+  while a later deletion request after a cancel is a new mail.
+- **Who.** `accounts.email`, read by the account id the session named; never a request body. A missing or
+  usable-looking address that the mailer refuses is its `recipient` failure and never changes the `200`.
+- **Date.** The stored schedule's `scheduledFor` is worded by the caller with `longDate(utcDate(scheduledFor))`
+  and passed as `deletedOn`; the template refuses an empty or ISO form and states the grace length from
+  `ACCOUNT_DELETION_GRACE_DAYS` (7), never a literal.
+- **Copy.** Warm and plain on the same paper sheet as every other message: it records the request, names the
+  date once, says what disappears and what stays anonymised, tells the reader how to cancel during the grace
+  period, and marks the one line for a request they did not make. No key, token, library or email variable
+  appears; the only var is the day. `packages/core/tests/mail.test.ts` and
+  `apps/mcp/tests/account-deletion.test.ts` own the template and call site; `packages/core/docs/09-email-classes.md`
+  owns the class rules.
 
 ## The notices that are also mailed
 
@@ -283,7 +309,7 @@ so the highlighter goes behind it; no template writes a colour, a font or a pixe
 
 ## The notice that a policy changed
 
-`policy-updated` is the fifth message, and the only one no customer action causes: the product owes it.
+`policy-updated` is the only message no customer action causes: the product owes it.
 It goes out when `LAST_UPDATED` in `apps/landing/src/content/legal.ts` moves.
 
 **It names both pages every time, whichever one moved.** One message covers the privacy policy and the

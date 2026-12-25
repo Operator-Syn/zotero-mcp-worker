@@ -28,6 +28,7 @@ import {
 import { EmailLogRepository } from './email-log';
 import { allowanceSpent } from './mail-templates/allowance-spent';
 import { boostEnding } from './mail-templates/boost-ending';
+import { farewell } from './mail-templates/farewell';
 import { keyAdded } from './mail-templates/key-added';
 import { keyRemoved } from './mail-templates/key-removed';
 import { policyUpdated } from './mail-templates/policy-updated';
@@ -77,6 +78,7 @@ export interface TemplateVars {
   'policy-updated': Parameters<typeof policyUpdated.render>[0];
   'allowance-spent': Parameters<typeof allowanceSpent.render>[0];
   'boost-ending': Parameters<typeof boostEnding.render>[0];
+  farewell: Parameters<typeof farewell.render>[0];
   receipt: Parameters<typeof receipt.render>[0];
 }
 
@@ -91,6 +93,7 @@ const TEMPLATES: { [K in MailTemplate]: TemplateDefinition<TemplateVars[K]> } = 
   'policy-updated': policyUpdated,
   'allowance-spent': allowanceSpent,
   'boost-ending': boostEnding,
+  farewell,
   receipt,
 };
 

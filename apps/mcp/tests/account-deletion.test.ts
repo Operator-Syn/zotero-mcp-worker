@@ -30,7 +30,7 @@ interface StubCalls {
 
 function stubEnv(
   sessions: Map<string, StubSession>,
-  options: { revokeThrows?: boolean } = {},
+  options: { revokeThrows?: boolean; mailjet?: boolean } = {},
 ): { env: Env; calls: StubCalls } {
   const calls: StubCalls = { revoked: [], ended: [], cleared: [] };
   const auth = {
@@ -60,7 +60,16 @@ function stubEnv(
       calls.cleared.push(accountId);
     },
   };
-  return { env: { ...(TEST_ENV as unknown as Record<string, unknown>), AUTH: auth } as unknown as Env, calls };
+  return {
+    env: {
+      ...(TEST_ENV as unknown as Record<string, unknown>),
+      AUTH: auth,
+      ...(options.mailjet === true
+        ? { MAILJET_API_KEY: 'mj-test-api-key', MAILJET_SECRET_KEY: 'mj-test-secret-key' }
+        : {}),
+    } as unknown as Env,
+    calls,
+  };
 }
 
 function request(path: string, method: string, cookie: string | null, body?: unknown): Request {
@@ -282,6 +291,90 @@ describe('requesting and cancelling account deletion (issue #324)', () => {
       account: { email: 'reader@example.com' },
       connected: false,
     });
+  });
+});
+
+describe('the farewell email (#334)', () => {
+  const MAILJET_SUCCESS = {
+    Messages: [{ Status: 'success', To: [{ Email: 'reader@example.com', MessageID: 1, MessageUUID: 'u' }] }],
+  };
+  const FIXED_NOW = Date.parse('2026-12-25T12:34:56.000Z');
+
+  it('sends one warm mail after revocation and treats a repeat as a duplicate, never a cancel', async () => {
+    await seed(tenantA({ credential: null }));
+    const accountId = await accountIdForTenant('tenant-a');
+    await setEmail(accountId, 'reader@example.com');
+    const sessions = new Map<string, StubSession>([[SESSION_ONE, { accountId, pending: false }]]);
+    const { env } = stubEnv(sessions, { mailjet: true });
+    const mailjet = vi.fn<(url: string | URL | Request, init?: RequestInit) => Promise<Response>>(async () =>
+      Response.json(MAILJET_SUCCESS),
+    );
+    vi.stubGlobal('fetch', mailjet);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(FIXED_NOW));
+
+    const response = await worker.fetch(request('/connect/account/deletion', 'POST', SESSION_ONE), env, CTX);
+    expect(response.status).toBe(200);
+    expect(mailjet).toHaveBeenCalledTimes(1);
+    const [, init] = mailjet.mock.calls[0] ?? [];
+    const sent = JSON.parse(String(init?.body ?? '{}')) as {
+      Messages: { Subject: string; TextPart: string }[];
+    };
+    expect(sent.Messages[0]?.Subject).toBe('Your Eisora account is scheduled for deletion');
+    expect(sent.Messages[0]?.TextPart).toContain('1 January 2027');
+    expect(sent.Messages[0]?.TextPart).toContain('We’re sorry to see you go.');
+    expect(sent.Messages[0]?.TextPart).toContain('Cancel deletion');
+
+    const row = await db()
+      .prepare('SELECT tenant_id, template, idempotency_key, recipient, status FROM email_log WHERE template = ?')
+      .bind('farewell')
+      .first<{ tenant_id: string; template: string; idempotency_key: string; recipient: string; status: string }>();
+    expect(row).toEqual({
+      tenant_id: `account:${accountId}`,
+      template: 'farewell',
+      idempotency_key: `farewell:${FIXED_NOW}`,
+      recipient: 'reader@example.com',
+      status: 'sent',
+    });
+
+    sessions.set(SESSION_PENDING, { accountId, pending: true });
+    const repeat = await worker.fetch(request('/connect/account/deletion', 'POST', SESSION_PENDING), env, CTX);
+    expect(repeat.status).toBe(200);
+    expect(mailjet).toHaveBeenCalledTimes(1);
+    await expect(count('SELECT COUNT(*) AS count FROM email_log WHERE template = ?', 'farewell')).resolves.toBe(1);
+
+    // The repeat also ends the pending session; a fresh pending sign-in reaches Cancel.
+    sessions.set(SESSION_PENDING, { accountId, pending: true });
+    const cancel = await worker.fetch(request('/connect/account/deletion', 'DELETE', SESSION_PENDING), env, CTX);
+    expect(cancel.status).toBe(200);
+    expect(mailjet).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing while revocation fails, then sends once on the successful retry', async () => {
+    await seed(tenantA({ credential: null }));
+    const accountId = await accountIdForTenant('tenant-a');
+    await setEmail(accountId, 'reader@example.com');
+    const sessions = new Map<string, StubSession>([[SESSION_ONE, { accountId, pending: false }]]);
+    const failing = stubEnv(sessions, { revokeThrows: true, mailjet: true }).env;
+    const mailjet = vi.fn<(url: string | URL | Request, init?: RequestInit) => Promise<Response>>(async () =>
+      Response.json(MAILJET_SUCCESS),
+    );
+    vi.stubGlobal('fetch', mailjet);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(FIXED_NOW));
+
+    const failed = await worker.fetch(request('/connect/account/deletion', 'POST', SESSION_ONE), failing, CTX);
+    expect(failed.status).toBe(502);
+    expect(mailjet).not.toHaveBeenCalled();
+    await expect(count("SELECT COUNT(*) AS count FROM email_log WHERE template = 'farewell'")).resolves.toBe(0);
+
+    // The account is now pending; the retry uses the pending session a fresh sign-in creates.
+    sessions.set(SESSION_PENDING, { accountId, pending: true });
+    const working = stubEnv(sessions, { mailjet: true }).env;
+    const retry = await worker.fetch(request('/connect/account/deletion', 'POST', SESSION_PENDING), working, CTX);
+    expect(retry.status).toBe(200);
+    expect(mailjet).toHaveBeenCalledTimes(1);
+    await expect(count("SELECT COUNT(*) AS count FROM email_log WHERE template = 'farewell'")).resolves.toBe(1);
   });
 });
 

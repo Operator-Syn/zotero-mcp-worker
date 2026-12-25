@@ -11,6 +11,7 @@ import {
   UNSUBSCRIBE_TOKEN_PREFIX,
   unsubscribeTokenHash,
 } from '../src/email-consent';
+import { farewell } from '../src/mail-templates/farewell';
 import { keyAdded } from '../src/mail-templates/key-added';
 import { keyRemoved } from '../src/mail-templates/key-removed';
 import { tokenCreated } from '../src/mail-templates/token-created';
@@ -238,7 +239,7 @@ describe('the message-class rules the document owns', () => {
   });
 
   it('keeps every registered template in the transactional service class today', () => {
-    for (const template of [keyAdded, keyRemoved, tokenCreated, tokenRevoked]) {
+    for (const template of [farewell, keyAdded, keyRemoved, tokenCreated, tokenRevoked]) {
       expect(template.class).toBe('service');
     }
   });
