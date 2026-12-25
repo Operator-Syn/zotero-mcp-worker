@@ -16,9 +16,9 @@
  *   https://modelcontextprotocol.io/specification/2026-07-28/server/discover
  */
 
-import { HOSTED_PACING_NOTE, MAX_ITEM_KEYS } from './batch';
+import { MAX_ITEM_KEYS } from './batch';
 import type { McpCoreEnv, McpHost } from './env';
-import { findTool, toolCatalog } from './tools';
+import { findTool, pacingNoteOf, toolCatalog } from './tools';
 import { singleTenantAccess, type ZoteroAccess } from './zotero';
 
 export const SERVER_INFO = { name: 'zotero-mcp', version: '0.1.0' } as const;
@@ -56,7 +56,6 @@ const INSTRUCTIONS = [
   "total and, when more remain, the `start` offset of the next page; its tag filter also finds a tag set on an item's notes,",
   'attachments or annotations, and hasNotes / hasAnnotations keep only items that have them. Zotero may answer 429 or ask for a',
   'wait; the error says how many seconds, so wait that long instead of retrying at once.',
-  HOSTED_PACING_NOTE,
   'Never invent a citation: render it with zotero_citation from the record.',
   '',
   'Writing: zotero_create_item and zotero_update_item take up to 50 objects per call; zotero_trash_item is the normal',
@@ -138,7 +137,13 @@ function withResultType(value: unknown, modern: boolean, cache?: CacheHints): un
 const PRIVATE_CACHE: CacheHints = { ttlMs: 3_600_000, cacheScope: 'private' };
 const LIST_CACHE: CacheHints = { ttlMs: 300_000, cacheScope: 'private' };
 
-function discover(modern: boolean, id: JsonRpcId): Outcome {
+/** The server instructions, with the host's own pacing sentence after them when it supplies one. */
+function instructionsFor(host: McpHost | undefined): string {
+  const note = pacingNoteOf(host);
+  return note === null ? INSTRUCTIONS : `${INSTRUCTIONS} ${note}`;
+}
+
+function discover(modern: boolean, id: JsonRpcId, host?: McpHost): Outcome {
   return result(
     id,
     withResultType(
@@ -146,7 +151,7 @@ function discover(modern: boolean, id: JsonRpcId): Outcome {
         supportedVersions: [...SUPPORTED_PROTOCOLS],
         capabilities: { tools: {} },
         _meta: { [META_SERVER_INFO]: SERVER_INFO },
-        instructions: INSTRUCTIONS,
+        instructions: instructionsFor(host),
       },
       modern,
       PRIVATE_CACHE,
@@ -168,7 +173,7 @@ async function dispatch(
 
   switch (message.method) {
     case 'server/discover':
-      return discover(modern, id);
+      return discover(modern, id, host);
 
     case 'initialize': {
       const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
@@ -182,7 +187,7 @@ async function dispatch(
         protocolVersion: negotiated,
         capabilities: { tools: { listChanged: false } },
         serverInfo: SERVER_INFO,
-        instructions: INSTRUCTIONS,
+        instructions: instructionsFor(host),
       });
     }
 
@@ -190,7 +195,7 @@ async function dispatch(
       return result(id, {});
 
     case 'tools/list':
-      return result(id, withResultType({ tools: toolCatalog() }, modern, LIST_CACHE));
+      return result(id, withResultType({ tools: toolCatalog(host) }, modern, LIST_CACHE));
 
     case 'tools/call': {
       const name = typeof params.name === 'string' ? params.name : '';
