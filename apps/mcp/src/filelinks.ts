@@ -9,8 +9,8 @@
  */
 
 import { FILE_LINK_TTL_MS, FileLinksRepository } from '@zmcp/core';
+import { type McpHost, readCopy, tenantNamespace, tenantPrefix } from '@zmcp/mcp-core';
 import { sha256Hex } from './principal';
-import { readCopy, tenantNamespace, tenantPrefix } from './retention';
 
 const FILE_LINK_PREFIX = 'zmcpf_';
 const FILE_LINK_TOKEN = /^zmcpf_[A-Za-z0-9_-]{43}$/;
@@ -54,6 +54,20 @@ export async function createFileLink(
 
 /** The minutes a link lives, for the sentence that tells the client. */
 export const FILE_LINK_MINUTES = FILE_LINK_TTL_MS / 60_000;
+
+/**
+ * What the hosted Worker hands `@zmcp/mcp-core` so `zotero_download_pdf` can attach a link: a tenant's link, made
+ * against this Worker's own `file_links` table. The core never learns that table exists. A single-tenant request
+ * is not given this host, so it makes none.
+ */
+export function fileLinkHost(env: Pick<Env, 'DB' | 'MCP_RESOURCE'>): McpHost {
+  return {
+    async createDownloadLink({ tenantId, objectKey, filename }) {
+      const made = await createFileLink(env, tenantId, objectKey, filename);
+      return made === null ? null : { url: made.url, validMinutes: FILE_LINK_MINUTES };
+    },
+  };
+}
 
 function gone(): Response {
   return new Response('Not found', {
