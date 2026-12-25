@@ -407,12 +407,14 @@ describe('a batch is priced in one statement', () => {
   });
 
   it('a batch heavier than the whole bucket is refused and writes no bucket row', async () => {
-    const batch = Array.from({ length: 7 }, () => 'render' as const);
+    // Nineteen renders is 380, one over the 360 bucket (eighteen is exactly full).
+    const count = Math.floor(RATE_BURST / USAGE_RENDER_WEIGHT) + 1;
+    const batch = Array.from({ length: count }, () => 'render' as const);
 
     await expect(consumeRate(db, TENANT_A, batch, NOW)).resolves.toMatchObject({
       allowed: false,
       kind: 'render',
-      weight: 7 * USAGE_RENDER_WEIGHT,
+      weight: count * USAGE_RENDER_WEIGHT,
       tokens: RATE_BURST,
       burst: RATE_BURST,
     });
