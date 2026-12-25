@@ -46,7 +46,11 @@ describe('a failure to start that is not a configuration problem', () => {
     withTempDir(async (dir) => {
       const file = join(dir, 'not-a-directory');
       await writeFile(file, 'x');
-      const result = await start({ STORE_DIR: file, PORT: '0' });
+      // A real, free port: PORT=0 is refused by the configuration check before the store is ever opened.
+      const probe = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('') });
+      const port = probe.port ?? 0;
+      await probe.stop(true);
+      const result = await start({ STORE_DIR: file, PORT: String(port) });
       expect(result.code).toBe(1);
       expectOneLine(result.stderr, 'not-a-directory');
       expect(result.stdout).toBe('');
