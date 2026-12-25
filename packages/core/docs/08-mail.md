@@ -49,7 +49,7 @@ transactional message still arrives after someone leaves the list.
   the HTML, built from typed vars. No call site contains a sentence of a message. Vars are checked
   against the template's declared keys: an undeclared or missing one is a programming error and comes
   back as a failed result before anything is claimed, so a test run shows it. A number that is a policy
-  (`RETENTION_DAYS`, in `packages/core/src/retention.ts`) is imported, and the endpoint is a var the caller
+  (`RETENTION_DAYS`, in `packages/mcp-core/src/retention.ts`) is imported, and the endpoint is a var the caller
   passes in (`env.MCP_RESOURCE` in the MCP Worker, `MCP_RESOURCE` from `apps/auth/src/resource.ts` in the
   authorization server); neither is typed into the copy.
 - **A log row is never a copy of the mail.** See the schema page.
