@@ -174,7 +174,7 @@ const VARS = {
   invoiceId: INVOICE_ID,
   endsOn: letterInstant(new Date(FIXED_NOW + BOOST_DURATION_DAYS * DAY).toISOString()),
   dailyCap: 1_234_567,
-  rateBurst: 240,
+  rateBurst: 720,
   rateRefillPerSecond: 2,
 };
 
