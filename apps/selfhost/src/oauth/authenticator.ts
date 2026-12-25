@@ -7,11 +7,13 @@
  *   behind its own request budget and body limit, because every one of them answers someone who has no credential yet;
  * - **who may sign in**: Google proves which verified email a person has (`./google.ts`), and only an address on the
  *   operator's list gets a code. The first sign-in of an address pins Google's account id for it, so an address that
- *   changes hands later does not carry the access with it. The list is read again at every token and every refresh,
- *   so taking an address off ends its access at once;
+ *   changes hands later cannot sign in as it; the pin guards new sign-ins only and does not revoke grants that already
+ *   exist. The list is read again at every token and every refresh, so taking an address off ends its access at once;
  * - **what a client may register** (`./registration.ts`) and what the pages say (`./pages.ts`);
  * - **single use**: the library's one-time handles, codes and refresh tokens are read and then deleted, which is not
- *   atomic, so every state-changing call to it runs one at a time (`exclusive`). This is one process; that is enough.
+ *   atomic, so the calls that spend one (consent handles, upstream state, the pin, codes and refresh) run one at a time
+ *   (`exclusive`); other library calls (beginning a consent, completing one, registration, client deletion, purging
+ *   expired data) are not wrapped. This is one process; that is enough.
  *
  * Nothing here holds the Zotero key: the grants carry an email and a Google id, and the store the provider keeps is
  * hashes of tokens, encrypted grants and registered clients.
