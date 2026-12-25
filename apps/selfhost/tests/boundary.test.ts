@@ -1,40 +1,31 @@
 import { describe, expect, it } from 'bun:test';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import manifest from '../package.json';
+import { directToolRuns, forbidden, nonLiteralLoads, scanTree, sourceFiles, specifiersOf } from './helpers/scan';
 
 /**
  * A single-user server has no accounts, no D1, no donations, no mail and no quotas, and it must start on a machine that
- * has none of them. This file is the proof that it stays that way: a new hosted dependency fails here, in the pull
- * request that adds it, rather than in an image that cannot start.
+ * has none of them. This file is the proof that it stays that way: a new hosted dependency, a computed import that
+ * hides one, or a tool run that bypasses the core fails here, in the pull request that adds it, rather than in an
+ * image that cannot start.
  */
 
 const SRC = join(import.meta.dir, '..', 'src');
-const sources = readdirSync(SRC)
-  .filter((name) => name.endsWith('.ts'))
-  .map((name) => ({ name, text: readFileSync(join(SRC, name), 'utf8') }));
+const sources = sourceFiles(SRC).map((file) => ({
+  name: file.slice(SRC.length + 1),
+  text: readFileSync(file, 'utf8'),
+}));
 
-/** Every module specifier a source file imports, re-exports or loads dynamically. */
-function specifiersOf(source: string): string[] {
-  const patterns = [
-    /\b(?:import|export)\s[^'"`;]*?\sfrom\s*['"]([^'"]+)['"]/g,
-    /\bimport\s*['"]([^'"]+)['"]/g,
-    /\bimport\(\s*['"`]([^'"`]+)['"`]\s*\)/g,
-    /\brequire\(\s*['"`]([^'"`]+)['"`]\s*\)/g,
-  ];
-  return patterns.flatMap((pattern) => [...source.matchAll(pattern)].map((match) => match[1] ?? ''));
-}
-
-/** Why a specifier is not allowed here, or null. Only the MCP core, Node and Bun built-ins and this app's own files pass. */
-function forbidden(specifier: string): string | null {
-  if (specifier === '@zmcp/mcp-core') return null;
-  if (specifier.startsWith('@zmcp/'))
-    return 'a workspace package other than the MCP core (accounts, D1, mail and donations live there)';
-  if (/(^|\/)apps\//.test(specifier) || /(^|\/)packages\//.test(specifier)) return 'another workspace by path';
-  if (specifier.startsWith('cloudflare:') || specifier.startsWith('@cloudflare/')) return 'the Cloudflare runtime';
-  if (specifier.startsWith('./')) return null;
-  if (specifier.startsWith('node:') || specifier === 'bun') return null;
-  return 'a package the app does not declare';
+/** A throwaway source tree, written file by file, for aiming the scanner at what it must catch. */
+function fixture(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'eisora-scan-'));
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(join(root, name, '..'), { recursive: true });
+    writeFileSync(join(root, name), text);
+  }
+  return root;
 }
 
 describe('the self-hosted server imports no business code', () => {
@@ -53,35 +44,106 @@ describe('the self-hosted server imports no business code', () => {
     expect(offences).toEqual([]);
   });
 
+  it('loads nothing by a computed specifier', () => {
+    const offences = sources.flatMap(({ name, text }) => nonLiteralLoads(text).map((call) => `${name}: ${call}`));
+    expect(offences).toEqual([]);
+  });
+
+  it('runs no tool directly: the only route to the tools is handleMcpPost', () => {
+    const offences = sources.flatMap(({ name, text }) => directToolRuns(text).map((call) => `${name}: ${call}`));
+    expect(offences).toEqual([]);
+    for (const { name, text } of sources) expect(`${name}:${/zotero_[a-z_]+/.test(text)}`).toBe(`${name}:false`);
+  });
+
   it('declares the MCP core as its only workspace dependency, and no Cloudflare package', () => {
     const declared = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
     expect(declared.filter((name) => name.startsWith('@zmcp/'))).toEqual(['@zmcp/mcp-core']);
     expect(declared.filter((name) => name.includes('cloudflare') || name === 'wrangler')).toEqual([]);
   });
+});
 
-  it('copies no tool logic: the only route to the tools is handleMcpPost', () => {
-    const server = readFileSync(join(SRC, 'server.ts'), 'utf8');
-    expect(server).toContain('handleMcpPost');
-    for (const { name, text } of sources) {
-      expect(`${name}:${/zotero_[a-z_]+/.test(text)}`).toBe(`${name}:false`);
+describe('the scanner reaches every source file and every way of loading code', () => {
+  it('walks nested directories and every source extension, not just the top level', () => {
+    const root = fixture({
+      'clean.ts': "import { join } from 'node:path';\n",
+      'nested/deep/leak.ts': "import { sendMail } from '@zmcp/core';\n",
+      'nested/leak.mts': "export { x } from '@zmcp/auth';\n",
+      'nested/leak.js': "import { env } from 'cloudflare:workers';\n",
+      'nested/leak.mjs': "const m = require('wrangler');\n",
+      'nested/leak.cjs': "import { gate } from '../../apps/mcp/src/principal';\n",
+      'nested/leak.tsx': "import { a } from '@zmcp/dashboard';\n",
+    });
+    try {
+      expect(
+        sourceFiles(root)
+          .map((file) => file.slice(root.length + 1))
+          .sort(),
+      ).toEqual([
+        'clean.ts',
+        'nested/deep/leak.ts',
+        'nested/leak.cjs',
+        'nested/leak.js',
+        'nested/leak.mjs',
+        'nested/leak.mts',
+        'nested/leak.tsx',
+      ]);
+      const offences = scanTree(root);
+      expect(offences.length).toBe(6);
+      expect(offences.join('\n')).toContain('nested/deep/leak.ts');
+      expect(offences.join('\n')).toContain('nested/leak.cjs');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('does recognise an offence when one is written', () => {
-    const sample = [
-      "import { sendMail } from '@zmcp/core';",
-      "import { gate } from '../../apps/mcp/src/principal';",
-      "import { env } from 'cloudflare:workers';",
-      "export { x } from '@zmcp/auth';",
-      "const lazy = await import('wrangler');",
+  it('refuses a relative import that climbs out of the source tree, and absolute or URL specifiers', () => {
+    for (const specifier of [
+      '../src/other',
+      '../../apps/mcp/src/index',
+      '/etc/passwd',
+      'file:///tmp/x.js',
+      'https://evil.example/x.js',
+    ]) {
+      expect(forbidden(specifier)).not.toBeNull();
+    }
+    for (const specifier of ['@zmcp/mcp-core', './auth', 'node:fs', 'bun']) expect(forbidden(specifier)).toBeNull();
+  });
+
+  it.each([
+    ['a computed import', "const name = 'x'; await import(name);"],
+    ['a template import', 'await import(`./${name}.ts`);'],
+    ['a concatenated require', "require('./' + name);"],
+    ['a computed require', 'require(specifier);'],
+    [
+      'a createRequire',
+      "import { createRequire } from 'node:module'; const r = createRequire(import.meta.url); r('@zmcp/core');",
+    ],
+    ['import.meta.require', 'import.meta.require(name);'],
+  ])('flags %s', (_name, source) => {
+    expect(nonLiteralLoads(source).length).toBe(1);
+  });
+
+  it('does not flag a literal import, a literal require, or import.meta.url', () => {
+    const clean =
+      "import { a } from './a';\nconst b = await import('./b');\nconst c = require('node:path');\nconst u = import.meta.url;\n";
+    expect(nonLiteralLoads(clean)).toEqual([]);
+  });
+
+  it.each([
+    ['findTool(...).run', "const tool = findTool('zotero_search'); await tool.run(env, args, signal, access);"],
+    ['a catalog lookup run', 'await toolCatalog().find((t) => t.name === name)?.run(env, args, signal, access);'],
+    ['a run on a destructured tool', 'const { run } = findTool(name)!; await run(env, args, signal, access);'],
+  ])('flags a direct tool run: %s', (_name, source) => {
+    expect(directToolRuns(source).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('does not flag handleMcpPost, a comment about findTool, or an unrelated .run(', () => {
+    const clean = [
+      '// the core calls findTool and tool.run; this host never does',
+      'const response = await handleMcpPost(bounded, coreEnv);',
+      'const result = await store.sweepExpired();',
+      'await sweeper.first;',
     ].join('\n');
-    expect(
-      specifiersOf(sample)
-        .map(forbidden)
-        .filter((why) => why !== null).length,
-    ).toBe(5);
-    expect(
-      specifiersOf("import { handleMcpPost } from '@zmcp/mcp-core';\nimport { join } from 'node:path';").map(forbidden),
-    ).toEqual([null, null]);
+    expect(directToolRuns(clean)).toEqual([]);
   });
 });
