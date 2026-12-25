@@ -92,6 +92,18 @@ function error(id: JsonRpcId, code: number, message: string, status: number, dat
   };
 }
 
+/** A batch entry refused because the host could not renew the render admission before it. */
+const LEASE_REFUSED_MESSAGE =
+  'Render lease renewal failed before this entry; nothing was dispatched. Retry after 1 second.';
+
+function leaseRefused(message: JsonRpcRequest): Outcome {
+  if (!('id' in message)) return COMPLETE;
+  return error((message.id ?? null) as JsonRpcId, -32000, LEASE_REFUSED_MESSAGE, 503, {
+    code: 'render_concurrency',
+    retryAfter: 1,
+  });
+}
+
 function isRequest(value: unknown): value is JsonRpcRequest {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Record<string, unknown>;
@@ -318,17 +330,17 @@ function validateModernHeaders(request: Request, message: JsonRpcRequest): Outco
 /**
  * POST /mcp
  *
- * `renewLease` is a host's optional keepalive for the render admission a
- * request holds: the loop calls it before each tool entry, so a batch of
+ * `McpHost.renewLease` is a host's optional keepalive for the render admission
+ * a request holds: the loop calls it before each tool entry, so a batch of
  * sequential renders that each take up to the renderer's bound keeps its lease
- * alive past the TTL. It must not throw; the host's alarm is the backstop.
+ * alive past the TTL. A false return or a thrown failure fails the remaining
+ * batch closed: the current and later entries are refused without dispatch.
  */
 export async function handleMcpPost(
   request: Request,
   env: McpCoreEnv,
   access?: ZoteroAccess,
   host?: McpHost,
-  renewLease?: () => Promise<void>,
 ): Promise<Response> {
   let body: unknown;
   try {
@@ -404,11 +416,23 @@ export async function handleMcpPost(
   }
 
   const outcomes: Outcome[] = [];
+  let leaseLost = false;
   for (const message of messages) {
     // A request that holds a render admission refreshes it before every tool
     // entry: the entries run in sequence and one long render must not let the
-    // lease expire between this entry and the next.
-    if (message.method === 'tools/call' && renewLease !== undefined) await renewLease();
+    // lease expire between this entry and the next. If renewal is refused or
+    // fails, stop dispatching: another tenant may already hold the slot.
+    if (!leaseLost && message.method === 'tools/call' && host?.renewLease !== undefined) {
+      try {
+        if (!(await host.renewLease())) leaseLost = true;
+      } catch {
+        leaseLost = true;
+      }
+    }
+    if (leaseLost) {
+      outcomes.push(leaseRefused(message));
+      continue;
+    }
     outcomes.push(await dispatch(message, env, request.signal, modern, access, host));
   }
 
@@ -417,7 +441,8 @@ export async function handleMcpPost(
 
   const status = answers.find((outcome) => outcome.status !== 200)?.status ?? 200;
   const payload = Array.isArray(body) ? answers.map((answer) => answer.payload) : answers[0]?.payload;
-  return Response.json(payload, { status });
+  const headers = answers.some((answer) => answer.status === 503) ? { 'Retry-After': '1' } : undefined;
+  return Response.json(payload, headers === undefined ? { status } : { status, headers });
 }
 
 /** GET or DELETE on the endpoint: this transport has no stream and no session. */
