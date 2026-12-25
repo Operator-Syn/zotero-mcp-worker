@@ -4,7 +4,7 @@
 
 ## R2 object keys
 
-The two copy tools write to the `PDF_BUCKET` binding under a namespace chosen by the credential's mode (`objectNamespace` in `apps/mcp/src/tools.ts`). The same attachment therefore has two different keys depending on how the request arrived:
+The two copy tools write to the `PDF_BUCKET` binding under a namespace chosen by the credential's mode (`objectNamespace` in `packages/mcp-core/src/tools.ts`). The same attachment therefore has two different keys depending on how the request arrived:
 
 | Mode          | Whole file                                                                       | Rendered pages                                                                           |
 | ------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
