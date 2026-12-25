@@ -58,7 +58,7 @@ export function LibraryDemo() {
                       type="button"
                       aria-pressed={isChosen}
                       onClick={() => setSelector(library.kind === 'user' ? 'mine' : library.name)}
-                      className={`w-full rounded-t-sm px-1 pb-3 pt-4 font-serif text-[0.95rem] font-bold shadow-[0_8px_12px_-8px_rgb(70_48_12/0.6)] transition-transform duration-[420ms] ease-[var(--ease-spring)] [text-orientation:mixed] [writing-mode:vertical-rl] ${isChosen ? '-translate-y-7' : 'hover:-translate-y-3'} ${SPINE_STYLE[index % SPINE_STYLE.length] ?? ''}`}
+                      className={`w-full rounded-t-sm px-1 pb-3 pt-4 font-serif text-[0.95rem] font-bold shadow-[0_8px_12px_-8px_rgb(70_48_12/0.6)] transition-transform duration-(--dur-base) ease-[var(--ease-spring)] [text-orientation:mixed] [writing-mode:vertical-rl] ${isChosen ? '-translate-y-7' : 'hover:-translate-y-3'} ${SPINE_STYLE[index % SPINE_STYLE.length] ?? ''}`}
                     >
                       {library.name}
                     </button>
@@ -84,7 +84,7 @@ export function LibraryDemo() {
               onChange={(event) => setSelector(event.target.value)}
               spellCheck={false}
               autoComplete="off"
-              className="mt-2 w-full border-0 border-b-2 border-ink bg-transparent px-1 py-2 font-code text-lg text-ink focus:border-red-pen"
+              className="mt-2 w-full border-0 border-b-2 border-ink bg-transparent px-1 py-2 font-code text-lg text-ink focus:border-blue-pen"
             />
             <ul className="mt-4 flex flex-wrap gap-2" aria-label="Things to try">
               {SELECTOR_SUGGESTIONS.map((suggestion) => (
@@ -92,7 +92,7 @@ export function LibraryDemo() {
                   <button
                     type="button"
                     onClick={() => setSelector(suggestion)}
-                    className="rounded-sm border border-manila-deep bg-manila/60 px-2.5 py-1 font-code text-[0.8rem] transition-colors hover:bg-manila"
+                    className="rounded-sm border border-manila-deep bg-manila/60 px-2.5 py-1 font-code text-[0.8rem] transition-colors duration-(--dur-tick) hover:bg-manila pointer-coarse:min-h-11"
                   >
                     {suggestion}
                   </button>
