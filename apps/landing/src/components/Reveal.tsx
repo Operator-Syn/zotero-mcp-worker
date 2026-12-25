@@ -21,9 +21,15 @@ const DELAY_CLASS: Readonly<Record<number, string>> = {
   140: '[--reveal-delay:140ms]',
 };
 
+/**
+ * Starts once the top of the element is this far up the screen, whatever its height. A threshold would be a share of the
+ * element, and a tenth of the phone's 2500px works-cited sheet is a third of a screen of empty desk.
+ */
+const ENTER = { rootMargin: '0px 0px -10% 0px', threshold: 0 } as const;
+
 /** Springs in each time it scrolls into view, and resets once it is off screen. With script off, the content is simply there. */
 export function Reveal({ children, className, delay = 0, from = 'below' }: RevealProps) {
-  const { ref, inView } = useInView<HTMLDivElement>();
+  const { ref, inView } = useInView<HTMLDivElement>(ENTER);
   return (
     <div
       ref={ref}
