@@ -12,12 +12,8 @@ Both images are built for `linux/amd64` and `linux/arm64`. Their tag is the Git 
 `v0.1.0`); there is no `latest`. The images are published **only when a version tag is pushed**; a merge to `main`
 builds nothing and publishes nothing.
 
-**The packages are PRIVATE until the repository owner makes them public.** While they are private, `docker pull` needs
-a GitHub sign-in that can read packages:
-
-```bash
-docker login ghcr.io   # GitHub username and a personal access token with package read access
-```
+**The images are public.** `docker pull` works without signing in to GitHub: both packages inherit the visibility of
+this public repository. No `docker login` is needed.
 
 ## 1. Get the compose file and env template
 
@@ -118,10 +114,13 @@ straight to it with no domain, no HTTPS and no Google setup. The URL is `http://
   hermes mcp test eisora
   ```
 
-**Web connectors are not available on this path.** The custom-connector screens of **claude.ai** and **ChatGPT**
-connect from the vendor's servers, not from your machine, so they cannot reach `localhost` and do not accept a static
-bearer header typed into their UI. They need a public HTTPS address and a Google OAuth flow; issue #358 adds that path
-and it is not shipped yet. Do not configure a web connector for this compose file.
+**Web connectors need the sign-in path.** The custom-connector screens of **claude.ai** and **ChatGPT** connect from
+the vendor's servers, not from your machine, so they cannot reach `localhost` and do not accept a static bearer
+header typed into their UI. They need a public HTTPS address and the built-in Google sign-in: set `MCP_AUTH_MODE` to
+`oauth` (or `both`), plus `PUBLIC_BASE_URL`, the Google client and a non-empty `OAUTH_ALLOWED_EMAILS`, behind a
+reverse proxy that preserves `Host`. The operator guide is
+[../sign-in/01-connect-claude-and-chatgpt.md](../sign-in/01-connect-claude-and-chatgpt.md); the design and its
+refusals are in [../security/02-oauth.md](../security/02-oauth.md).
 
 ## Optional: the page renderer
 
@@ -161,7 +160,8 @@ Rolling back is the previous tag: put it in `IMAGE_TAG`, pull, and bring the sta
 Release). The publish and release jobs repeat the check as a runtime regex guard, so a non-version tag fails instead of
 publishing or releasing. The tag push also creates the GitHub Release carrying the version-pinned `compose.yaml` and
 `.env.example`. A pull request builds both images for `linux/amd64` without pushing and greps the server image to
-prove no hosted business code is in it. The packages stay private until the owner changes their visibility on GitHub.
+prove no hosted business code is in it. The packages are public — they inherit this public repository's visibility,
+and an unauthenticated `docker pull ghcr.io/operator-syn/eisora-mcp:v0.1.0` on 2026-12-25 confirmed it.
 
 Read next: [../configuration/01-environment.md](../configuration/01-environment.md) ·
 [../security/01-request-path.md](../security/01-request-path.md) ·
