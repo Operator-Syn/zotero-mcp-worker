@@ -1,0 +1,55 @@
+# Eisora self-hosted distribution: the MCP server and, optionally, the PDF page renderer.
+# Download compose.yaml and .env.example from the GitHub Release for the version tag you want; then:
+#   cp .env.example .env   # fill in MCP_AUTH_TOKEN and ZOTERO_API_KEY
+#   docker compose up -d
+# The renderer is a profile and starts only when asked:  docker compose --profile renderer up -d
+# Guide: apps/selfhost/docs/deployment/01-docker.md
+name: eisora
+
+services:
+  mcp:
+    image: ghcr.io/operator-syn/eisora-mcp:${IMAGE_TAG:-v0.1.0}
+    restart: unless-stopped
+    environment:
+      # A published port is reached from outside the container's loopback, so bind all interfaces.
+      BIND_ADDRESS: 0.0.0.0
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      ZOTERO_API_KEY: ${ZOTERO_API_KEY:-}
+      ZOTERO_WRITE_ENABLED: ${ZOTERO_WRITE_ENABLED:-false}
+      PORT: ${PORT:-8765}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      STORE_DIR: ${STORE_DIR:-/data}
+      # Both renderer variables appear only when RENDER_TOKEN is set: the server refuses to start with one of the pair.
+      RENDER_URL: ${RENDER_TOKEN:+http://renderer:8000}
+      RENDER_TOKEN: ${RENDER_TOKEN:-}
+    ports:
+      # Loopback only: a local agent talks to localhost, and a reverse proxy on this host reaches it here too.
+      - "127.0.0.1:${PORT:-8765}:${PORT:-8765}"
+    volumes:
+      - eisora-store:${STORE_DIR:-/data}
+    security_opt:
+      - no-new-privileges:true
+
+  renderer:
+    # Optional (apps/render): only `docker compose --profile renderer up -d` starts it.
+    image: ghcr.io/operator-syn/eisora-renderer:${IMAGE_TAG:-v0.1.0}
+    profiles:
+      - renderer
+    restart: unless-stopped
+    environment:
+      RENDER_TOKEN: ${RENDER_TOKEN:-}
+      RENDER_PAGE_CONCURRENCY: ${RENDER_PAGE_CONCURRENCY:-5}
+    # No published port: only the mcp service on this compose network calls it, at http://renderer:8000.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=192m
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  eisora-store:
