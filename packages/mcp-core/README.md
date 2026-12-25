@@ -11,7 +11,7 @@ const response = await handleMcpPost(request, env, access, host);
 ```
 
 - `env: McpCoreEnv` — the Zotero key, the optional library and style defaults, the renderer's URL and token, and `PDF_BUCKET`, an `ObjectStore` (the head/get/put/delete/list subset of an R2 bucket, which a Worker's `R2Bucket` already satisfies).
-- `host?: McpHost` — optional hooks only a host can supply. Today that is `createDownloadLink`; without it `zotero_download_pdf` stores the copy and attaches no link.
+- `host?: McpHost` — optional hooks only a host can supply. Today that is `createDownloadLink` and `renewLease`; without the first `zotero_download_pdf` stores the copy and attaches no link, and without the second the core does no lease renewal between batch entries (a self-hosted host omits both).
 - `access?: ZoteroAccess` — a per-request credential. Omitted, the core reads `env.ZOTERO_API_KEY` and serves one library.
 
 Everything else is deliberately absent: authentication, tenants, quotas, the render gate and the download route belong to the app that calls this.
