@@ -5,6 +5,7 @@
   "description": "The MCP core of Eisora: protocol, the twenty tools, the Zotero client, shaping, the renderer client, reach and retention. No hosted business code.",
   "license": "AGPL-3.0-only",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },
