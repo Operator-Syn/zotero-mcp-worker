@@ -19,7 +19,8 @@ the due lookup, `connect_sessions.pending` (0 by default), and rebuilds `audit_e
 - `state(accountId)` / `cancel(accountId)`: read the pending state and clear both columns.
 - `dueAccounts(nowMs, limit)` / `tenantsForAccount(accountId)` / `deleteTenantTokens(accountId)`.
 - `purge(accountId, placeholder, email)`: one `db.batch()` that anonymises `email_log`, `kofi_donations`,
-  `donation_invoices` and `audit_events` under `deleted-user-<16 hex>`, then deletes `file_links`,
+  `donation_invoices` and `audit_events` under `deleted-user-<16 hex>`; deletes `email_consent` and
+  `email_unsubscribe_tokens` for the account email (lowercased and trimmed); then deletes `file_links`,
   `zotero_credentials`, `tenant_tokens`, `usage_daily`, `usage_rate`, `usage_notices`, `tenant_admissions`,
   `connect_sessions`, the account's tenants and the account row. `donation_events`, `donation_codes` and
   `kofi_donations.claimed_tenant_id` become NULL through their existing `ON DELETE SET NULL` keys; amounts,
@@ -63,7 +64,7 @@ R2 copies, and a run that fails R2 is retried.
 ## Tests and docs
 
 - `packages/core/tests/account-deletion.test.ts` — schema columns, index and FK removal, idempotent request, due
-  window, placeholder shape, and the purge batch across personal, kept, anonymised and other-account rows.
+  window, placeholder shape, and the purge batch across personal, kept, anonymised, email-consent and other-account rows.
 - `apps/auth/tests/connect.test.ts` — pending sessions, stale session refusal, ending sessions, pending marker,
   cancel, and grant revocation through the provider API.
 - `apps/auth/tests/oauth.test.ts` — pending refusal at the Google callback and consent.
