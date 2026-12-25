@@ -14,6 +14,9 @@
 /** The most keys one batched call takes. */
 export const MAX_ITEM_KEYS = 25;
 
+/** `zotero_get_annotations` reads each attachment twice: the item, then its children. */
+export const ANNOTATION_READS_PER_KEY = 2;
+
 /** `zotero_search` with a flag or a tag: raw items asked of Zotero per page, and pages per call. */
 export const SEARCH_RAW_PAGE = 50;
 export const FLAG_SEARCH_PAGES = 4;
@@ -125,14 +128,15 @@ function resolvesTag(args: Record<string, unknown>): boolean {
 
 /**
  * The read-equivalents one call to `name` can cost, from its arguments alone: one for an ordinary call, one per
- * distinct key for a batched one, and for `zotero_search` the upstream pages a tag or a flag lets it fetch, worst
+ * distinct key for a batched one (two for annotations), and for `zotero_search` the upstream pages a tag or a flag lets it fetch, worst
  * case. It is a ceiling decided before the tool runs and never refunded, which is what makes it safe to charge
  * up front: a cheaper answer when the work turns out small is a price a caller could farm.
  */
 export function toolReadUnits(name: string, args: Record<string, unknown>): number {
   if (name === 'zotero_list_children' || name === 'zotero_get_annotations') {
     const parsed = parseKeyArguments(args, name === 'zotero_list_children' ? 'itemKey' : 'attachmentKey');
-    return parsed.ok ? parsed.keys.length : 1;
+    if (!parsed.ok) return 1;
+    return parsed.keys.length * (name === 'zotero_get_annotations' ? ANNOTATION_READS_PER_KEY : 1);
   }
   if (name === 'zotero_search') {
     const notes = args.hasNotes === true;

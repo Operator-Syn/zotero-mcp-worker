@@ -211,7 +211,7 @@ function rateRefused(decision: RateRefused): Response {
   const message =
     decision.weight > decision.burst
       ? `This request needs ${decision.weight} read-equivalents of ${decision.kind} work and the whole burst limit is ` +
-        `${decision.burst}, so it can never fit in one request. Split it into smaller requests (batched calls cost one ` +
+        `${decision.burst}, so it can never fit in one request. Split it into smaller requests (batched calls are charged ` +
         'per key); this is a burst limit, not the daily cap.'
       : `Too many requests for ${decision.kind} work: ${decision.weight} read-equivalents are needed and ` +
         `about ${decision.tokens.toFixed(1)} are available. This is a burst limit that clears on its own, ` +

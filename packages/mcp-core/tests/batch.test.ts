@@ -113,9 +113,10 @@ describe('toolReadUnits', () => {
     expect(toolReadUnits('zotero_unknown', { itemKeys: keys(25) })).toBe(1);
   });
 
-  it('prices a batched call at one per distinct key, for both batch tools', () => {
+  it('prices a batched call per distinct key, two for annotations', () => {
     expect(toolReadUnits('zotero_list_children', { itemKeys: keys(25) })).toBe(25);
-    expect(toolReadUnits('zotero_get_annotations', { attachmentKeys: keys(7) })).toBe(7);
+    expect(toolReadUnits('zotero_get_annotations', { attachmentKeys: keys(7) })).toBe(14);
+    expect(toolReadUnits('zotero_get_annotations', { attachmentKey: 'ABCD2345' })).toBe(2);
     expect(toolReadUnits('zotero_list_children', { itemKey: 'ABCD2345' })).toBe(1);
   });
 
