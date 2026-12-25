@@ -26,15 +26,6 @@ export const ATTACHMENT_LOOKUPS = 4;
 /** A tag found on a child resolves up to this many levels to its item: note → item, annotation → attachment → item. */
 export const TAG_RESOLVE_CALLS = 2;
 
-/**
- * What a client is told about the hosted service's pacing, in a tool description and in the server instructions.
- * The numbers are the hosted gate's (`RATE_BURST` and `RATE_REFILL_PER_SECOND` in `@zmcp/core`), which this package
- * may not import, so `apps/mcp/tests` pins this sentence to those constants instead.
- */
-export const HOSTED_PACING_NOTE =
-  'On the hosted service every read costs one unit of a 360-unit burst that refills 1 a second (a donor boost doubles both); ' +
-  `a call that names several keys costs one unit per key, at most ${MAX_ITEM_KEYS} keys per call, and a page render costs 20.`;
-
 const SINGULAR_NAMES = ['key', 'itemKey', 'attachmentKey', 'noteKey'] as const;
 const PLURAL_NAMES = ['keys', 'itemKeys', 'attachmentKeys'] as const;
 /** A Zotero key is eight characters; anything else cannot name an item and never reaches a URL. */
