@@ -1,0 +1,2 @@
+# The default object store directory; copies of PDFs live here, never in git.
+data/
