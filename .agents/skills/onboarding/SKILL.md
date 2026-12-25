@@ -40,20 +40,21 @@ read_file  <workspace>/AGENTS.md            the workspace that owns the change â
 read_file  README.md                        the design narrative, by section
 ```
 
-Eight workspaces own instructions, tests and docs; the root owns only the shared rules:
+Nine workspaces own instructions, tests and docs; the root owns only the shared rules:
 
-| Workspace           | Package / runtime                                                                                                   | Own instructions              |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `apps/mcp`          | `@zmcp/mcp` Worker: 20 MCP tools, Connect routes, Ko-fi/PayPal/email, cron                                          | `apps/mcp/AGENTS.md`          |
-| `apps/auth`         | `@zmcp/auth` Worker: Google sign-in, OAuth 2.1, consent, Connect sessions                                           | `apps/auth/AGENTS.md`         |
-| `apps/dashboard`    | `@zmcp/dashboard` Worker: TanStack Start dashboard                                                                  | `apps/dashboard/AGENTS.md`    |
-| `apps/landing`      | `@zmcp/landing` Worker: public homepage, terms, privacy                                                             | `apps/landing/AGENTS.md`      |
-| `packages/core`     | `@zmcp/core` shared schema, crypto, tenancy, mail, money                                                            | `packages/core/AGENTS.md`     |
-| `packages/mcp-core` | `@zmcp/mcp-core` the MCP core: protocol, 20 tools, Zotero client, renderer client, reach, retention; no hosted code | `packages/mcp-core/AGENTS.md` |
-| `apps/render`       | Python container: PDF pages to PNG; not a bun workspace, not CI-deployed                                            | `apps/render/AGENTS.md`       |
-| `apps/n8n`          | Docker Compose n8n stack: Ko-fi webhook intake, forwarder and claim email; not a bun workspace, not CI-deployed     | `apps/n8n/AGENTS.md`          |
+| Workspace           | Package / runtime                                                                                                                   | Own instructions              |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `apps/mcp`          | `@zmcp/mcp` Worker: 20 MCP tools, Connect routes, Ko-fi/PayPal/email, cron                                                          | `apps/mcp/AGENTS.md`          |
+| `apps/auth`         | `@zmcp/auth` Worker: Google sign-in, OAuth 2.1, consent, Connect sessions                                                           | `apps/auth/AGENTS.md`         |
+| `apps/dashboard`    | `@zmcp/dashboard` Worker: TanStack Start dashboard                                                                                  | `apps/dashboard/AGENTS.md`    |
+| `apps/landing`      | `@zmcp/landing` Worker: public homepage, terms, privacy                                                                             | `apps/landing/AGENTS.md`      |
+| `packages/core`     | `@zmcp/core` shared schema, crypto, tenancy, mail, money                                                                            | `packages/core/AGENTS.md`     |
+| `packages/mcp-core` | `@zmcp/mcp-core` the MCP core: protocol, 20 tools, Zotero client, renderer client, reach, retention; no hosted code                 | `packages/mcp-core/AGENTS.md` |
+| `apps/selfhost`     | `@zmcp/selfhost` single-user MCP server on Bun: one bearer token, one Zotero key, directory object store; imports only the MCP core | `apps/selfhost/AGENTS.md`     |
+| `apps/render`       | Python container: PDF pages to PNG; not a bun workspace, not CI-deployed                                                            | `apps/render/AGENTS.md`       |
+| `apps/n8n`          | Docker Compose n8n stack: Ko-fi webhook intake, forwarder and claim email; not a bun workspace, not CI-deployed                     | `apps/n8n/AGENTS.md`          |
 
-`apps/mcp` and `apps/auth` import `@zmcp/core`, and `apps/mcp` and `@zmcp/core` import `@zmcp/mcp-core`, which imports no workspace at all (a test holds that); `apps/dashboard` and `apps/landing` import nothing from it, bind no secrets and copy only the constants they display, held by tests. `packages/core` never imports an app. `apps/auth` never reads a Zotero key; `apps/mcp` never reads Google credentials. Reading only the root file leaves you without the invariants your change has to keep.
+`apps/mcp` and `apps/auth` import `@zmcp/core`, and `apps/mcp` and `@zmcp/core` import `@zmcp/mcp-core`, which imports no workspace at all (a test holds that); `apps/selfhost` imports `@zmcp/mcp-core` and nothing else of the repository (a test holds that too); `apps/dashboard` and `apps/landing` import nothing from it, bind no secrets and copy only the constants they display, held by tests. `packages/core` never imports an app. `apps/auth` never reads a Zotero key; `apps/mcp` never reads Google credentials. Reading only the root file leaves you without the invariants your change has to keep.
 
 Two playbooks carry what the map cannot: `references/cross-workspace-flows.md` when a change crosses the MCP request gate, the auth server, the dashboard, the n8n/Ko-fi/email path or account deletion; `references/recovering-interrupted-work.md` when you are resuming someone's half-finished run.
 
