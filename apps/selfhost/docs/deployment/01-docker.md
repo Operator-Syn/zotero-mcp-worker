@@ -24,7 +24,9 @@ docker login ghcr.io   # GitHub username and a personal access token with packag
 Download `compose.yaml` and `.env.example` from the
 [Releases](https://github.com/Operator-Syn/zotero-mcp-worker/releases) page for the version you want. The Release's
 copies are pinned to that version: the compose file's `IMAGE_TAG` default and the template's `IMAGE_TAG` both name the
-tag of the Release. (The same two files live at the repository root if you cloned it.)
+tag of the Release. (The same two files live at the repository root if you cloned it.) GitHub saves the dot-leading
+name with a prefix, as `default.env.example`; rename it back (`mv default.env.example .env.example`) or copy it
+straight to `.env` in step 3.
 
 ## 2. Pull the images
 

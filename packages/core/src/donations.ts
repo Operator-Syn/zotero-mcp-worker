@@ -29,6 +29,8 @@
  * caller's argument.
  */
 
+import { BOOST_DURATION_DAYS } from './tenants';
+
 export interface DonationEventInput {
   eventType: string;
   /** The tenant the delivery names, or null when it names none this database knows. */
@@ -42,7 +44,45 @@ export interface DonationEventInput {
 /** What the endpoint did with a first delivery. */
 export type DonationOutcome = 'granted' | `refused:${string}` | `ignored:${string}`;
 
+/**
+ * How long a claimed event may stay without an outcome before a replay may take it over (#385). A delivery
+ * that is still running holds its claim for this long; one whose Worker died after the claim is re-driven
+ * by PayPal's next retry once the lease has lapsed.
+ */
+export const DONATION_EVENT_LEASE_MS = 60_000;
+
+/** The outcome that records PayPal reversing an invoice this service had not yet seen paid (#383). */
+export function refundBeforePaidOutcome(invoiceId: string): DonationOutcome {
+  return `ignored:refund_before_paid:${invoiceId}`;
+}
+
+const BOOST_DURATION_MS = BOOST_DURATION_DAYS * 24 * 60 * 60 * 1000;
+
 export const DONATION_SQL = {
+  /**
+   * Claim an event: `?1`..`?5` as `insertEvent`, `?6` the instant before which an outcome-less claim counts
+   * as abandoned. A new id inserts; an existing row is taken over only while it has no outcome and its claim
+   * is older than the lease, so a finished or in-flight delivery changes nothing (`changes() = 0`).
+   */
+  claimEvent: `INSERT INTO donation_events (event_id, event_type, tenant_id, amount, received_at) VALUES (?1, ?2, ?3, ?4, ?5)
+    ON CONFLICT (event_id) DO UPDATE SET received_at = excluded.received_at
+    WHERE donation_events.outcome IS NULL AND donation_events.received_at <= ?6`,
+  /** The three statements below read `changes()` of the statement just before them in one `db.batch`. */
+  markPaidIfPrevious:
+    "UPDATE donation_invoices SET status = 'paid', paid_at = ?1 WHERE invoice_id = ?2 AND status = 'pending' AND changes() = 1 AND NOT EXISTS (SELECT 1 FROM donation_events e WHERE e.tenant_id = donation_invoices.tenant_id AND e.outcome = 'ignored:refund_before_paid:' || donation_invoices.invoice_id)",
+  /**
+   * Record the refund-before-paid fact (`?1` the outcome, `?2` the refund's event, `?3` the invoice, `?4` the
+   * tenant) only while the invoice is still pending. It rides in the refund's own batch beside the
+   * `paid -> reversed` move, and `markPaidIfPrevious` refuses once it exists, so a PAID racing the refund
+   * cannot grant whichever of the two batches commits first (#383).
+   */
+  recordReversalIfPending:
+    "UPDATE donation_events SET outcome = ?1 WHERE event_id = ?2 AND EXISTS (SELECT 1 FROM donation_invoices WHERE invoice_id = ?3 AND tenant_id = ?4 AND status = 'pending')",
+  /** Same arithmetic as the tenants module's boost statement; a test pins the two together. */
+  boostIfPrevious:
+    'UPDATE tenants SET boost_until = MAX(COALESCE(boost_until, ?2), ?2) + ?3 WHERE id = ?1 AND changes() = 1',
+  grantedIfPrevious: "UPDATE donation_events SET outcome = 'granted' WHERE event_id = ?1 AND changes() = 1",
+  reversalRecorded: 'SELECT 1 AS found FROM donation_events WHERE tenant_id = ?1 AND outcome = ?2 LIMIT 1',
   insertEvent:
     'INSERT INTO donation_events (event_id, event_type, tenant_id, amount, received_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (event_id) DO NOTHING',
   recordOutcome: 'UPDATE donation_events SET outcome = ? WHERE event_id = ?',
@@ -61,6 +101,77 @@ export class DonationRepository {
       .bind(eventId, event.eventType, event.tenantId, event.amount, event.receivedAt)
       .run();
     return result.meta.changes === 1;
+  }
+
+  /**
+   * Claim an event for processing: true when this call inserted the row or took over a claim whose
+   * Worker died before writing an outcome (older than `DONATION_EVENT_LEASE_MS`). False is a replay of a
+   * finished or still-running delivery.
+   */
+  async claim(eventId: string, event: DonationEventInput): Promise<boolean> {
+    const result = await this.db
+      .prepare(DONATION_SQL.claimEvent)
+      .bind(
+        eventId,
+        event.eventType,
+        event.tenantId,
+        event.amount,
+        event.receivedAt,
+        event.receivedAt - DONATION_EVENT_LEASE_MS,
+      )
+      .run();
+    return (result.meta.changes ?? 0) === 1;
+  }
+
+  /**
+   * Claim, grant and mark in one `db.batch` (#384, #385): the claim, the pending-to-paid move of
+   * `invoiceId` (null when the grant is not tied to a pending invoice), the boost and the `granted` outcome
+   * each run only if the statement before it changed a row, so a replay, a second paid event for the same
+   * invoice or a crash cannot leave a grant without its record or a record without its grant.
+   */
+  async claimAndGrant(
+    eventId: string,
+    event: DonationEventInput & { tenantId: string },
+    invoiceId: string | null,
+  ): Promise<{ claimed: boolean; granted: boolean }> {
+    const statements = [
+      this.db
+        .prepare(DONATION_SQL.claimEvent)
+        .bind(
+          eventId,
+          event.eventType,
+          event.tenantId,
+          event.amount,
+          event.receivedAt,
+          event.receivedAt - DONATION_EVENT_LEASE_MS,
+        ),
+    ];
+    if (invoiceId !== null) {
+      statements.push(this.db.prepare(DONATION_SQL.markPaidIfPrevious).bind(event.receivedAt, invoiceId));
+    }
+    statements.push(
+      this.db.prepare(DONATION_SQL.boostIfPrevious).bind(event.tenantId, event.receivedAt, BOOST_DURATION_MS),
+    );
+    statements.push(this.db.prepare(DONATION_SQL.grantedIfPrevious).bind(eventId));
+    const results = await this.db.batch(statements);
+    const grant = results[statements.length - 2];
+    return { claimed: (results[0]?.meta.changes ?? 0) === 1, granted: (grant?.meta.changes ?? 0) === 1 };
+  }
+
+  /** True when a refund delivery already recorded the reversal of `invoiceId` for this tenant (#383). */
+  async reversalRecorded(tenantId: string, invoiceId: string): Promise<boolean> {
+    const row = await this.db
+      .prepare(DONATION_SQL.reversalRecorded)
+      .bind(tenantId, refundBeforePaidOutcome(invoiceId))
+      .first<{ found: number }>();
+    return row !== null;
+  }
+
+  /** The statement that stores the refund-before-paid fact on the refund's event, unrun, for its batch (#383). */
+  reversalFactStatement(eventId: string, tenantId: string, invoiceId: string): D1PreparedStatement {
+    return this.db
+      .prepare(DONATION_SQL.recordReversalIfPending)
+      .bind(refundBeforePaidOutcome(invoiceId), eventId, invoiceId, tenantId);
   }
 
   async outcome(eventId: string, outcome: DonationOutcome): Promise<void> {

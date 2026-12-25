@@ -1,6 +1,6 @@
-import { effectiveLimits, TenantsRepository } from '@zmcp/core';
+import { DonationRepository, effectiveLimits, TenantsRepository } from '@zmcp/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_EVENT_BYTES } from '../src/donations';
+import { MAX_EVENT_BYTES, resetVerificationGuards } from '../src/donations';
 import worker from '../src/index';
 import { forgetAccessToken } from '../src/paypal';
 import { db, resetSchema, seed, TEST_ENV, tenantA } from './helpers/isolation';
@@ -172,6 +172,7 @@ beforeEach(async () => {
   // The token cache is module scope, so each case starts cold; otherwise a
   // mint from an earlier case would decide what this one observes.
   forgetAccessToken(envFor());
+  resetVerificationGuards();
   await seed(tenantA());
 });
 
@@ -622,5 +623,193 @@ describe('what an unauthenticated delivery may cost (#207)', () => {
     expect(tokenMints()).toBe(1);
     await expect(boostUntil()).resolves.toBeNull();
     await expect(donationRows()).resolves.toEqual([]);
+  });
+});
+
+describe('one invoice, one grant; recovery; fan-out (#383 #384 #385 #386)', () => {
+  async function seedInvoice(invoiceId: string): Promise<void> {
+    await db()
+      .prepare('INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at) VALUES (?, ?, ?, ?)')
+      .bind(invoiceId, TENANT, '10.00', Date.now())
+      .run();
+  }
+
+  async function statusOf(invoiceId: string): Promise<string | undefined> {
+    const row = await db()
+      .prepare('SELECT status FROM donation_invoices WHERE invoice_id = ?')
+      .bind(invoiceId)
+      .first<{ status: string }>();
+    return row?.status;
+  }
+
+  it('a PAID delivered after the refund of the same pending invoice grants nothing (#383)', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+
+    expect((await deliver(paypalEvent('WH-RBP-1', REFUNDED, invoice()))).status).toBe(200);
+    expect((await deliver(paypalEvent('WH-RBP-2', PAID, invoice()))).status).toBe(200);
+
+    await expect(boostUntil()).resolves.toBeNull();
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBe('pending');
+    await expect(donationRows()).resolves.toMatchObject([
+      { event_id: 'WH-RBP-1', outcome: 'ignored:refund_before_paid:INV2-TEST-0001' },
+      { event_id: 'WH-RBP-2', outcome: 'refused:invoice_reversed' },
+    ]);
+  });
+
+  it('a second PAID event id for one invoice extends the boost once (#384)', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+
+    await deliver(paypalEvent('WH-ONCE-1', PAID, invoice()));
+    const once = await boostUntil();
+    expect((await deliver(paypalEvent('WH-ONCE-2', PAID, invoice()))).status).toBe(200);
+
+    expect(await boostUntil()).toBe(once);
+    await expect(donationRows()).resolves.toMatchObject([
+      { event_id: 'WH-ONCE-1', outcome: 'granted' },
+      { event_id: 'WH-ONCE-2', outcome: 'ignored:invoice_paid' },
+    ]);
+    expect((await auditRows()).filter((row) => row.action === 'donation_received')).toHaveLength(1);
+  });
+
+  it('a claim abandoned without an outcome is re-driven once its lease lapses (#385)', async () => {
+    stubPaypal();
+    await seedInvoice('INV2-TEST-0001');
+    await db()
+      .prepare(
+        'INSERT INTO donation_events (event_id, event_type, tenant_id, amount, received_at) VALUES (?, ?, ?, ?, ?)',
+      )
+      .bind('WH-CRASH-1', PAID, TENANT, '10.00', Date.now() - 10 * 60_000)
+      .run();
+
+    expect((await deliver(paypalEvent('WH-CRASH-1', PAID, invoice()))).status).toBe(200);
+
+    await expect(boostUntil()).resolves.not.toBeNull();
+    await expect(statusOf('INV2-TEST-0001')).resolves.toBe('paid');
+    await expect(donationRows()).resolves.toMatchObject([{ event_id: 'WH-CRASH-1', outcome: 'granted' }]);
+
+    const boosted = await boostUntil();
+    await deliver(paypalEvent('WH-CRASH-1', PAID, invoice()));
+    expect(await boostUntil()).toBe(boosted);
+  });
+
+  it('a claim still inside its lease is not taken over (#385)', async () => {
+    stubPaypal();
+    await db()
+      .prepare(
+        'INSERT INTO donation_events (event_id, event_type, tenant_id, amount, received_at) VALUES (?, ?, ?, ?, ?)',
+      )
+      .bind('WH-LIVE-1', PAID, TENANT, '10.00', Date.now())
+      .run();
+
+    expect((await deliver(paypalEvent('WH-LIVE-1', PAID, invoice()))).status).toBe(200);
+
+    await expect(boostUntil()).resolves.toBeNull();
+  });
+
+  it('an identical replay is verified once, not once per request (#386)', async () => {
+    stubPaypal();
+    const event = paypalEvent('WH-FAN-1', PAID, invoice());
+
+    for (let i = 0; i < 6; i += 1) expect((await deliver(event)).status).toBe(200);
+
+    expect(verifications()).toBe(1);
+  });
+
+  it('a body that differs under the same signature headers is verified on its own (#386)', async () => {
+    stubPaypal();
+    await deliver(paypalEvent('WH-FAN-2', PAID, invoice()));
+    await deliver(paypalEvent('WH-FAN-3', PAID, invoice({ total: '11.00' })));
+
+    expect(verifications()).toBe(2);
+  });
+
+  it('verification postbacks are budgeted per client and answered 429 over it (#386)', async () => {
+    stubPaypal('FAILURE');
+    const statuses: number[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      const request = webhookRequest(paypalEvent(`WH-BOGUS-${i}`, PAID, invoice()));
+      request.headers.set('cf-connecting-ip', '203.0.113.9');
+      statuses.push((await worker.fetch(request, envFor(), CTX)).status);
+    }
+
+    expect(verifications()).toBe(20);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(5);
+    expect(statuses.filter((status) => status === 400)).toHaveLength(20);
+  });
+
+  it('a transmission time that does not parse or lies in the future is refused before the postback (#386)', async () => {
+    stubPaypal();
+    const future = new Date(Date.now() + 3 * DAY).toISOString();
+
+    const garbage = await deliver(paypalEvent('WH-TIME-1', PAID, invoice()), {
+      ...SIGNATURE_HEADERS,
+      'paypal-transmission-time': 'yesterday',
+    });
+    const ahead = await deliver(paypalEvent('WH-TIME-2', PAID, invoice()), {
+      ...SIGNATURE_HEADERS,
+      'paypal-transmission-time': future,
+    });
+
+    expect([garbage.status, ahead.status]).toEqual([400, 400]);
+    expect(verifications()).toBe(0);
+  });
+
+  it('an old transmission time is still verified: PayPal retries for three days (#386)', async () => {
+    stubPaypal();
+
+    const response = await deliver(paypalEvent('WH-TIME-3', PAID, invoice()), {
+      ...SIGNATURE_HEADERS,
+      'paypal-transmission-time': new Date(Date.now() - 2 * DAY).toISOString(),
+    });
+
+    expect(response.status).toBe(200);
+    expect(verifications()).toBe(1);
+  });
+});
+
+describe('review fixes on #396', () => {
+  it('a throttled address does not spend the shared verification budget (D1)', async () => {
+    stubPaypal('FAILURE');
+    const statuses = new Map<string, number[]>();
+    async function send(ip: string, n: number): Promise<void> {
+      const request = webhookRequest(paypalEvent(`WH-${ip}-${n}`, PAID, invoice()));
+      request.headers.set('cf-connecting-ip', ip);
+      const list = statuses.get(ip) ?? [];
+      list.push((await worker.fetch(request, envFor(), CTX)).status);
+      statuses.set(ip, list);
+    }
+    for (let n = 0; n < 40; n += 1) await send('203.0.113.1', n);
+    for (const ip of ['203.0.113.2', '203.0.113.3']) for (let n = 0; n < 20; n += 1) await send(ip, n);
+
+    expect(statuses.get('203.0.113.1')?.filter((status) => status === 429)).toHaveLength(20);
+    expect(statuses.get('203.0.113.2')?.every((status) => status === 400)).toBe(true);
+    expect(statuses.get('203.0.113.3')?.every((status) => status === 400)).toBe(true);
+    expect(verifications()).toBe(60);
+  });
+
+  it('a PAID batch that read the invoice before the refund fact landed cannot grant (D2)', async () => {
+    stubPaypal();
+    await db()
+      .prepare('INSERT INTO donation_invoices (invoice_id, tenant_id, amount, created_at) VALUES (?, ?, ?, ?)')
+      .bind('INV2-TEST-0001', TENANT, '10.00', Date.now())
+      .run();
+    const donations = new DonationRepository(db());
+    const now = Date.now();
+    await donations.claim('WH-WIN-1', { eventType: REFUNDED, tenantId: TENANT, amount: '10.00', receivedAt: now });
+    await db().batch([donations.reversalFactStatement('WH-WIN-1', TENANT, 'INV2-TEST-0001')]);
+
+    // The PAID delivery's decision was made before the fact existed; only its batch is left to run.
+    const result = await donations.claimAndGrant(
+      'WH-WIN-2',
+      { eventType: PAID, tenantId: TENANT, amount: '10.00', receivedAt: now },
+      'INV2-TEST-0001',
+    );
+
+    expect(result.granted).toBe(false);
+    await expect(boostUntil()).resolves.toBeNull();
+    const row = await db().prepare('SELECT status FROM donation_invoices').first<{ status: string }>();
+    expect(row?.status).toBe('pending');
   });
 });
