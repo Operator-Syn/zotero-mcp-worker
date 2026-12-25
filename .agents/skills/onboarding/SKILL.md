@@ -40,19 +40,20 @@ read_file  <workspace>/AGENTS.md            the workspace that owns the change �
 read_file  README.md                        the design narrative, by section
 ```
 
-Seven workspaces own instructions, tests and docs; the root owns only the shared rules:
+Eight workspaces own instructions, tests and docs; the root owns only the shared rules:
 
-| Workspace        | Package / runtime                                                                                       | Own instructions           |
-| ---------------- | ------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `apps/mcp`       | `@zmcp/mcp` Worker: 20 MCP tools, Connect routes, Ko-fi/PayPal/email, cron                              | `apps/mcp/AGENTS.md`       |
-| `apps/auth`      | `@zmcp/auth` Worker: Google sign-in, OAuth 2.1, consent, Connect sessions                               | `apps/auth/AGENTS.md`      |
-| `apps/dashboard` | `@zmcp/dashboard` Worker: TanStack Start dashboard                                                      | `apps/dashboard/AGENTS.md` |
-| `apps/landing`   | `@zmcp/landing` Worker: public homepage, terms, privacy                                                 | `apps/landing/AGENTS.md`   |
-| `packages/core`  | `@zmcp/core` shared schema, crypto, tenancy, reach, mail, money                                         | `packages/core/AGENTS.md`  |
-| `apps/render`    | Python container: PDF pages to PNG; not a bun workspace, not CI-deployed                                | `apps/render/AGENTS.md`    |
-| `apps/n8n`       | Docker Compose n8n stack: Ko-fi webhook forwarder and claim email; not a bun workspace, not CI-deployed | `apps/n8n/AGENTS.md`       |
+| Workspace           | Package / runtime                                                                                                   | Own instructions              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `apps/mcp`          | `@zmcp/mcp` Worker: 20 MCP tools, Connect routes, Ko-fi/PayPal/email, cron                                          | `apps/mcp/AGENTS.md`          |
+| `apps/auth`         | `@zmcp/auth` Worker: Google sign-in, OAuth 2.1, consent, Connect sessions                                           | `apps/auth/AGENTS.md`         |
+| `apps/dashboard`    | `@zmcp/dashboard` Worker: TanStack Start dashboard                                                                  | `apps/dashboard/AGENTS.md`    |
+| `apps/landing`      | `@zmcp/landing` Worker: public homepage, terms, privacy                                                             | `apps/landing/AGENTS.md`      |
+| `packages/core`     | `@zmcp/core` shared schema, crypto, tenancy, mail, money                                                            | `packages/core/AGENTS.md`     |
+| `packages/mcp-core` | `@zmcp/mcp-core` the MCP core: protocol, 20 tools, Zotero client, renderer client, reach, retention; no hosted code | `packages/mcp-core/AGENTS.md` |
+| `apps/render`       | Python container: PDF pages to PNG; not a bun workspace, not CI-deployed                                            | `apps/render/AGENTS.md`       |
+| `apps/n8n`          | Docker Compose n8n stack: Ko-fi webhook forwarder and claim email; not a bun workspace, not CI-deployed             | `apps/n8n/AGENTS.md`          |
 
-`apps/mcp` and `apps/auth` import `@zmcp/core`; `apps/dashboard` and `apps/landing` import nothing from it, bind no secrets and copy only the constants they display, held by tests. `packages/core` never imports an app. `apps/auth` never reads a Zotero key; `apps/mcp` never reads Google credentials. Reading only the root file leaves you without the invariants your change has to keep.
+`apps/mcp` and `apps/auth` import `@zmcp/core`, and `apps/mcp` and `@zmcp/core` import `@zmcp/mcp-core`, which imports no workspace at all (a test holds that); `apps/dashboard` and `apps/landing` import nothing from it, bind no secrets and copy only the constants they display, held by tests. `packages/core` never imports an app. `apps/auth` never reads a Zotero key; `apps/mcp` never reads Google credentials. Reading only the root file leaves you without the invariants your change has to keep.
 
 Two playbooks carry what the map cannot: `references/cross-workspace-flows.md` when a change crosses the MCP request gate, the auth server, the dashboard, the n8n/Ko-fi/email path or account deletion; `references/recovering-interrupted-work.md` when you are resuming someone's half-finished run.
 
@@ -75,7 +76,7 @@ A question about where something lives, or a small edit whose owner is obvious, 
 
 - **`npm` is retired here.** The toolchain is bun: `bun run check`, `bunx wrangler …`, `bun.lock` is the lockfile. A command block that says `npm` predates the migration and should be reported, not followed.
 - **A green `bun run check` says nothing about upstream behaviour.** It proves types, lint and the protocol inside workerd with Zotero stubbed. The live integration is `bun run verify`, which needs a running endpoint and a real key; `bun run verify:write` mutates a real library and needs `--allow-write` plus an explicit library.
-- **The test runtime's workerd lags wrangler's.** There are five configs — `apps/mcp/vitest.config.ts`, `apps/auth/vitest.config.ts`, `apps/dashboard/vitest.config.ts`, `apps/landing/vitest.config.ts` and `packages/core/vitest.config.ts` — and each pins its `miniflare.compatibilityDate` deliberately. Raise one only with the production date in the same change and prove that config; dashboard and landing also run jsdom/workers suites.
+- **The test runtime's workerd lags wrangler's.** There are six configs — `apps/mcp/vitest.config.ts`, `apps/auth/vitest.config.ts`, `apps/dashboard/vitest.config.ts`, `apps/landing/vitest.config.ts`, `packages/core/vitest.config.ts` and `packages/mcp-core/vitest.config.ts` — and each pins its `miniflare.compatibilityDate` deliberately. Raise one only with the production date in the same change and prove that config; dashboard and landing also run jsdom/workers suites.
 - **The suite is hermetic; `.dev.vars` is not needed to run it.** Each workspace's test config binds its own test values and stubs its upstreams (Google, Mailjet, PayPal, Zotero, renderer, n8n), so `bun run test` passes on a fresh clone. `.dev.vars` is what local dev and the live verify scripts read; creating it does not change the suite, and its absence does not fail one. If an auth test expects `500`, that is the fail-closed path being asserted, not a missing secret.
 - **Non-Zotero upstreams are more than the renderer.** `apps/mcp` calls the Python renderer at `RENDER_URL`, PayPal, Ko-fi, Mailjet and (through the n8n stack) Gmail; `apps/mcp` and `apps/auth` both send mail through `@zmcp/core`'s `sendMail`; `apps/auth` calls Google token/JWKS endpoints; `apps/n8n` forwards Ko-fi webhooks to `apps/mcp` and sends Gmail; `apps/dashboard` calls the auth and MCP Workers; `apps/landing` serves static HTML with no Worker bindings. None writes Zotero except the MCP Worker's Zotero client. Do not describe the renderer as the only external dependency.
 - **Never edit another task's `.work/<id>/STATE.md`; always create and fill your own by tool.** The file is the channel between sessions, so treating `.work/` as off-limits leaves the next session a dirty tree nobody explained. `.work/` is gitignored and private to a checkout; every commit changes one path and a merged PR is a deploy.
