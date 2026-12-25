@@ -38,7 +38,7 @@ Optional. A host that passes none gets a core that works.
 | Hook                 | Called                                                                                | Returns                                                                                                                  |
 | -------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `createDownloadLink` | By `zotero_download_pdf`, for a `tenant`-mode request only, after the copy is stored. | `{ url, validMinutes }`, or `null` when no link can be made. It must not throw; a missing link never fails the download. |
-| `pacingNote`         | Not a call but a string, read by `tools/list`, `server/discover` and `initialize`.      | A sentence about the host's own limits (what a call costs, how fast it refills). Optional; see below.                  |
+| `pacingNote`         | Not a call but a string, read by `tools/list`, `server/discover` and `initialize`.    | A sentence about the host's own limits (what a call costs, how fast it refills). Optional; see below.                    |
 
 ### `pacingNote`
 
