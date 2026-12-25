@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { ConfigError, loadConfig, tokenProblem } from '../src/config';
+import { ConfigError, loadConfig, MAX_TOKEN_LENGTH, tokenProblem } from '../src/config';
 import { baseEnv, TOKEN } from './helpers';
 
 function refusal(env: Record<string, string | undefined>): string {
@@ -38,6 +38,20 @@ describe('the token', () => {
   it('is never quoted in a refusal', () => {
     const token = 'changeme-changeme-changeme-changeme-xyz';
     expect(refusal(baseEnv({ MCP_AUTH_TOKEN: token, PORT: 'nope' }))).not.toContain(token);
+  });
+
+  it('refuses a token longer than the authenticator can ever accept, at the same limit', () => {
+    // One constant: what config accepts is exactly what the bearer check can compare.
+    expect(MAX_TOKEN_LENGTH).toBe(4096);
+    expect(tokenProblem('a1'.repeat(MAX_TOKEN_LENGTH / 2))).toBeNull();
+    expect(tokenProblem(`${'a1'.repeat(MAX_TOKEN_LENGTH / 2)}x`)).toContain('longer than 4096');
+    expect(refusal(baseEnv({ MCP_AUTH_TOKEN: `${'a1'.repeat(MAX_TOKEN_LENGTH / 2)}x` }))).toContain('MCP_AUTH_TOKEN');
+  });
+
+  it('trims surrounding whitespace from the token, as a .env line ending or a copied value brings, and refuses it inside', () => {
+    const config = loadConfig(baseEnv({ MCP_AUTH_TOKEN: `  ${TOKEN}\n` }));
+    expect(config.token).toBe(TOKEN);
+    expect(refusal(baseEnv({ MCP_AUTH_TOKEN: `${TOKEN.slice(0, 30)} ${TOKEN.slice(30)}` }))).toContain('whitespace');
   });
 
   it('must differ from the Zotero key', () => {
