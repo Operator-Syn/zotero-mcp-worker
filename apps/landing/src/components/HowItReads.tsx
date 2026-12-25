@@ -84,7 +84,7 @@ export function HowItReads() {
               tape={index % 2 === 0 ? ['top-left'] : ['top-right']}
               className="px-7 pb-8 pt-7 sm:px-10"
             >
-              <div className="flex items-start gap-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-5">
                 <p aria-hidden="true" className={`font-pen text-[5.5rem] leading-[0.8] ${step.pen}`}>
                   {step.word}
                 </p>
@@ -95,7 +95,7 @@ export function HowItReads() {
                   <p className="mt-3 text-[1.08rem] leading-[1.75] text-ink-soft">{step.body}</p>
                 </div>
               </div>
-              <ul className="mt-6 flex flex-wrap items-center gap-2 border-t border-dashed border-ink/25 pt-4">
+              <ul className="mt-6 flex flex-wrap items-center gap-2 border-t border-dashed border-ink/30 pt-4">
                 <li aria-hidden="true">
                   <CaretMark className="size-6 text-red-pen" />
                 </li>
