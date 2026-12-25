@@ -70,15 +70,41 @@ function scrubIdentifiers(text: string): string {
 export class ZoteroError extends Error {
   readonly status: number;
   readonly detail: string;
+  /** The wait Zotero asked for, in whole seconds, when it sent one: `Retry-After` on a 429 or a 503. */
+  readonly retryAfterSeconds: number | null;
 
-  constructor(status: number, body: string, request?: { method: string; path: string }) {
+  constructor(status: number, body: string, request?: { method: string; path: string }, pacing?: ReadPacingReport) {
     const detail = RELAYABLE_DETAIL_STATUS.has(status) ? scrubIdentifiers(body.slice(0, 400)) : '';
     const where = request === undefined ? '' : ` on ${request.method} ${safePath(request.path)}`;
-    super(`Zotero API ${status}${where}: ${STATUS_REASON[status] ?? 'Zotero rejected the request'}`);
+    super(
+      `Zotero API ${status}${where}: ${STATUS_REASON[status] ?? 'Zotero rejected the request'}` +
+        (pacing === undefined ? '' : pacingSentence(pacing)),
+    );
     this.name = 'ZoteroError';
     this.status = status;
     this.detail = detail;
+    this.retryAfterSeconds = pacing?.askedSeconds ?? null;
   }
+}
+
+/** What a read that was refused for pacing did before it gave up; it is the whole of what the error may add. */
+export interface ReadPacingReport {
+  /** The wait Zotero asked for in whole seconds, or null when it named none. */
+  askedSeconds: number | null;
+  /** Retries this call made. */
+  retries: number;
+  /** Seconds this call spent waiting between attempts. */
+  waitedSeconds: number;
+}
+
+function pacingSentence(report: ReadPacingReport): string {
+  const asked =
+    report.askedSeconds === null
+      ? 'Zotero named no wait'
+      : `Zotero asked for a wait of ${report.askedSeconds} seconds before the next request`;
+  const tried = `this call retried ${report.retries} ${report.retries === 1 ? 'time' : 'times'}`;
+  const waited = report.waitedSeconds > 0 ? ` and waited ${report.waitedSeconds} seconds in total` : '';
+  return `. ${asked}; ${tried}${waited}. Try again after that wait, and ask for fewer items at once.`;
 }
 
 export interface ZoteroResponse<T> {
@@ -212,6 +238,175 @@ export function libraryPrefix(target: LibraryTarget): string {
   return `/${target.type}s/${target.id}`;
 }
 
+// ---------------------------------------------------------------------------
+// Read pacing. Zotero documents two ways a client is slowed down: a `429` (or a
+// maintenance `503`) that may carry `Retry-After: <seconds>`, and a `Backoff:
+// <seconds>` header that may ride any response and means "make no more requests
+// for that long". It also asks for no more than four concurrent requests.
+// https://www.zotero.org/support/dev/web_api/v3/basics#rate_limiting
+//
+// Everything here is bounded on purpose. A read retries at most twice, never
+// waits longer than READ_RETRY_WAIT_CAP_MS for one wait or READ_RETRY_TOTAL_MS
+// for all of them, and an upstream number past the cap is reported to the
+// caller instead of slept on: a Worker request must not sit for a day because a
+// header said so. Writes keep their own policy in `zsend`.
+// ---------------------------------------------------------------------------
+
+/** Attempts per read, the first included. */
+const READ_MAX_ATTEMPTS = 3;
+/** The longest single wait a read will sleep; a larger Retry-After is reported, not slept. */
+export const READ_RETRY_WAIT_CAP_MS = 10_000;
+/** The most a read will wait in total across its retries. */
+export const READ_RETRY_TOTAL_MS = 15_000;
+/** Zotero's own guidance: no more than four concurrent requests, here per credential. */
+export const READ_CONCURRENCY = 4;
+/** Bound on the module-scope pacing maps: one entry per tenant seen recently. */
+const MAX_PACING_ENTRIES = 256;
+
+/** Per credential: the instant before which Zotero asked us to stay quiet. */
+const backoffUntil = new Map<string, number>();
+
+interface ReadGate {
+  active: number;
+  waiting: Array<() => void>;
+}
+const readGates = new Map<string, ReadGate>();
+
+/** Forget every pacing record (tests). */
+export function clearReadPacing(): void {
+  backoffUntil.clear();
+  readGates.clear();
+}
+
+/** The identity pacing is kept under: the tenant, never the key. */
+function pacingKey(access: ZoteroAccess): string {
+  return `${access.mode}:${access.tenantId}`;
+}
+
+/** Take one of the credential's read slots, waiting in order when all are in use. */
+async function acquireReadSlot(key: string, signal?: AbortSignal): Promise<() => void> {
+  let gate = readGates.get(key);
+  if (gate === undefined) {
+    if (readGates.size >= MAX_PACING_ENTRIES) {
+      for (const [name, candidate] of readGates) {
+        if (candidate.active === 0 && candidate.waiting.length === 0) readGates.delete(name);
+      }
+    }
+    gate = { active: 0, waiting: [] };
+    readGates.set(key, gate);
+  }
+  const held = gate;
+  if (held.active >= READ_CONCURRENCY) {
+    await new Promise<void>((resolve, reject) => {
+      const turn = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const at = held.waiting.indexOf(turn);
+        if (at >= 0) held.waiting.splice(at, 1);
+        reject(signal?.reason ?? new Error('aborted'));
+      };
+      held.waiting.push(turn);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  } else {
+    held.active += 1;
+  }
+  // A waiter inherits the slot of the request that woke it, so `active` is unchanged on that path.
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = held.waiting.shift();
+    if (next !== undefined) {
+      next();
+      return;
+    }
+    held.active -= 1;
+    if (held.active === 0 && readGates.get(key) === held) readGates.delete(key);
+  };
+}
+
+/** Raw seconds from a `Retry-After` or `Backoff` value (delta-seconds or an HTTP-date); null when absent or unparsable. */
+function headerSeconds(value: string | null): number | null {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const at = Date.parse(trimmed);
+  if (Number.isNaN(at)) return null;
+  return Math.max(0, Math.ceil((at - Date.now()) / 1000));
+}
+
+function noteBackoff(key: string, headers: Headers): void {
+  const seconds = headerSeconds(headers.get('Backoff'));
+  if (seconds === null || seconds <= 0) return;
+  if (backoffUntil.size >= MAX_PACING_ENTRIES) {
+    const now = Date.now();
+    for (const [name, until] of backoffUntil) if (until <= now) backoffUntil.delete(name);
+    if (backoffUntil.size >= MAX_PACING_ENTRIES) return;
+  }
+  const until = Date.now() + Math.min(seconds * 1000, READ_RETRY_WAIT_CAP_MS);
+  backoffUntil.set(key, Math.max(until, backoffUntil.get(key) ?? 0));
+}
+
+async function honourBackoff(key: string, signal?: AbortSignal): Promise<void> {
+  const until = backoffUntil.get(key);
+  if (until === undefined) return;
+  const remaining = until - Date.now();
+  if (remaining <= 0) {
+    backoffUntil.delete(key);
+    return;
+  }
+  await sleep(Math.min(remaining, READ_RETRY_WAIT_CAP_MS), signal);
+}
+
+/**
+ * One paced GET: at most four in flight per credential, a pending `Backoff` honoured before the request, and a
+ * 429 or 503 retried within the bounds above. Returns the first response that is not a retryable refusal, or
+ * throws the `ZoteroError` for one that stays refused, carrying the wait Zotero asked for.
+ */
+async function pacedGet(
+  access: ZoteroAccess,
+  request: { path: string },
+  send: () => Promise<Response>,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const key = pacingKey(access);
+  let waitedMs = 0;
+  for (let attempt = 1; ; attempt += 1) {
+    await honourBackoff(key, signal);
+    const release = await acquireReadSlot(key, signal);
+    let response: Response;
+    try {
+      response = await send();
+    } finally {
+      release();
+    }
+    noteBackoff(key, response.headers);
+    if (response.status !== 429 && response.status !== 503) return response;
+
+    const asked = headerSeconds(response.headers.get('Retry-After')) ?? headerSeconds(response.headers.get('Backoff'));
+    const planned = asked === null ? 1000 * 2 ** (attempt - 1) : asked * 1000;
+    const report = (): ReadPacingReport => ({
+      askedSeconds: asked,
+      retries: attempt - 1,
+      waitedSeconds: Math.round(waitedMs / 1000),
+    });
+    const spent =
+      attempt >= READ_MAX_ATTEMPTS || planned > READ_RETRY_WAIT_CAP_MS || waitedMs + planned > READ_RETRY_TOTAL_MS;
+    if (spent) {
+      throw new ZoteroError(response.status, await response.text(), { method: 'GET', path: request.path }, report());
+    }
+    await response.body?.cancel().catch(() => {});
+    await sleep(planned, signal);
+    waitedMs += planned;
+    await jitter(signal);
+  }
+}
+
 /**
  * GET a Zotero resource in `library`, returning the parsed body plus the
  * Total-Results header (null when the endpoint does not report one).
@@ -231,15 +426,21 @@ export async function zget<T>(
     if (value !== undefined && value !== '') url.searchParams.set(name, String(value));
   }
 
-  const response = await fetch(url.toString(), {
-    method: 'GET',
-    headers: {
-      'Zotero-API-Version': API_VERSION,
-      'Zotero-API-Key': apiKey,
-      Accept: 'application/json',
-    },
-    signal: signal ?? null,
-  });
+  const response = await pacedGet(
+    access,
+    { path },
+    () =>
+      fetch(url.toString(), {
+        method: 'GET',
+        headers: {
+          'Zotero-API-Version': API_VERSION,
+          'Zotero-API-Key': apiKey,
+          Accept: 'application/json',
+        },
+        signal: signal ?? null,
+      }),
+    signal,
+  );
 
   const totalHeader = response.headers.get('Total-Results');
   const total = totalHeader === null ? null : Number(totalHeader);
@@ -336,18 +537,25 @@ export async function zgetFile(
   key: string,
   signal?: AbortSignal,
 ): Promise<ZoteroFile> {
-  const apiKey = requireApiKey(accessFrom(credential));
+  const access = accessFrom(credential);
+  const apiKey = requireApiKey(access);
 
   const url = `${API_ORIGIN}${libraryPrefix(library)}/items/${encodeURIComponent(key)}/file`;
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: {
-      'Zotero-API-Version': API_VERSION,
-      'Zotero-API-Key': apiKey,
-      Accept: 'application/pdf',
-    },
-    signal: signal ?? null,
-  });
+  const response = await pacedGet(
+    access,
+    { path: `/items/${key}/file` },
+    () =>
+      fetch(url, {
+        method: 'GET',
+        headers: {
+          'Zotero-API-Version': API_VERSION,
+          'Zotero-API-Key': apiKey,
+          Accept: 'application/pdf',
+        },
+        signal: signal ?? null,
+      }),
+    signal,
+  );
 
   if (!response.ok) {
     if (response.status === 404) {
