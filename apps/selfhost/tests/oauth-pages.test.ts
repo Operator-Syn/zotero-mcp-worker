@@ -218,7 +218,8 @@ describe('how a page is sent', () => {
     expect(response.headers.get('x-frame-options')).toBe('DENY');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
-    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    // `no-referrer` would make a browser send `Origin: null` with the consent form, and `guard.ts` refuses that.
+    expect(response.headers.get('referrer-policy')).toBe('same-origin');
     const csp = response.headers.get('content-security-policy') ?? '';
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
