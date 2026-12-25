@@ -87,4 +87,11 @@ export interface McpHost {
    * missing link never fails the download.
    */
   createDownloadLink?(copy: { tenantId: string; objectKey: string; filename: string }): Promise<DownloadLink | null>;
+  /**
+   * Refresh the render admission a request holds before each tool entry in a batch. Called only by a host
+   * that reserves render leases (the hosted Worker); a self-hosted host omits it. Return false when a lease
+   * was already reclaimed, or throw when it could not be refreshed; the core then refuses the remaining
+   * batch entries without dispatching them.
+   */
+  renewLease?(): Promise<boolean>;
 }
