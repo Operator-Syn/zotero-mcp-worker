@@ -9,8 +9,8 @@ export function specifiersOf(source: string): string[] {
   const patterns = [
     /\b(?:import|export)\s[^'"`;]*?\sfrom\s*['"]([^'"]+)['"]/g,
     /\bimport\s*['"]([^'"]+)['"]/g,
-    /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /\brequire\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\bimport\(\s*['"`]([^'"`]+)['"`]\s*\)/g,
+    /\brequire\(\s*['"`]([^'"`]+)['"`]\s*\)/g,
   ];
   for (const pattern of patterns) {
     for (const match of source.matchAll(pattern)) {
@@ -24,8 +24,9 @@ export function specifiersOf(source: string): string[] {
 export function forbidden(specifier: string): string | null {
   if (specifier.startsWith('@zmcp/')) return 'a workspace package (the core depends on none)';
   if (/(^|\/)apps\//.test(specifier)) return 'an app';
-  if (specifier.startsWith('../')) return 'a path outside src/';
+  if (/(^|\/)\.\.(\/|$)/.test(specifier)) return 'a path outside src/';
   if (specifier.startsWith('/')) return 'an absolute path';
-  if (specifier.startsWith('cloudflare:')) return 'the Cloudflare runtime (a host binds that, the core does not)';
+  if (specifier.startsWith('cloudflare:') || specifier.startsWith('@cloudflare/'))
+    return 'the Cloudflare runtime (a host binds that, the core does not)';
   return null;
 }
