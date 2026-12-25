@@ -26,19 +26,21 @@ const SECTIONS: readonly LegalSectionSpec[] = [
           decide who you are.
         </Item>
         <Item title="Mail we send you">
-          We send a message each time a Zotero key is connected or removed, and each time an access token is created or
-          revoked. When a key is connected it says what the assistant can now do, what is stored and how to disconnect;
-          when one is removed it says what was deleted and how to connect again. A message about a token names the label
-          you gave it and never the token itself. We also send a receipt when a donation made from the dashboard is
-          paid, a notice when the day&apos;s allowance is spent or a boost is ending, and a notice when this policy or
-          the terms change. Messages about your account go through Mailjet, which receives your email address to deliver
-          them and nothing else. We keep a record of each message we send: which message, which address, what Mailjet
-          answered and when, so the same message can never be sent twice. If you agree to receive news or updates from
-          Eisora, we keep that decision against your email address and the kind of message, with when you made it and
-          the exact words you were shown at the time. We do not send those messages without that record, and you can
-          stop them from a link in any of them without signing in. Each such message carries a removal link, and we keep
-          a one-way hash of it, with the address and the kind of message it can end, so the link cannot be read back
-          from our database.
+          The first time you sign in we send a welcome, with the steps to connect your library and the address to give
+          your assistant. We send a message each time a Zotero key is connected or removed, and each time an access
+          token is created or revoked. When a key is connected it says what the assistant can now do, what is stored and
+          how to disconnect; when one is removed it says what was deleted and how to connect again. A message about a
+          token names the label you gave it and never the token itself. When you ask us to delete your account we send a
+          farewell, which says when the account will be deleted, what is kept without your name and how to cancel. We
+          also send a receipt when a donation made from the dashboard is paid, a notice when the day&apos;s allowance is
+          spent or a boost is ending, and a notice when this policy or the terms change. Messages about your account go
+          through Mailjet, which receives your email address to deliver them and nothing else. We keep a record of each
+          message we send: which message, which address, what Mailjet answered and when, so the same message can never
+          be sent twice. If you agree to receive news or updates from Eisora, we keep that decision against your email
+          address and the kind of message, with when you made it and the exact words you were shown at the time. We do
+          not send those messages without that record, and you can stop them from a link in any of them without signing
+          in. Each such message carries a removal link, and we keep a one-way hash of it, with the address and the kind
+          of message it can end, so the link cannot be read back from our database.
         </Item>
         <Item title="Your Zotero key">
           You paste in a Zotero API key so the service can reach your library, and we keep it encrypted with
