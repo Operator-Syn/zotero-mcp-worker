@@ -9,6 +9,7 @@ import { BASE, RESOURCE, withHarness } from './helpers/oauth-harness';
  */
 
 const PRM = '/.well-known/oauth-protected-resource/mcp';
+const BARE_PRM = '/.well-known/oauth-protected-resource';
 const AUTH_SERVER = '/.well-known/oauth-authorization-server';
 /** What the provider library answers when no credential came, and (RFC 6750) when one did and was refused. */
 const NO_CREDENTIAL = `Bearer realm="OAuth", resource_metadata="${BASE}${PRM}"`;
@@ -25,6 +26,27 @@ describe('what the server publishes', () => {
         authorization_servers: [BASE],
         bearer_methods_supported: ['header'],
       });
+    }));
+
+  it('serves the same resource metadata at the bare well-known path, which OpenAI’s guide names and a client may try first', () =>
+    withHarness(async (h) => {
+      const named = await h.send(PRM);
+      for (const method of ['GET', 'HEAD']) {
+        const bare = await h.send(BARE_PRM, { method });
+        expect(bare.status).toBe(200);
+        expect(bare.headers.get('content-type')).toContain('application/json');
+        // The same document, so the `resource` in it is the one address a client was told to connect to.
+        if (method === 'GET') expect(await bare.text()).toBe(await named.clone().text());
+      }
+      // Under another name it still says this server's public name, and a write is refused as it is at the other path.
+      const other = await h.send(BARE_PRM, { headers: { host: 'localhost:8765' } });
+      expect(await other.text()).toBe(await named.text());
+      const posted = await h.send(BARE_PRM, {
+        method: 'POST',
+        body: '{}',
+        headers: { 'content-type': 'application/json' },
+      });
+      expect(posted.status).toBe(405);
     }));
 
   it('describes the authorization server as the code flow with S256 PKCE and nothing weaker', () =>
@@ -75,9 +97,10 @@ describe('what the server publishes', () => {
   it('says nothing for a well-known path it does not serve, so a client can try the next one', () =>
     withHarness(async (h) => {
       for (const path of [
-        '/.well-known/oauth-protected-resource',
         '/.well-known/openid-configuration',
         '/.well-known/oauth-protected-resource/other',
+        '/.well-known/oauth-protected-resource/mcp/extra',
+        '/.well-known/oauth-protected-resource/',
         '/.well-known/oauth-authorization-server/mcp',
         '/.well-known/',
         '/.well-known/..%2f..%2fetc%2fpasswd',
