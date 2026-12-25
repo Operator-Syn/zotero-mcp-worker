@@ -16,6 +16,7 @@
  *   https://modelcontextprotocol.io/specification/2026-07-28/server/discover
  */
 
+import { HOSTED_PACING_NOTE, MAX_ITEM_KEYS } from './batch';
 import type { McpCoreEnv, McpHost } from './env';
 import { findTool, toolCatalog } from './tools';
 import { singleTenantAccess, type ZoteroAccess } from './zotero';
@@ -50,6 +51,12 @@ const INSTRUCTIONS = [
   'pixel dimensions, or with inline:true also attaches the pages as images (a size budget applies) so figures and tables can be read;',
   'zotero_citation renders a bibliography entry; zotero_fulltext returns the whole indexed PDF text by default, and',
   'maxChars/offset take a shorter window when that is what is wanted; zotero_collections and zotero_tags scope a search.',
+  `Several items at once: zotero_list_children takes itemKeys and zotero_get_annotations takes attachmentKeys, up to ${MAX_ITEM_KEYS} keys`,
+  'per call, instead of one call per key; a key that fails is reported beside the ones that worked. zotero_search reports its',
+  "total and, when more remain, the `start` offset of the next page; its tag filter also finds a tag set on an item's notes,",
+  'attachments or annotations, and hasNotes / hasAnnotations keep only items that have them. Zotero may answer 429 or ask for a',
+  'wait; the error says how many seconds, so wait that long instead of retrying at once.',
+  HOSTED_PACING_NOTE,
   'Never invent a citation: render it with zotero_citation from the record.',
   '',
   'Writing: zotero_create_item and zotero_update_item take up to 50 objects per call; zotero_trash_item is the normal',
