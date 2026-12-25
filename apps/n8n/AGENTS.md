@@ -8,7 +8,8 @@ workflow per support type (`kofi-020-tip`, `kofi-030-monthly`, `kofi-040-members
 `kofi-010-donation-email` fetches the redeem code the Worker derived for the payment and emails the
 donor a claim notice through Gmail when the Worker's durable claim state grants the send for a
 qualifying pending payment (a first delivery or a retry after a failed/missing send). Every workflow
-writes its log rows through `kofi-090-workflow-log`.
+writes its log rows through `kofi-090-workflow-log`, and `kofi-100-workflow-log-prune` deletes
+`workflow_log` rows older than its retention window on a daily schedule.
 It runs on node1 beside the other compose stacks; it is not a bun workspace, not
 a Worker, and not deployed by CI — the same kind of app as `apps/render`.
 
@@ -21,8 +22,8 @@ file owns what this stack enforces.
 | path                                 | owns                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `compose.yaml`, `.env.example`       | self-hosted n8n 2.44.5 in regular mode (no queue/Redis/worker) with PostgreSQL 18; loopback port 5690                                                                                                                                                                                                                                                                                                              |
-| `workflows/<category>-<NNN>-<name>/` | one n8n workflow export plus its `code/`, `sql/`, `.env.example` and `README.md`; `kofi-001-webhook-intake` (receiver, intake log, routing), `kofi-020-tip` / `-030-monthly` / `-040-membership` / `-050-shop-order` / `-070-other-type` (one per type), and the shared `kofi-060-worker-record` (forward), `kofi-010-donation-email` (claim, code, send, settle) and `kofi-090-workflow-log` (the one log writer) |
-| `scripts/`                           | workflow import, export, run and status; the `@file:` marker renderer; the four checks                                                                                                                                                                                                                                                                                                                             |
+| `workflows/<category>-<NNN>-<name>/` | one n8n workflow export plus its `code/`, `sql/`, `.env.example` and `README.md`; `kofi-001-webhook-intake` (receiver, intake log, routing), `kofi-020-tip` / `-030-monthly` / `-040-membership` / `-050-shop-order` / `-070-other-type` (one per type), and the shared `kofi-060-worker-record` (forward), `kofi-010-donation-email` (claim, code, send, settle), `kofi-090-workflow-log` (the one log writer) and `kofi-100-workflow-log-prune` (daily `workflow_log` retention) |
+| `scripts/`                           | workflow import, export, run and status; the `@file:` marker renderer; the four checks; `prune-workflow-log.sh` for a manual or dry-run prune |
 | `infra/nginx/`                       | the reverse-proxy block deployed on node1                                                                                                                                                                                                                                                                                                                                                                          |
 | `infra/postgres/`                    | the stack's own tables (`01-workflow-log.sql`) applied once on the host                                                                                                                                                                                                                                                                                                                                            |
 | `docs/`                              | automation and operations; index at `docs/README.md`                                                                                                                                                                                                                                                                                                                                                               |
@@ -40,10 +41,14 @@ file owns what this stack enforces.
   replay) and asks the Worker's `POST /kofi/email/claim` for the one send before fetching the code
   with the `KOFI_CODE_TOKEN` bearer in the `Authorization` header (never in a URL) and emailing it. A
   granted claim carries an `attempt` number that settles the send through `/kofi/email/sent` or
-  `/kofi/email/failed`; `sent`/`not_claimable` answer 200, `in_progress`/claim error answer 500, and
-  a Gmail failure marks `failed` and answers 500 so Ko-fi retries. If the code fetch fails the email
-  is still sent without the code paragraph; the classification, derivation, minting and claim-state
-  rules exist once, in the Worker, never here.
+  `/kofi/email/failed`, and the stored `recipient` and `amount` from the payment row (a pending row
+  missing either is refused closed); `kofi-010-donation-email` renders and sends to those stored
+  values only, never the replayed delivery's fields. `sent`/`not_claimable` answer 200,
+  `in_progress`/claim error answer 500, and a Gmail failure marks `failed` and answers 500 so Ko-fi
+  retries. `kofi-060-worker-record` accepts only an HTTP 200 whose JSON body carries
+  `received === true` and a string `outcome`; anything else is `worker_failed`. If the code fetch
+  fails the email is still sent without the code paragraph; the classification, derivation, minting
+  and claim-state rules exist once, in the Worker, never here.
 - **Ko-fi's one webhook URL points at `kofi-001-webhook-intake`, and that intake logs before doing
   anything.** Ko-fi allows one per page, so the intake workflow owns `/webhook/kofi` and every other
   workflow is a sub-workflow with no trigger of its own; do not add a second public receiver. The
@@ -110,6 +115,14 @@ file owns what this stack enforces.
   `onError: continueRegularOutput`, a workflow that owns its own `workflow_log` insert, a
   `Respond to Webhook` node not fed by a logging call, and a `Row …` body that reads
   `verification_token`, `from_name` or a bare `code`.
+- **`workflow_log` has a time bound, owned by `kofi-100-workflow-log-prune`.** The scheduled workflow
+  runs daily at 03:17 UTC, deletes rows older than `KOFI_100_RETENTION_DAYS` (default 90, overridable
+  in the stack `.env` through `compose.yaml`) by calling `prune_log_rows()` in
+  `infra/postgres/01-workflow-log.sql`, and logs one `prune` row through the shared logger. The floor
+  is 7 days and is enforced twice: `code/prepare-prune.js` rejects a missing, non-integer or
+  below-floor window without throwing and routes the failure to `Row Prune Failed` → `Log Prune
+  Failed`, and `prune_log_rows()` clamps `greatest(p_retention_days, 7)` for a direct call.
+  `check-instance-env.py` refuses a window under 7 days or a missing value.
 - **The claim email is claimed once, with the guarantee stated honestly.** Its delivery state lives
   on the Worker's `kofi_donations` row (migration `0026`: `email_status`, `email_attempts`, lease
   `email_claimed_at`, `email_sent_at`), never in n8n staticData or execution history; a 10-minute
