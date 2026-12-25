@@ -19,6 +19,16 @@ import { plugin } from 'bun';
 
 export type OAuthProviderLibrary = typeof Provider;
 
+/** The library's types the rest of `src/oauth/` names. This is the only file allowed to import the package, even for types. */
+export type {
+  AuthRequest,
+  ClientInfo,
+  ConsentDescription,
+  OAuthHelpers,
+  PurgeResult,
+  ValidatedAccessToken,
+} from '@cloudflare/workers-oauth-provider';
+
 let loaded: Promise<OAuthProviderLibrary> | undefined;
 
 /** The library, loaded once. A failure to load is not retried: the server cannot sign anyone in without it. */
