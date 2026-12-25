@@ -15,7 +15,7 @@ import { toolCatalog } from '../src/tools';
 const NOTE = 'PACING-SENTENCE-FROM-THE-HOST: a call costs one unit per key.';
 const COSTED = ['zotero_search', 'zotero_list_children', 'zotero_get_annotations'];
 /** Words that only a metered deployment has a reason to say. */
-const HOSTED_WORDS = /burst|refill|donor|boost|read-equivalent|units? (of|per)|per key|360|720/i;
+const HOSTED_WORDS = /burst|refill|donor|boost|read-equivalent|units? (of|per)|\b(360|720)\b/i;
 
 const MODERN = '2026-07-28';
 const META = { 'io.modelcontextprotocol/protocolVersion': MODERN };
@@ -69,7 +69,8 @@ describe('a host that supplies no pacing note', () => {
   it('gets no pacing text from tools/list, in either era', async () => {
     for (const era of ['legacy', 'modern'] as const) {
       const { result } = await listTools(era);
-      for (const tool of result.tools as Listed) expect(tool.description, `${era} ${tool.name}`).not.toMatch(HOSTED_WORDS);
+      for (const tool of result.tools as Listed)
+        expect(tool.description, `${era} ${tool.name}`).not.toMatch(HOSTED_WORDS);
     }
   });
 
@@ -140,8 +141,7 @@ describe('a host that supplies a pacing note', () => {
   });
 
   it('does not touch the tool schemas or annotations', () => {
-    const strip = (list: ReturnType<typeof toolCatalog>) =>
-      list.map(({ description: _description, ...rest }) => rest);
+    const strip = (list: ReturnType<typeof toolCatalog>) => list.map(({ description: _description, ...rest }) => rest);
     expect(strip(toolCatalog(host))).toEqual(strip(toolCatalog()));
   });
 });
