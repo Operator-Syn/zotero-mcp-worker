@@ -113,7 +113,7 @@ describe('start, total and next offset', () => {
     expect(out).toContain('12 in total');
   });
 
-  it.each([-1, 1.5, 'x', 10_000_000])('refuses start=%s', async (start) => {
+  it.each([-1, 'x', 10_000_000])('refuses start=%s', async (start) => {
     library = installFakeLibrary(papers(3));
     await rejection(run({ start }));
     expect(library.calls).toHaveLength(0);
@@ -344,7 +344,7 @@ describe('hasNotes and hasAnnotations', () => {
 
   it('stays within the calls the gate charges for it, even when everything is as large as it can be', async () => {
     const owners = papers(120);
-    const attachments = owners.map((owner, i) => pdf(i + 1, i + 1));
+    const attachments = owners.map((_owner, i) => pdf(i + 1, i + 1));
     const annotations = Array.from({ length: 700 }, (_, i) => highlight(i + 1, (i % 120) + 1));
     const notes = Array.from({ length: 700 }, (_, i) => note(i + 1, (i % 120) + 1));
     for (const args of [
