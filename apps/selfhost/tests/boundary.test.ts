@@ -111,7 +111,8 @@ describe('the scanner reaches every source file and every way of loading code', 
 
   it.each([
     ['a computed import', "const name = 'x'; await import(name);"],
-    ['a template import', 'await import(`./' + '${name}.ts`);'],
+    // The placeholder is assembled from its parts so the fixture reads as a template literal without being one here.
+    ['a template import', ['await import(`./', '$', '{name}.ts`);'].join('')],
     ['a concatenated require', "require('./' + name);"],
     ['a computed require', 'require(specifier);'],
     [
