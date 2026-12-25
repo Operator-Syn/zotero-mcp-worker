@@ -684,20 +684,20 @@ The endpoint's JSON is only `{"received": true}` on `200` and `{"error":
 "..."}` on `400`. Refusals of a verified event are not HTTP errors; their
 reason is the `donation_events.outcome`:
 
-| Outcome                            | Meaning                                            |
-| ---------------------------------- | -------------------------------------------------- |
-| `granted`                          | A fully paid invoice extended the boost            |
-| `refused:invoice_reversed`         | PAID for an invoice a refund already reversed      |
-| `refused:not_fully_paid`           | `PAID` event, but paid < total                     |
-| `refused:unknown_tenant`           | The reference names no tenant                      |
-| `ignored:missing_tenant_reference` | No `eisora-tenant:` reference on the invoice       |
-| `ignored:invoice_paid`             | PAID for an invoice already marked paid            |
-| `ignored:invoice_reversed`         | PAID for an invoice already reversed               |
-| `ignored:invoice_cancelled`        | PAID for an expired, cancelled invoice            |
+| Outcome                                | Meaning                                                               |
+| -------------------------------------- | --------------------------------------------------------------------- |
+| `granted`                              | A fully paid invoice extended the boost                               |
+| `refused:invoice_reversed`             | PAID for an invoice a refund already reversed                         |
+| `refused:not_fully_paid`               | `PAID` event, but paid < total                                        |
+| `refused:unknown_tenant`               | The reference names no tenant                                         |
+| `ignored:missing_tenant_reference`     | No `eisora-tenant:` reference on the invoice                          |
+| `ignored:invoice_paid`                 | PAID for an invoice already marked paid                               |
+| `ignored:invoice_reversed`             | PAID for an invoice already reversed                                  |
+| `ignored:invoice_cancelled`            | PAID for an expired, cancelled invoice                                |
 | `ignored:refund_before_paid:<invoice>` | Refund arrived while the invoice was pending; stored for a later PAID |
-| `ignored:refund`                   | Refund recorded; boost unchanged                   |
-| `ignored:unknown_tenant`           | Refund naming a tenant this database does not know |
-| `ignored:unsupported_event`        | Any other event type                               |
+| `ignored:refund`                       | Refund recorded; boost unchanged                                      |
+| `ignored:unknown_tenant`               | Refund naming a tenant this database does not know                    |
+| `ignored:unsupported_event`            | Any other event type                                                  |
 
 `POST /connect/donate/redeem` is a signed-in route and answers in HTTP, not in an outcome column:
 
