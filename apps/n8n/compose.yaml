@@ -91,6 +91,10 @@ services:
       # The Ko-fi workflow reads its two public URLs from the workflow's own .env; a Code node
       # cannot hold a credential, and $env is how n8n reaches container environment variables.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # workflow_log retention window in days, read by kofi-100-workflow-log-prune's daily schedule
+      # (90 by default; override in .env). Without a bound the unauthenticated intake rows, up to
+      # three per POST, accumulate forever; check-instance-env.py pins the value.
+      KOFI_100_RETENTION_DAYS: ${KOFI_100_RETENTION_DAYS:-90}
     healthcheck:
       test:
         [
