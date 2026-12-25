@@ -447,7 +447,9 @@ describe('the terms promise only what the product does', () => {
   });
 
   it('describes the delete safeguard the Worker enforces', () => {
-    expect(read('packages/mcp-core/AGENTS.md')).toMatch(/require a `confirm` argument that must match the target exactly/);
+    expect(read('packages/mcp-core/AGENTS.md')).toMatch(
+      /require a `confirm` argument that must match the target exactly/,
+    );
     expect(terms).toContain('refuses a permanent delete unless the request names the exact item');
   });
 });
