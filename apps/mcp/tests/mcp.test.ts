@@ -1,7 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
+import { MAX_BATCH } from '@zmcp/mcp-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
-import { MAX_BATCH } from '../src/mcp';
 
 /**
  * Protocol tests against the running Worker. The Zotero side is stubbed at the
